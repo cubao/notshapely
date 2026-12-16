@@ -17,6 +17,7 @@ documentation.
  */
 
 #include "config.hpp"
+#include "exception.hpp"
 #include "varint.hpp"
 
 #if PROTOZERO_BYTE_ORDER != PROTOZERO_LITTLE_ENDIAN
@@ -242,30 +243,30 @@ public:
     }
 
     const_fixed_iterator& operator+=(difference_type val) noexcept {
-        m_data += (sizeof(value_type) * val);
+        m_data += (static_cast<difference_type>(sizeof(value_type)) * val);
         return *this;
     }
 
     friend const_fixed_iterator operator+(const_fixed_iterator lhs, difference_type rhs) noexcept {
         const_fixed_iterator tmp{lhs};
-        tmp.m_data += (sizeof(value_type) * rhs);
+        tmp.m_data += (static_cast<difference_type>(sizeof(value_type)) * rhs);
         return tmp;
     }
 
     friend const_fixed_iterator operator+(difference_type lhs, const_fixed_iterator rhs) noexcept {
         const_fixed_iterator tmp{rhs};
-        tmp.m_data += (sizeof(value_type) * lhs);
+        tmp.m_data += (static_cast<difference_type>(sizeof(value_type)) * lhs);
         return tmp;
     }
 
     const_fixed_iterator& operator-=(difference_type val) noexcept {
-        m_data -= (sizeof(value_type) * val);
+        m_data -= (static_cast<difference_type>(sizeof(value_type)) * val);
         return *this;
     }
 
     friend const_fixed_iterator operator-(const_fixed_iterator lhs, difference_type rhs) noexcept {
         const_fixed_iterator tmp{lhs};
-        tmp.m_data -= (sizeof(value_type) * rhs);
+        tmp.m_data -= (static_cast<difference_type>(sizeof(value_type)) * rhs);
         return tmp;
     }
 
@@ -293,9 +294,6 @@ protected:
     /// Pointer to current iterator position
     const char* m_data = nullptr; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes,-warnings-as-errors)
 
-    /// Pointer to end iterator position
-    const char* m_end = nullptr; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes,-warnings-as-errors)
-
 public:
 
     /// @cond usual iterator functions not documented
@@ -322,9 +320,14 @@ public:
 
     const_varint_iterator() noexcept = default;
 
-    const_varint_iterator(const char* data, const char* end) noexcept :
-        m_data{data},
-        m_end{end} {
+    const_varint_iterator(const char* data, const char* end) :
+        m_data{data} {
+        // The decoders used by this iterator run without an explicit end
+        // pointer. This is only safe if the region ends exactly on a varint
+        // boundary, i.e. the last byte does not have its continuation bit set.
+        if (data != end && (static_cast<unsigned char>(*(end - 1)) & 0x80U) != 0) {
+            throw end_of_buffer_exception{};
+        }
     }
 
     const_varint_iterator(const const_varint_iterator&) noexcept = default;
@@ -338,12 +341,12 @@ public:
     value_type operator*() const {
         protozero_assert(m_data);
         const char* d = m_data; // will be thrown away
-        return static_cast<value_type>(decode_varint(&d, m_end));
+        return static_cast<value_type>(decode_varint_unchecked(&d));
     }
 
     const_varint_iterator& operator++() {
         protozero_assert(m_data);
-        skip_varint(&m_data, m_end);
+        skip_varint_unchecked(&m_data);
         return *this;
     }
 
@@ -355,7 +358,7 @@ public:
     }
 
     bool operator==(const const_varint_iterator& rhs) const noexcept {
-        return m_data == rhs.m_data && m_end == rhs.m_end;
+        return m_data == rhs.m_data;
     }
 
     bool operator!=(const const_varint_iterator& rhs) const noexcept {
@@ -387,7 +390,7 @@ public:
         const_varint_iterator<T>{} {
     }
 
-    const_svarint_iterator(const char* data, const char* end) noexcept :
+    const_svarint_iterator(const char* data, const char* end) :
         const_varint_iterator<T>{data, end} {
     }
 
@@ -402,12 +405,12 @@ public:
     value_type operator*() const {
         protozero_assert(this->m_data);
         const char* d = this->m_data; // will be thrown away
-        return static_cast<value_type>(decode_zigzag64(decode_varint(&d, this->m_end)));
+        return static_cast<value_type>(decode_zigzag64(decode_varint_unchecked(&d)));
     }
 
     const_svarint_iterator& operator++() {
         protozero_assert(this->m_data);
-        skip_varint(&this->m_data, this->m_end);
+        skip_varint_unchecked(&this->m_data);
         return *this;
     }
 
@@ -433,42 +436,42 @@ namespace std {
     /// @cond individual overloads do not need to be documented
 
     template <>
-    inline typename protozero::const_varint_iterator<int32_t>::difference_type
+    inline protozero::const_varint_iterator<int32_t>::difference_type
     distance<protozero::const_varint_iterator<int32_t>>(protozero::const_varint_iterator<int32_t> first, // NOLINT(readability-inconsistent-declaration-parameter-name)
                                                         protozero::const_varint_iterator<int32_t> last) {
         return protozero::const_varint_iterator<int32_t>::distance(first, last);
     }
 
     template <>
-    inline typename protozero::const_varint_iterator<int64_t>::difference_type
+    inline protozero::const_varint_iterator<int64_t>::difference_type
     distance<protozero::const_varint_iterator<int64_t>>(protozero::const_varint_iterator<int64_t> first, // NOLINT(readability-inconsistent-declaration-parameter-name)
                                                         protozero::const_varint_iterator<int64_t> last) {
         return protozero::const_varint_iterator<int64_t>::distance(first, last);
     }
 
     template <>
-    inline typename protozero::const_varint_iterator<uint32_t>::difference_type
+    inline protozero::const_varint_iterator<uint32_t>::difference_type
     distance<protozero::const_varint_iterator<uint32_t>>(protozero::const_varint_iterator<uint32_t> first, // NOLINT(readability-inconsistent-declaration-parameter-name)
                                                          protozero::const_varint_iterator<uint32_t> last) {
         return protozero::const_varint_iterator<uint32_t>::distance(first, last);
     }
 
     template <>
-    inline typename protozero::const_varint_iterator<uint64_t>::difference_type
+    inline protozero::const_varint_iterator<uint64_t>::difference_type
     distance<protozero::const_varint_iterator<uint64_t>>(protozero::const_varint_iterator<uint64_t> first, // NOLINT(readability-inconsistent-declaration-parameter-name)
                                                          protozero::const_varint_iterator<uint64_t> last) {
         return protozero::const_varint_iterator<uint64_t>::distance(first, last);
     }
 
     template <>
-    inline typename protozero::const_svarint_iterator<int32_t>::difference_type
+    inline protozero::const_svarint_iterator<int32_t>::difference_type
     distance<protozero::const_svarint_iterator<int32_t>>(protozero::const_svarint_iterator<int32_t> first, // NOLINT(readability-inconsistent-declaration-parameter-name)
                                                          protozero::const_svarint_iterator<int32_t> last) {
         return protozero::const_svarint_iterator<int32_t>::distance(first, last);
     }
 
     template <>
-    inline typename protozero::const_svarint_iterator<int64_t>::difference_type
+    inline protozero::const_svarint_iterator<int64_t>::difference_type
     distance<protozero::const_svarint_iterator<int64_t>>(protozero::const_svarint_iterator<int64_t> first, // NOLINT(readability-inconsistent-declaration-parameter-name)
                                                          protozero::const_svarint_iterator<int64_t> last) {
         return protozero::const_svarint_iterator<int64_t>::distance(first, last);
