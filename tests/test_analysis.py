@@ -73,3 +73,27 @@ def test_surface():
     assert p.contains(p.representative_point())
     assert not ns.contains_xy(p, 0, 1)
     assert ns.intersects_xy(p, 0, 1)
+
+
+@pytest.mark.parametrize("cap", ["round", "flat", "square"])
+@pytest.mark.parametrize("join", ["round", "mitre", "bevel"])
+def test_buffer_styles(cap, join):
+    g = ns.LineString([(0, 0), (3, 0), (3, 4)])
+    a = ns.buffer(g, 0.5, cap_style=cap, join_style=join)
+    b = sh.buffer(shape(g), 0.5, cap_style=cap, join_style=join)
+    assert a.area == pytest.approx(b.area, abs=1e-6)
+    assert g.buffer(
+        0.5,
+        quad_segs=8,
+        cap_style=ns.BufferCapStyle[cap],
+        join_style=ns.BufferJoinStyle[join],
+    ).area == pytest.approx(b.area, abs=1e-6)
+
+
+def test_broadcast_buffer():
+    line = ns.LineString([(0, 0), (2, 0)])
+    out = ns.buffer(line, [1.0, -1.0], single_sided=True)
+    assert out[0].bounds == (0, 0, 2, 1)
+    assert out[1].bounds == (0, -1, 2, 0)
+    assert ns.buffer(ns.Point(0, 0), 1, cap_style="square").area == 4
+    assert ns.buffer(ns.Point(0, 0), 1, cap_style="flat").is_empty

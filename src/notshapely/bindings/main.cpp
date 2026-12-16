@@ -575,11 +575,52 @@ NB_MODULE(_core, m)
              "normalize"_a = false);
     m.def("equals_exact", exact, "a"_a, "b"_a, "tolerance"_a = 0.,
           "normalize"_a = false);
-    auto buf = [](const GeoJSON &a, double d, int q) {
-        return wrap(ns::buffer(a.node, d, q));
+    auto enums = nb::module_::import_("enum").attr("IntEnum");
+    m.attr("BufferCapStyle") =
+        enums("BufferCapStyle",
+              nb::module_::import_("builtins")
+                  .attr("dict")("round"_a = 1, "flat"_a = 2, "square"_a = 3));
+    m.attr("BufferJoinStyle") =
+        enums("BufferJoinStyle",
+              nb::module_::import_("builtins")
+                  .attr("dict")("round"_a = 1, "mitre"_a = 2, "bevel"_a = 3));
+    auto buf = [](nb::object obj, nb::object dist, int q, nb::object cap,
+                  nb::object join, double limit, bool single) {
+        auto style = [](nb::handle v, bool end) {
+            if (!nb::isinstance<nb::str>(v))
+                return nb::cast<int>(v);
+            auto s = nb::cast<std::string>(v);
+            if (s == "round")
+                return 1;
+            if (s == (end ? "flat" : "mitre"))
+                return 2;
+            if (s == (end ? "square" : "bevel"))
+                return 3;
+            throw nb::value_error("Unknown buffer style");
+        };
+        int c = style(cap, true), j = style(join, false);
+        auto run = [&](nb::handle g, double d) -> nb::object {
+            if (g.is_none())
+                return nb::none();
+            return wrap(ns::buffer(batch::node(g), d, q, c, j, limit, single));
+        };
+        double d;
+        if ((obj.is_none() || nb::isinstance<GeoJSON>(obj)) &&
+            nb::try_cast(dist, d))
+            return run(obj, d);
+        auto pair =
+            batch::numpy().attr("broadcast_arrays")(batch::objects(obj), dist);
+        nb::object a = pair[0], b = pair[1];
+        auto gs = a.attr("ravel")(), ds = b.attr("ravel")();
+        return batch::apply<Node>(
+            a, [&](size_t i) { return run(gs[i], nb::cast<double>(ds[i])); });
     };
-    m.def("buffer", buf, "geometry"_a, "distance"_a, "quad_segs"_a = 8);
-    base.def("buffer", buf, "distance"_a, "quad_segs"_a = 16);
+    m.def("buffer", buf, "geometry"_a.none(), "distance"_a, "quad_segs"_a = 8,
+          "cap_style"_a = "round", "join_style"_a = "round",
+          "mitre_limit"_a = 5., "single_sided"_a = false);
+    base.def("buffer", buf, "distance"_a, "quad_segs"_a = 16,
+             "cap_style"_a = "round", "join_style"_a = "round",
+             "mitre_limit"_a = 5., "single_sided"_a = false);
     auto interp = [](const GeoJSON &a, double d, bool norm) {
         return wrap(ns::line_interpolate_point(a.node, d, norm));
     };

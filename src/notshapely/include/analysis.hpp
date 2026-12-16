@@ -337,27 +337,98 @@ inline double frechet_distance(const Node &a, const Node &b)
     }
     return prev.back();
 }
-inline Node buffer(const Node &n, double d, int quad_segs)
+struct JoinStyle
+{
+    int style, points;
+    double limit;
+    template <class T> T max_distance(T d) const
+    {
+        return style == 2 ? d * limit : d;
+    }
+    template <class P, class D, class Range>
+    bool apply(const P &i, const P &v, const P &a, const P &b, const D &d,
+               Range &out) const
+    {
+        namespace st = boost::geometry::strategy::buffer;
+        if (style == 1)
+            return st::join_round(points).apply(i, v, a, b, d, out);
+        if (style == 2)
+            return st::join_miter(limit).apply(i, v, a, b, d, out);
+        out.push_back(a);
+        out.push_back(b);
+        return true;
+    }
+};
+inline Node buffer(const Node &n, double d, int quad_segs, int cap = 1,
+                   int join = 1, double limit = 5, bool single = false)
 {
     if (std::isnan(d))
         return missing();
-    if (!std::isfinite(d) || quad_segs < 1 || quad_segs > 100000)
+    if (!std::isfinite(d) || quad_segs < 1 || quad_segs > 100000 || cap < 1 ||
+        cap > 3 || join < 1 || join > 3 || !(limit > 0))
         throw std::invalid_argument("Invalid buffer parameters");
     namespace st = boost::geometry::strategy::buffer;
-    int points = quad_segs * 4;
+    int points = 4 * quad_segs;
+    JoinStyle corner{join, points, limit};
     op::Areas out;
     for (auto &part : shape(n)) {
-        if (d <= 0 && part.index() != 2)
+        if (d <= 0 && part.index() != 2 && !(single && part.index() == 1))
             continue;
         op::Areas next;
-        std::visit(
-            [&](auto &v) {
-                boost::geometry::buffer(
-                    v, next, st::distance_symmetric<double>(d),
-                    st::side_straight(), st::join_round(points),
-                    st::end_round(points), st::point_circle(points));
-            },
-            part);
+        auto round = [&](auto &v) {
+            boost::geometry::buffer(
+                v, next, st::distance_symmetric<double>(d), st::side_straight(),
+                corner, st::end_round(points), st::point_circle(points));
+        };
+        if (auto p = std::get_if<op::Points>(&part)) {
+            if (cap == 2)
+                continue;
+            if (cap == 3)
+                boost::geometry::buffer(*p, next,
+                                        st::distance_symmetric<double>(d),
+                                        st::side_straight(), corner,
+                                        st::end_flat(), st::point_square());
+            else
+                round(*p);
+        } else if (auto l = std::get_if<op::Lines>(&part)) {
+            if (single) {
+                boost::geometry::buffer(*l, next,
+                                        st::distance_asymmetric<double>(
+                                            std::max(d, 0.), std::max(-d, 0.)),
+                                        st::side_straight(), corner,
+                                        st::end_flat(),
+                                        st::point_circle(points));
+            } else if (cap == 1)
+                round(*l);
+            else {
+                auto flat = [&](auto &v) {
+                    boost::geometry::buffer(
+                        v, next, st::distance_symmetric<double>(d),
+                        st::side_straight(), corner, st::end_flat(),
+                        st::point_circle(points));
+                };
+                if (cap == 2)
+                    flat(*l);
+                else {
+                    auto lines = *l;
+                    auto extend = [&](auto &a, const auto &b) {
+                        double dist = boost::geometry::distance(a, b);
+                        if (!dist)
+                            return;
+                        a = op::P(a.x() + d * (a.x() - b.x()) / dist,
+                                  a.y() + d * (a.y() - b.y()) / dist);
+                    };
+                    for (auto &line : lines)
+                        if (line.size() > 1 && !boost::geometry::equals(
+                                                   line.front(), line.back())) {
+                            extend(line.front(), line[1]);
+                            extend(line.back(), line[line.size() - 2]);
+                        }
+                    flat(lines);
+                }
+            }
+        } else
+            round(std::get<op::Areas>(part));
         if (out.empty())
             out = std::move(next);
         else {

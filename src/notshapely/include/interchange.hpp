@@ -341,6 +341,11 @@ struct WkbWriter
     std::string data;
     template <class T> void put(T value)
     {
+        const uint16_t one = 1;
+        if (le == (*reinterpret_cast<const unsigned char *>(&one) != 0)) {
+            data.append(reinterpret_cast<const char *>(&value), sizeof(T));
+            return;
+        }
         uint64_t bits = 0;
         if constexpr (std::is_same_v<T, double>)
             std::memcpy(&bits, &value, 8);
@@ -434,6 +439,7 @@ inline std::string to_wkb(const Node &n, int dim = 3, int order = -1,
                     dim,
                     iso,
                     {}};
+    w.data.reserve(16 + 8 * dim * get_num_coordinates(n));
     w.write(unbox(n), srid);
     return std::move(w.data);
 }
