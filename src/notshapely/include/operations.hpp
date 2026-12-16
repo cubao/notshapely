@@ -286,13 +286,14 @@ inline std::array<double, 4> bounds(const Node &n)
 {
     if (is_empty(n))
         return {NAN, NAN, NAN, NAN};
-    boost::geometry::model::box<op::P> box;
+    using Box = boost::geometry::model::box<op::P>;
+    Box box;
     boost::geometry::assign_inverse(box);
     for (auto &part : shape(n))
         std::visit(
             [&](auto &v) {
                 boost::geometry::expand(
-                    box, boost::geometry::return_envelope<decltype(box)>(v));
+                    box, boost::geometry::return_envelope<Box>(v));
             },
             part);
     return {box.min_corner().x(), box.min_corner().y(), box.max_corner().x(),
