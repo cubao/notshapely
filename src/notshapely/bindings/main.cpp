@@ -6,6 +6,7 @@
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/filesystem.h>
 #include <nanobind/stl/map.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/set.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -221,6 +222,19 @@ template <int K> void bind_type(nb::module_ &m)
 }
 struct Encoder
 {
+    int precision = 0;
+    bool only_xy;
+    std::optional<int> round_z;
+    Encoder(uint32_t factor, bool xy, std::optional<int> z)
+        : only_xy(xy), round_z(z)
+    {
+        while (factor > 1 && factor % 10 == 0) {
+            factor /= 10;
+            ++precision;
+        }
+        if (factor != 1)
+            throw std::invalid_argument("max_precision must be a power of ten");
+    }
 };
 struct Decoder
 {
@@ -253,9 +267,16 @@ NB_MODULE(_core, m)
                 return s.from_geobuf(b.c_str(), b.size());
             },
             ref)
-        .def("to_geobuf", [](GeoJSON &s) { return binary(s.to_geobuf()); })
+        .def(
+            "to_geobuf",
+            [](GeoJSON &s, int p, bool xy, std::optional<int> z) {
+                return binary(s.to_geobuf(p, xy, z));
+            },
+            nb::kw_only(), "precision"_a = 8, "only_xy"_a = false,
+            "round_z"_a = nb::none())
         .def("load", &GeoJSON::load, ref)
-        .def("dump", &GeoJSON::dump, ref)
+        .def("dump", &GeoJSON::dump, "path"_a, nb::kw_only(), "precision"_a = 8,
+             "only_xy"_a = false, "round_z"_a = nb::none(), ref)
         .def("to_dict", [](GeoJSON &s) { return python(s.node.value()); })
         .def_prop_ro("__geo_interface__",
                      [](GeoJSON &s) { return python(s.node.value()); })
@@ -709,9 +730,12 @@ NB_MODULE(_core, m)
             },
             "geom"_a, "x"_a, "y"_a = nb::none());
     nb::class_<Encoder>(m, "Encoder")
-        .def(nb::init<>())
-        .def("encode",
-             [](Encoder &, const GeoJSON &s) { return binary(s.to_geobuf()); });
+        .def(nb::init<uint32_t, bool, std::optional<int>>(), nb::kw_only(),
+             "max_precision"_a = 1000000, "only_xy"_a = false,
+             "round_z"_a = nb::none())
+        .def("encode", [](Encoder &e, const GeoJSON &s) {
+            return binary(s.to_geobuf(e.precision, e.only_xy, e.round_z));
+        });
     auto decode = [](Decoder &, nb::bytes b) {
         return wrap(Codec().decode(b.c_str(), b.size()));
     };
@@ -723,6 +747,25 @@ NB_MODULE(_core, m)
     nb::class_<I>(m, "GeobufIndex")
         .def(nb::init<>())
         .def_static("indexing", &I::indexing)
+        .def_static(
+            "indexing",
+            [](nb::bytes b) {
+                return binary(I::indexing_bytes(b.c_str(), b.size()));
+            },
+            "data"_a)
+        .def_static(
+            "indexing_bytes",
+            [](nb::bytes b) {
+                return binary(I::indexing_bytes(b.c_str(), b.size()));
+            },
+            "data"_a)
+        .def(
+            "init",
+            [](I &i, nb::bytes idx, nb::bytes data) {
+                return i.init({idx.c_str(), idx.size()},
+                              {data.c_str(), data.size()});
+            },
+            "index"_a, "data"_a)
         .def("init",
              [](I &i, nb::bytes b) { return i.init({b.c_str(), b.size()}); })
         .def("mmap_init", nb::overload_cast<const fs::path &>(&I::mmap_init))

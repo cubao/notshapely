@@ -77,9 +77,11 @@ struct GeoJSON
             jsoncons::msgpack::decode_msgpack<Json>(jsoncons::byte_string_view(
                 reinterpret_cast<const uint8_t *>(s.data()), s.size()))));
     }
-    std::string to_geobuf() const
+    std::string to_geobuf(int precision = 8, bool only_xy = false,
+                          std::optional<int> round_z = {}) const
     {
-        return Codec().encode(node.value(), xyz(node) ? 3 : 2);
+        return Codec().encode(node.value(), !only_xy && xyz(node) ? 3 : 2,
+                              precision, round_z);
     }
     GeoJSON &from_geobuf(const char *p, size_t n)
     {
@@ -112,10 +114,13 @@ struct GeoJSON
             return from_geobuf(s);
         }
     }
-    GeoJSON &dump(const fs::path &p)
+    GeoJSON &dump(const fs::path &p, int precision = 8, bool only_xy = false,
+                  std::optional<int> round_z = {})
     {
         int f = format(p);
-        dump_bytes(p, f == 0 ? to_json() : f == 1 ? to_msgpack() : to_geobuf());
+        dump_bytes(p, f == 0   ? to_json()
+                      : f == 1 ? to_msgpack()
+                               : to_geobuf(precision, only_xy, round_z));
         return *this;
     }
     std::vector<double> as_numpy() const

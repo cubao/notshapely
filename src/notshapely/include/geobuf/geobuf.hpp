@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <mapbox/geojson.hpp>
+#include <optional>
 #include <protozero/pbf_reader.hpp>
 #include <protozero/pbf_writer.hpp>
 namespace mapbox::geojson
@@ -13,6 +14,7 @@ struct Codec
     std::vector<std::string> keys;
     int dim = 2;
     double scale = 1e6;
+    std::optional<double> z_scale;
     inline static const std::vector<std::string> types = {
         "Point",   "MultiPoint",   "LineString",        "MultiLineString",
         "Polygon", "MultiPolygon", "GeometryCollection"};
@@ -78,13 +80,15 @@ struct Codec
                     int64_t prev[3] = {};
                     for (size_t i = 0; i < n; i++)
                         for (int d = 0; d < dim; d++) {
-                            double v = d < int(l[i].size())
-                                           ? l[i][d].as<double>() * scale
-                                           : 0;
+                            double v =
+                                d < int(l[i].size()) ? l[i][d].as<double>() : 0;
+                            if (d == 2 && z_scale)
+                                v = std::floor(v * *z_scale + 0.5) / *z_scale;
+                            v *= scale;
                             if (!std::isfinite(v) || std::abs(v) > 4e18)
                                 throw std::overflow_error(
                                     "Coordinate overflow");
-                            auto x = std::llround(v);
+                            auto x = static_cast<int64_t>(std::floor(v + 0.5));
                             coords.push_back(x - prev[d]);
                             prev[d] = x;
                         }
@@ -151,9 +155,51 @@ struct Codec
             props(j.at("properties"), 14);
         props(j, 15);
     }
-    std::string encode(const Json &j, int dimensions)
+    std::string encode(const Json &j, int dimensions, int precision = 8,
+                       std::optional<int> round_z = {})
     {
+        if (precision < 0 || precision > 18 ||
+            (round_z && (*round_z < -18 || *round_z > 18)))
+            throw std::invalid_argument("Invalid Geobuf precision");
         dim = dimensions;
+        keys.clear();
+        z_scale.reset();
+        if (round_z)
+            z_scale = std::pow(10., *round_z);
+        scale = 1;
+        int digits = 0;
+        // Analyze coordinates only. Numbers in properties must not affect
+        // precision.
+        auto analyze = [&](auto &&self, const Json &v) -> void {
+            if (digits == precision || v.is_null())
+                return;
+            if (v.is_object()) {
+                auto type = v.at("type").as<std::string>();
+                self(self,
+                     v.at(type == "FeatureCollection"    ? "features"
+                          : type == "Feature"            ? "geometry"
+                          : type == "GeometryCollection" ? "geometries"
+                                                         : "coordinates"));
+            } else if (v.is_array() && !v.empty()) {
+                if (v[0].is_number()) {
+                    for (size_t i = 0; i < std::min<size_t>(dim, v.size());
+                         ++i) {
+                        double x = v[i].as<double>();
+                        while (digits < precision &&
+                               std::floor(x * scale + 0.5) / scale != x) {
+                            scale *= 10;
+                            ++digits;
+                        }
+                    }
+                } else
+                    for (auto &child : v.array_range()) {
+                        self(self, child);
+                        if (digits == precision)
+                            break;
+                    }
+            }
+        };
+        analyze(analyze, j);
         auto t = j.at("type").as<std::string>();
         std::string body, head;
         {
@@ -169,8 +215,10 @@ struct Codec
         W h(head);
         for (auto &k : keys)
             h.add_string(1, k);
-        h.add_uint32(2, dim);
-        h.add_uint32(3, 6);
+        if (dim != 2)
+            h.add_uint32(2, dim);
+        if (digits != 6)
+            h.add_uint32(3, digits);
         return head + body;
     }
     Node read(R r, int kind, int depth = 0)

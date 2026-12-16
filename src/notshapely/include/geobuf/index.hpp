@@ -94,6 +94,20 @@ struct GeobufIndex
     std::vector<uint64_t> offsets;
     std::map<std::string, uint32_t> ids;
     mio::mmap_source file;
+    std::string storage;
+    static std::string indexing_bytes(const char *source, size_t length)
+    {
+        return build_index(source, length);
+    }
+    bool init(const std::string &index, std::string source)
+    {
+        GeobufIndex tmp;
+        tmp.init(index);
+        tmp.parse_header(source);
+        tmp.storage = std::move(source);
+        *this = std::move(tmp);
+        return true;
+    }
     std::unique_ptr<FlatGeobuf::PackedRTree> tree;
     Codec decoder;
     static bool indexing(const fs::path &src, const fs::path &dst)
@@ -186,9 +200,8 @@ struct GeobufIndex
         *this = std::move(tmp);
         return true;
     }
-    bool mmap_init(const fs::path &path)
+    template <class Data> void parse_header(const Data &data)
     {
-        mio::mmap_source data(path.string());
         if (offsets.empty() || offsets.back() != data.size())
             throw std::invalid_argument("Index/file size mismatch");
         R r(data.data(), header_size);
@@ -216,6 +229,12 @@ struct GeobufIndex
         decoder.keys = std::move(c.keys);
         decoder.scale = c.scale;
         decoder.dim = c.dim;
+    }
+    bool mmap_init(const fs::path &path)
+    {
+        mio::mmap_source data(path.string());
+        parse_header(data);
+        storage.clear();
         file = std::move(data);
         return true;
     }
@@ -226,9 +245,10 @@ struct GeobufIndex
     }
     Feature decode_feature(size_t i)
     {
-        if (!file.is_open() || i >= num_features)
+        if ((!file.is_open() && storage.empty()) || i >= num_features)
             throw std::out_of_range("Feature unavailable");
-        R r(file.data() + offsets[i], offsets[i + 1] - offsets[i]);
+        R r((file.is_open() ? file.data() : storage.data()) + offsets[i],
+            offsets[i + 1] - offsets[i]);
         if (!r.next() || r.tag() != 1)
             throw std::invalid_argument("Invalid feature");
         return Feature(decoder.read(r.get_message(), 5));
