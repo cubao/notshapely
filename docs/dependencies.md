@@ -3,3 +3,4 @@
 - ../headers/ @ a34a57024dfffd46cb93d5e594ce572f8ff497ff — include/mapbox
 - ../pybind11-jsoncons/ @ c9facadefd8bfa81e09cae4c6a600d81f3d916de — src
 - ../jsoncons/ @ 1d198d833d98ed6fa76ba106e78e11321c264f2d — include
+- ../geobuf-cpp/ @ 7949fec8632ca3585d505aa9a31f97f4dfaa9965 — src/pybind11_geojson.cpp
