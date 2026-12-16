@@ -1,5 +1,5 @@
+#include <editing.hpp>
 #include <geobuf/index.hpp>
-#include <metrics.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
@@ -394,6 +394,29 @@ NB_MODULE(_core, m)
             return wrap(ns::line_merge(g.node, directed));
         },
         "line"_a, "directed"_a = false);
+
+    batch::unary(m, "get_precision", ns::get_precision);
+    batch::unary(m, "normalize", ns::normalize);
+    base.def("normalize",
+             [](const GeoJSON &g) { return wrap(ns::normalize(g.node)); });
+    m.def(
+        "set_precision",
+        [](const GeoJSON &g, double d, std::string mode) {
+            return wrap(ns::set_precision(g.node, d, mode));
+        },
+        "geometry"_a, "grid_size"_a, "mode"_a = "valid_output");
+    m.def(
+        "snap",
+        [](const GeoJSON &g, const GeoJSON &r, double d) {
+            return wrap(ns::snap(g.node, r.node, d));
+        },
+        "geometry"_a, "reference"_a, "tolerance"_a);
+    m.def(
+        "maximum_inscribed_circle",
+        [](const GeoJSON &g, std::optional<double> d) {
+            return wrap(ns::maximum_inscribed_circle(g.node, d));
+        },
+        "geometry"_a, "tolerance"_a = nb::none());
     binary_op("relate", ns::relate);
     binary_op("touches", ns::touches);
     binary_op("crosses", ns::crosses);
