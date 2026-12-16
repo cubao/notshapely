@@ -1,84 +1,235 @@
 #include <api.hpp>
+#include <geobuf/index.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
-#include <nanobind/stl/string.h>
+#include <nanobind/stl/array.h>
 #include <nanobind/stl/filesystem.h>
-namespace nb=nanobind;
+#include <nanobind/stl/map.h>
+#include <nanobind/stl/set.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+namespace nb = nanobind;
 using namespace ns;
 using namespace nb::literals;
-Json convert(nb::handle x){
- if(x.is_none())return Json::null();
- if(nb::isinstance<GeoJSON>(x))return nb::cast<const GeoJSON&>(x).node.value();
- if(nb::isinstance<nb::bool_>(x))return Json(nb::cast<bool>(x));
- if(nb::isinstance<nb::int_>(x)){int64_t v;if(nb::try_cast(x,v))return Json(v);return Json(nb::cast<uint64_t>(x));}
- if(nb::isinstance<nb::float_>(x)){auto v=nb::cast<double>(x);if(!std::isfinite(v))throw nb::value_error("Non-finite value");return Json(v);}
- if(nb::isinstance<nb::str>(x))return Json(nb::cast<std::string>(x));
- if(nb::isinstance<nb::dict>(x)){Json j;for(auto [k,v]:nb::borrow<nb::dict>(x))j[nb::cast<std::string>(k)]=convert(v);return j;}
- if(nb::hasattr(x,"tolist"))return convert(x.attr("tolist")());
- if(nb::isinstance<nb::list>(x)||nb::isinstance<nb::tuple>(x)){auto a=array();for(auto v:nb::borrow<nb::iterable>(x))a.push_back(convert(v));return a;}
- throw nb::type_error("Expected a GeoJSON compatible value");
+Json convert(nb::handle x)
+{
+    if (x.is_none())
+        return Json::null();
+    if (nb::isinstance<GeoJSON>(x))
+        return nb::cast<const GeoJSON &>(x).node.value();
+    if (nb::isinstance<nb::bool_>(x))
+        return Json(nb::cast<bool>(x));
+    if (nb::isinstance<nb::int_>(x)) {
+        int64_t v;
+        if (nb::try_cast(x, v))
+            return Json(v);
+        return Json(nb::cast<uint64_t>(x));
+    }
+    if (nb::isinstance<nb::float_>(x)) {
+        auto v = nb::cast<double>(x);
+        if (!std::isfinite(v))
+            throw nb::value_error("Non-finite value");
+        return Json(v);
+    }
+    if (nb::isinstance<nb::str>(x))
+        return Json(nb::cast<std::string>(x));
+    if (nb::isinstance<nb::dict>(x)) {
+        Json j;
+        for (auto [k, v] : nb::borrow<nb::dict>(x))
+            j[nb::cast<std::string>(k)] = convert(v);
+        return j;
+    }
+    if (nb::hasattr(x, "tolist"))
+        return convert(x.attr("tolist")());
+    if (nb::isinstance<nb::list>(x) || nb::isinstance<nb::tuple>(x)) {
+        auto a = array();
+        for (auto v : nb::borrow<nb::iterable>(x))
+            a.push_back(convert(v));
+        return a;
+    }
+    throw nb::type_error("Expected a GeoJSON compatible value");
 }
-nb::object python(const Json&j){
- if(j.is_null())return nb::none();
- if(j.is_object()){nb::dict d;for(auto &p:j.object_range())d[nb::cast(std::string(p.key()))]=python(p.value());return d;}
- if(j.is_array()){nb::list a;for(auto &v:j.array_range())a.append(python(v));return a;}
- if(j.is_string())return nb::cast(j.as<std::string>());
- if(j.is_bool())return nb::cast(j.as<bool>());
- if(j.is_double())return nb::cast(j.as<double>());
- if(j.is_uint64())return nb::cast(j.as<uint64_t>());
- return nb::cast(j.as<int64_t>());
+nb::object python(const Json &j)
+{
+    if (j.is_null())
+        return nb::none();
+    if (j.is_object()) {
+        nb::dict d;
+        for (auto &p : j.object_range())
+            d[nb::cast(std::string(p.key()))] = python(p.value());
+        return d;
+    }
+    if (j.is_array()) {
+        nb::list a;
+        for (auto &v : j.array_range())
+            a.append(python(v));
+        return a;
+    }
+    if (j.is_string())
+        return nb::cast(j.as<std::string>());
+    if (j.is_bool())
+        return nb::cast(j.as<bool>());
+    if (j.is_double())
+        return nb::cast(j.as<double>());
+    if (j.is_uint64())
+        return nb::cast(j.as<uint64_t>());
+    return nb::cast(j.as<int64_t>());
 }
-template<int K=2>nb::object wrap(Node n){
- if(n.fields.is_null())return nb::none();
- if(n.fields.at("type").as<std::string>()==kinds[K])return nb::cast(Typed<K>(std::move(n)));
- if constexpr(K<11)return wrap<K+1>(std::move(n));
- throw nb::value_error("Unknown geometry");
+template <int K = 2> nb::object wrap(Node n)
+{
+    if (n.fields.is_null())
+        return nb::none();
+    if (n.fields.at("type").as<std::string>() == kinds[K])
+        return nb::cast(Typed<K>(std::move(n)));
+    if constexpr (K < 11)
+        return wrap<K + 1>(std::move(n));
+    throw nb::value_error("Unknown geometry");
 }
-nb::bytes binary(const std::string&s){return nb::bytes(s.data(),s.size());}
-constexpr auto ref=nb::rv_policy::reference_internal;
-template<int K>void bind_type(nb::module_&m){
- using T=Typed<K>;
- nb::class_<T,std::conditional_t<(K<10),Geometry,GeoJSON>> c(m,kinds[K]);
- if constexpr(K==10){
- c.def("__init__",[](T*self,nb::object g,nb::object p){
- T f;f.replace("geometry",convert(g));if(!p.is_none())f.replace("properties",convert(p));new(self)T(std::move(f));
- },"geometry"_a=nb::none(),"properties"_a=nb::none());
- c.def("geometry",[](T&s){return wrap(s.children().at(0));});
- for(auto k:{"properties","id"})c.def(k,[k](T&s){return s.node.fields.contains(k)?python(s.node.fields.at(k)):nb::none();});
- for(auto k:{"properties","geometry","id"})c.def(k,[k](T&s,nb::object v)->T&{s.replace(k,convert(v));return s;},ref);
- }else{
- if constexpr(K==2)c.def("__init__",[](T*self,nb::args a){new(self)T(a.size()==1?convert(a[0]):convert(a));});
- else c.def("__init__",[](T*self,nb::object v){new(self)T(convert(v));},"values"_a=nb::tuple());
- auto key=K==9?"geometries":K==11?"features":"coordinates";
- c.def(key,[key](T&s,nb::object v)->T&{s.replace(key,convert(v));return s;},ref);
- if constexpr(K==9||K==11){
- c.def(key,[](T&s){nb::list l;for(auto&v:s.children())l.append(wrap(v));return l;});
- c.def("__len__",[](T&s){return s.children().size();});
- c.def("__getitem__",[](T&s,size_t i){if(i>=s.children().size())throw nb::index_error();return wrap(s.children()[i]);});
- }else c.def(key,[](T&s){return python(s.node.value().at("coordinates"));});
- }
- if constexpr(K<11)bind_type<K+1>(m);
+nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
+constexpr auto ref = nb::rv_policy::reference_internal;
+template <int K> void bind_type(nb::module_ &m)
+{
+    using T = Typed<K>;
+    nb::class_<T, std::conditional_t<(K < 10), Geometry, GeoJSON>> c(m,
+                                                                     kinds[K]);
+    if constexpr (K == 10) {
+        c.def(
+            "__init__",
+            [](T *self, nb::object g, nb::object p) {
+                T f;
+                f.replace("geometry", convert(g));
+                if (!p.is_none())
+                    f.replace("properties", convert(p));
+                new (self) T(std::move(f));
+            },
+            "geometry"_a = nb::none(), "properties"_a = nb::none());
+        c.def("geometry", [](T &s) { return wrap(s.children().at(0)); });
+        for (auto k : {"properties", "id"})
+            c.def(k, [k](T &s) {
+                return s.node.fields.contains(k) ? python(s.node.fields.at(k))
+                                                 : nb::none();
+            });
+        for (auto k : {"properties", "geometry", "id"})
+            c.def(
+                k,
+                [k](T &s, nb::object v) -> T & {
+                    s.replace(k, convert(v));
+                    return s;
+                },
+                ref);
+    } else {
+        if constexpr (K == 2)
+            c.def("__init__", [](T *self, nb::args a) {
+                new (self) T(a.size() == 1 ? convert(a[0]) : convert(a));
+            });
+        else
+            c.def(
+                "__init__",
+                [](T *self, nb::object v) { new (self) T(convert(v)); },
+                "values"_a = nb::tuple());
+        auto key = K == 9 ? "geometries" : K == 11 ? "features" : "coordinates";
+        c.def(
+            key,
+            [key](T &s, nb::object v) -> T & {
+                s.replace(key, convert(v));
+                return s;
+            },
+            ref);
+        if constexpr (K == 9 || K == 11) {
+            c.def(key, [](T &s) {
+                nb::list l;
+                for (auto &v : s.children())
+                    l.append(wrap(v));
+                return l;
+            });
+            c.def("__len__", [](T &s) { return s.children().size(); });
+            c.def("__getitem__", [](T &s, size_t i) {
+                if (i >= s.children().size())
+                    throw nb::index_error();
+                return wrap(s.children()[i]);
+            });
+        } else
+            c.def(key, [](T &s) {
+                return python(s.node.value().at("coordinates"));
+            });
+    }
+    if constexpr (K < 11)
+        bind_type<K + 1>(m);
 }
-struct Encoder{};struct Decoder{};
-NB_MODULE(_core,m){
- nb::class_<GeoJSON>(m,"GeoJSON")
- .def("__init__",[](GeoJSON*self,nb::object v){GeoJSON a;a.assign(Node(convert(v)));new(self)GeoJSON(std::move(a));},"value"_a=nb::none())
- .def("from_json",&GeoJSON::from_json,ref).def("to_json",&GeoJSON::to_json)
- .def("from_msgpack",[](GeoJSON&s,nb::bytes b)->GeoJSON&{return s.from_msgpack({b.c_str(),b.size()});},ref)
- .def("to_msgpack",[](GeoJSON&s){return binary(s.to_msgpack());})
- .def("from_geobuf",[](GeoJSON&s,nb::bytes b)->GeoJSON&{return s.from_geobuf(b.c_str(),b.size());},ref)
- .def("to_geobuf",[](GeoJSON&s){return binary(s.to_geobuf());})
- .def("load",&GeoJSON::load,ref).def("dump",&GeoJSON::dump,ref)
- .def("to_dict",[](GeoJSON&s){return python(s.node.value());})
- .def_prop_ro("__geo_interface__",[](GeoJSON&s){return python(s.node.value());})
- .def("as_numpy",[](GeoJSON&s){
- auto p=new std::vector<double>(s.as_numpy());
- nb::capsule owner(p,[](void*v)noexcept{delete static_cast<std::vector<double>*>(v);});
- return nb::ndarray<nb::numpy,const double>(p->data(),{p->size()/3,size_t(3)},owner);
- });
- nb::class_<Geometry,GeoJSON>(m,"Geometry").def(nb::init<>());
- bind_type<2>(m);
- nb::class_<Encoder>(m,"Encoder").def(nb::init<>()).def("encode",[](Encoder&,const GeoJSON&s){return binary(s.to_geobuf());});
- auto decode=[](Decoder&,nb::bytes b){return wrap(Node(Codec().decode(b.c_str(),b.size())));};
- nb::class_<Decoder>(m,"Decoder").def(nb::init<>()).def("decode",decode).def("decode_to_geojson",decode);
+struct Encoder
+{
+};
+struct Decoder
+{
+};
+NB_MODULE(_core, m)
+{
+    nb::class_<GeoJSON>(m, "GeoJSON")
+        .def(
+            "__init__",
+            [](GeoJSON *self, nb::object v) {
+                GeoJSON a;
+                a.assign(Node(convert(v)));
+                new (self) GeoJSON(std::move(a));
+            },
+            "value"_a = nb::none())
+        .def("from_json", &GeoJSON::from_json, ref)
+        .def("to_json", &GeoJSON::to_json)
+        .def(
+            "from_msgpack",
+            [](GeoJSON &s, nb::bytes b) -> GeoJSON & {
+                return s.from_msgpack({b.c_str(), b.size()});
+            },
+            ref)
+        .def("to_msgpack", [](GeoJSON &s) { return binary(s.to_msgpack()); })
+        .def(
+            "from_geobuf",
+            [](GeoJSON &s, nb::bytes b) -> GeoJSON & {
+                return s.from_geobuf(b.c_str(), b.size());
+            },
+            ref)
+        .def("to_geobuf", [](GeoJSON &s) { return binary(s.to_geobuf()); })
+        .def("load", &GeoJSON::load, ref)
+        .def("dump", &GeoJSON::dump, ref)
+        .def("to_dict", [](GeoJSON &s) { return python(s.node.value()); })
+        .def_prop_ro("__geo_interface__",
+                     [](GeoJSON &s) { return python(s.node.value()); })
+        .def("as_numpy", [](GeoJSON &s) {
+            auto p = new std::vector<double>(s.as_numpy());
+            nb::capsule owner(p, [](void *v) noexcept {
+                delete static_cast<std::vector<double> *>(v);
+            });
+            return nb::ndarray<nb::numpy, const double>(
+                p->data(), {p->size() / 3, size_t(3)}, owner);
+        });
+    nb::class_<Geometry, GeoJSON>(m, "Geometry").def(nb::init<>());
+    bind_type<2>(m);
+    nb::class_<Encoder>(m, "Encoder")
+        .def(nb::init<>())
+        .def("encode",
+             [](Encoder &, const GeoJSON &s) { return binary(s.to_geobuf()); });
+    auto decode = [](Decoder &, nb::bytes b) {
+        return wrap(Node(Codec().decode(b.c_str(), b.size())));
+    };
+    nb::class_<Decoder>(m, "Decoder")
+        .def(nb::init<>())
+        .def("decode", decode)
+        .def("decode_to_geojson", decode);
+    using I = GeobufIndex;
+    nb::class_<I>(m, "GeobufIndex")
+        .def(nb::init<>())
+        .def_static("indexing", &I::indexing)
+        .def("init",
+             [](I &i, nb::bytes b) { return i.init({b.c_str(), b.size()}); })
+        .def("mmap_init", nb::overload_cast<const fs::path &>(&I::mmap_init))
+        .def("mmap_init", nb::overload_cast<const fs::path &, const fs::path &>(
+                              &I::mmap_init))
+        .def("decode_feature", &I::decode_feature)
+        .def("decode_features", &I::decode_features)
+        .def("decode_feature_of_id", &I::decode_feature_of_id)
+        .def("query", &I::query)
+        .def_ro("ids", &I::ids)
+        .def_ro("offsets", &I::offsets)
+        .def_ro("num_features", &I::num_features)
+        .def_ro("header_size", &I::header_size);
 }

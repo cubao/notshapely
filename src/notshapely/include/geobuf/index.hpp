@@ -1,0 +1,262 @@
+#pragma once
+#include "geobuf.hpp"
+#include <functional>
+#include <packedrtree.hpp>
+namespace mapbox::geojson
+{
+inline std::string build_index(const char *head, size_t len)
+{
+    using namespace FlatGeobuf;
+    Codec codec;
+    auto fc = codec.decode(head, len);
+    R r(head, len);
+    if (!r.next(4))
+        throw std::invalid_argument("Expected FeatureCollection");
+    auto data = r.get_message();
+    std::string out;
+    W w(out);
+    w.add_uint32(1, data.data().data() - head - 1 -
+                        protozero::length_of_varint(data.data().size()));
+    std::vector<uint64_t> offsets;
+    while (true) {
+        offsets.push_back(data.data().data() - head);
+        if (!data.next() || data.tag() != 1)
+            break;
+        data.skip();
+    }
+    offsets.push_back(len);
+    auto &features = fc.at("features");
+    if (offsets.size() != features.size() + 2)
+        throw std::invalid_argument("Non-contiguous features");
+    w.add_uint32(2, features.size());
+    w.add_packed_uint64(3, offsets.begin(), offsets.end());
+    std::vector<uint32_t> ids;
+    std::vector<NodeItem> items;
+    for (size_t i = 0; i < features.size(); ++i) {
+        auto &f = features[i];
+        auto &props = f.at("properties");
+        const Json *id = nullptr;
+        if (f.contains("id"))
+            id = &f.at("id");
+        else
+            for (auto key : {"id", "feature_id", "fid"})
+                if (props.contains(key)) {
+                    id = &props.at(key);
+                    break;
+                }
+        if (id && !id->is_null()) {
+            w.add_string(4, id->as<std::string>());
+            ids.push_back(i);
+        }
+        auto box = NodeItem::create(i);
+        std::function<void(const Json &)> visit = [&](const Json &v) {
+            if (v.is_object()) {
+                if (v.contains("geometries"))
+                    visit(v.at("geometries"));
+                else
+                    visit(v.at("coordinates"));
+            } else if (v.is_array() && !v.empty()) {
+                if (v[0].is_number()) {
+                    double x = v[0].as<double>(), y = v.at(1).as<double>();
+                    box.expand(NodeItem{x, y, x, y, 0});
+                } else
+                    for (auto &child : v.array_range())
+                        visit(child);
+            }
+        };
+        visit(f.at("geometry"));
+        if (box.minX <= box.maxX)
+            items.push_back(box);
+    }
+    if (!ids.empty())
+        w.add_packed_uint32(5, ids.begin(), ids.end());
+    if (!items.empty()) {
+        auto e = calcExtent(items);
+        PackedRTree tree(items, e);
+        W sub(w, 8);
+        sub.add_double(1, e.minX);
+        sub.add_double(2, e.minY);
+        sub.add_double(3, e.maxX);
+        sub.add_double(4, e.maxY);
+        sub.add_uint32(5, tree.getNumItems());
+        sub.add_uint32(6, tree.getNumNodes());
+        sub.add_uint32(7, tree.getNodeSize());
+        tree.streamWrite([&](const uint8_t *p, size_t n) {
+            sub.add_bytes(8, (const char *)p, n);
+        });
+    }
+    return out;
+}
+} // namespace mapbox::geojson
+#include <api.hpp>
+#include <mio/mio.hpp>
+#include <set>
+namespace ns
+{
+struct GeobufIndex
+{
+    uint32_t header_size = 0, num_features = 0;
+    std::vector<uint64_t> offsets;
+    std::map<std::string, uint32_t> ids;
+    mio::mmap_source file;
+    std::unique_ptr<FlatGeobuf::PackedRTree> tree;
+    Codec decoder;
+    static bool indexing(const fs::path &src, const fs::path &dst)
+    {
+        auto data = load_bytes(src);
+        dump_bytes(dst, build_index(data.data(), data.size()));
+        return true;
+    }
+    void load_tree(R r)
+    {
+        size_t count = 0, size = 0;
+        std::string bytes;
+        while (r.next())
+            switch (r.tag()) {
+            case 5:
+                count = r.get_uint32();
+                break;
+            case 7:
+                size = r.get_uint32();
+                break;
+            case 8:
+                bytes = r.get_bytes();
+                break;
+            default:
+                r.skip();
+            }
+        using namespace FlatGeobuf;
+        if (!count)
+            return;
+        if (size < 2 || size > 65535 || count > num_features)
+            throw std::invalid_argument("Invalid tree");
+        auto levels = PackedRTree::generateLevelBounds(count, size);
+        std::vector<NodeItem> nodes;
+        if (bytes.size() != levels.front().second * sizeof(NodeItem))
+            throw std::invalid_argument("Invalid tree size");
+        nodes.resize(levels.front().second);
+        std::memcpy(nodes.data(), bytes.data(), bytes.size());
+        for (size_t i = 0; i < levels.size(); i++) {
+            for (auto j = levels[i].first; j < levels[i].second; j++) {
+                auto off = nodes[j].offset;
+                if (i == 0 ? off >= num_features
+                           : off < levels[i - 1].first ||
+                                 off >= levels[i - 1].second)
+                    throw std::invalid_argument("Invalid tree offset");
+            }
+        }
+        tree = std::make_unique<PackedRTree>(nodes.data(), count, size);
+    }
+    bool init(const std::string &bytes)
+    {
+        GeobufIndex tmp;
+        R r(bytes);
+        std::vector<std::string> keys;
+        std::vector<uint32_t> idx;
+        while (r.next())
+            switch (r.tag()) {
+            case 1:
+                tmp.header_size = r.get_uint32();
+                break;
+            case 2:
+                tmp.num_features = r.get_uint32();
+                break;
+            case 3:
+                for (auto v : r.get_packed_uint64())
+                    tmp.offsets.push_back(v);
+                break;
+            case 4:
+                keys.push_back(r.get_string());
+                break;
+            case 5:
+                for (auto v : r.get_packed_uint32())
+                    idx.push_back(v);
+                break;
+            case 8:
+                tmp.load_tree(r.get_message());
+                break;
+            default:
+                r.skip();
+            }
+        if (keys.size() != idx.size() ||
+            tmp.offsets.size() != size_t(tmp.num_features) + 2 ||
+            !std::is_sorted(tmp.offsets.begin(), tmp.offsets.end()) ||
+            tmp.header_size > tmp.offsets.front())
+            throw std::invalid_argument("Invalid index");
+        for (size_t i = 0; i < keys.size(); i++) {
+            if (idx[i] >= tmp.num_features)
+                throw std::invalid_argument("Invalid ID");
+            tmp.ids.emplace(keys[i], idx[i]);
+        }
+        *this = std::move(tmp);
+        return true;
+    }
+    bool mmap_init(const fs::path &path)
+    {
+        mio::mmap_source data(path.string());
+        if (offsets.empty() || offsets.back() != data.size())
+            throw std::invalid_argument("Index/file size mismatch");
+        R r(data.data(), header_size);
+        Codec c;
+        while (r.next())
+            switch (r.tag()) {
+            case 1:
+                c.keys.push_back(r.get_string());
+                break;
+            case 2:
+                c.dim = r.get_uint32();
+                if (c.dim != 2 && c.dim != 3)
+                    throw std::invalid_argument("Invalid dimensions");
+                break;
+            case 3: {
+                auto e = r.get_uint32();
+                if (e > 18)
+                    throw std::invalid_argument("Invalid precision");
+                c.scale = std::pow(10, e);
+                break;
+            }
+            default:
+                r.skip();
+            }
+        decoder.keys = std::move(c.keys);
+        decoder.scale = c.scale;
+        decoder.dim = c.dim;
+        file = std::move(data);
+        return true;
+    }
+    bool mmap_init(const fs::path &idx, const fs::path &path)
+    {
+        init(load_bytes(idx));
+        return mmap_init(path);
+    }
+    Feature decode_feature(size_t i)
+    {
+        if (!file.is_open() || i >= num_features)
+            throw std::out_of_range("Feature unavailable");
+        R r(file.data() + offsets[i], offsets[i + 1] - offsets[i]);
+        if (!r.next() || r.tag() != 1)
+            throw std::invalid_argument("Invalid feature");
+        return Feature(Node(decoder.read(r.get_message(), 5)));
+    }
+    Feature decode_feature_of_id(const std::string &id)
+    {
+        return decode_feature(ids.at(id));
+    }
+    std::vector<Feature> decode_features(const std::vector<size_t> &indices)
+    {
+        std::vector<Feature> out;
+        for (auto i : indices)
+            out.push_back(decode_feature(i));
+        return out;
+    }
+    std::set<uint32_t> query(std::array<double, 2> lo,
+                             std::array<double, 2> hi) const
+    {
+        std::set<uint32_t> hits;
+        if (tree)
+            for (auto h : tree->search(lo[0], lo[1], hi[0], hi[1]))
+                hits.insert(h.offset);
+        return hits;
+    }
+};
+} // namespace ns

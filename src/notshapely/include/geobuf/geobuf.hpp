@@ -13,7 +13,7 @@ struct Codec
     std::vector<std::string> keys;
     int dim = 2;
     double scale = 1e6;
-    const std::vector<std::string> types = {
+    inline static const std::vector<std::string> types = {
         "Point",   "MultiPoint",   "LineString",        "MultiLineString",
         "Polygon", "MultiPolygon", "GeometryCollection"};
     void write(W &w, const Json &j)
