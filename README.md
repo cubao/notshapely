@@ -106,7 +106,7 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 ## 开发与验证
 
-运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。仓库只内置 Boost.Geometry，构建时由 `boost-headers` 补齐 Boost.Config、Range 等依赖头文件。安装预编译 wheel 无需安装 Boost。
+运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。源码包内置 Boost.Geometry 及其所需的 Boost 1.93.0 头文件。从源码构建和安装 wheel 都无需另装 Boost。
 
 用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
 

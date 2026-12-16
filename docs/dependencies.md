@@ -28,5 +28,13 @@ Mapbox 保留原始 XYZ 容器，变体与属性层改用标准库和 ojson。�
 
 - ../boost/ boost-1.93.0 @ 7b29ce9925907d4aa7c464f17207b49dd1c02d76
 - libs/geometry @ f39de8c30322067d0ed2c99b52ab9a140ea53c66
-- 仅复制 libs/geometry/include/boost 至 src/notshapely/include/boost，许可证为 docs/licenses/LICENSE_1_0.txt。更新时完整替换、用 diff -qr 校验并单独提交，禁止格式化。
-- CMake 优先使用仓库中的 Geometry。其他依赖头由构建环境的 boost-headers 1.85.0.post1 提供，不随 wheel 分发。两者版本不同，升级时需重新验证编译和 Shapely 对标用例。
+- 从 `../boost/libs/<模块>/include/boost/` 原样导入 `src/notshapely/include/boost/`。共 55 个模块、4,425 个文件，模块版本由上述 Boost 主仓库提交的子模块记录固定。许可证见 `docs/licenses/LICENSE_1_0.txt`。
+- 以完整 Geometry 为起点，递归收集头文件，保留各平台的条件包含。对根据编译器或宏选择文件的 Config、MPL、Preprocessor、FunctionTypes、NumericConversion 等模块保留完整头文件，并补齐 Math 的 Horner 模板。源码包包含这些文件，wheel 只包含编译产物、Python 接口及随包资源。
+- 版本升级时在 `../boost` 初始化对应版本的子模块，更新 `scripts/vendor_boost.py` 中的 REVISION 和本文记录。以下命令分别生成独立副本和核对当前导入内容。生成目录下的 boost 目录必须尚不存在。
+
+```sh
+python3 scripts/vendor_boost.py ../boost build/boost-new
+python3 scripts/vendor_boost.py ../boost src/notshapely/include --check
+```
+
+更新时用生成的 boost 目录完整替换旧目录，再执行核对命令。单独提交原始文件，禁止格式化。构建、测试和打包均无需相邻仓库或外部 Boost。检查源码分发包时，解压后可对其中的 include 目录执行相同的 `--check`。

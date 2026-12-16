@@ -5,7 +5,7 @@ notshapely 提供 Shapely 风格的平面几何运算、NumPy 批量查询、Geo
 ## 开发参考仓库
 
 - ../shapely/ 提供 API 与行为参考。
-- ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
+- ../boost/ 提供 Boost.Geometry 及其依赖头文件。用 `scripts/vendor_boost.py` 从同一版本导入并核对，构建时只使用仓库内的 Boost。
 - ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
 - ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
 - ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
