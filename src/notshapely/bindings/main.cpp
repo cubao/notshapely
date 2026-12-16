@@ -1,5 +1,5 @@
-#include <analysis.hpp>
 #include <geobuf/index.hpp>
+#include <metrics.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
@@ -376,6 +376,22 @@ NB_MODULE(_core, m)
     binary_op("union", ns::union_);
     binary_op("difference", ns::difference);
     binary_op("symmetric_difference", ns::symmetric_difference);
+
+    property("minimum_clearance", ns::minimum_clearance);
+    property("minimum_rotated_rectangle", ns::minimum_rotated_rectangle);
+    property("oriented_envelope", ns::minimum_rotated_rectangle);
+    batch::unary(m, "minimum_width", ns::minimum_width);
+    batch::unary(m, "minimum_clearance_line", ns::minimum_clearance_line);
+    batch::unary(m, "minimum_bounding_radius", ns::minimum_bounding_radius);
+    batch::unary(m, "minimum_bounding_circle", ns::minimum_bounding_circle);
+    batch::unary(m, "is_valid_reason", ns::is_valid_reason);
+    binary_op("shortest_line", ns::shortest_line);
+    m.def(
+        "line_merge",
+        [](const GeoJSON &g, bool directed) {
+            return wrap(ns::line_merge(g.node, directed));
+        },
+        "line"_a, "directed"_a = false);
     binary_op("relate", ns::relate);
     binary_op("touches", ns::touches);
     binary_op("crosses", ns::crosses);
