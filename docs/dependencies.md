@@ -6,3 +6,9 @@
 - ../geobuf-cpp/ @ 7949fec8632ca3585d505aa9a31f97f4dfaa9965 — src/pybind11_geojson.cpp
 - ../geobuf-cpp/ @ 7949fec8632ca3585d505aa9a31f97f4dfaa9965 — src/geobuf
 - ../headers/ @ a34a57024dfffd46cb93d5e594ce572f8ff497ff — include/{protozero,mio,packedrtree.hpp}
+
+## 更新方式
+
+核对相邻仓库的 git rev-parse HEAD 和 git ls-remote origin HEAD。jsoncons 上游为 https://github.com/danielaparker/jsoncons ，本次从 pybind11-jsoncons 随附版本更新到上列上游提交，替换 include/jsoncons 与 include/jsoncons_ext 两棵目录。下次更新也应完整替换，并核对许可证、记录新旧 SHA、独立提交、执行 make test 和 make package。
+
+Mapbox 保留原始 XYZ 容器，变体与属性层改用标准库和 ojson。旧 pybind11 绑定、RapidJSON 和 Geobuf 原始文件保留在导入提交中，当前实现按原有协议用 protozero 读写。Eigen 合并文件来自 eigen-dst，许可说明来自同仓库 eigen-src/COPYING.*。
