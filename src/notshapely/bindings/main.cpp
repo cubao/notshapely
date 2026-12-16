@@ -94,6 +94,7 @@ nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
 #include "coverage.hpp"
 #include "io.hpp"
 #include "ragged.hpp"
+#include "tree.hpp"
 constexpr auto ref = nb::rv_policy::reference_internal;
 template <int K> void bind_type(nb::module_ &m)
 {
@@ -270,6 +271,76 @@ NB_MODULE(_core, m)
     binding::bind_collections(m);
     binding::bind_coverage(m, base);
     binding::bind_ragged(m);
+    binding::bind_tree(m);
+    base.def_prop_ro("coords", [](const GeoJSON &g) {
+        auto &n = unbox(g.node);
+        if (get_type_id(n) > 2)
+            throw nb::type_error(
+                "Use geoms or exterior/interiors for compound geometries");
+        nb::list rows;
+        visit_points(n, [&](auto &p) {
+            if (n.xyz)
+                rows.append(nb::make_tuple(p.x, p.y, p.z));
+            else
+                rows.append(nb::make_tuple(p.x, p.y));
+        });
+        return nb::tuple(rows);
+    });
+    base.def_prop_ro("xy", [](const GeoJSON &g) {
+        auto &n = unbox(g.node);
+        if (get_type_id(n) > 2)
+            throw nb::type_error("Expected point or line");
+        std::vector<double> x, y;
+        visit_points(n, [&](auto &p) {
+            x.push_back(p.x);
+            y.push_back(p.y);
+        });
+        auto np = batch::numpy();
+        return nb::make_tuple(np.attr("array")(nb::cast(x)),
+                              np.attr("array")(nb::cast(y)));
+    });
+    base.def("__bool__", [](const GeoJSON &g) { return !is_empty(g.node); });
+    base.def(
+        "__eq__",
+        [](const GeoJSON &a, const GeoJSON &b) {
+            return ns::equals_identical(a.node, b.node);
+        },
+        nb::is_operator());
+    base.def("__str__",
+             [](const GeoJSON &g) { return ns::to_wkt(g.node, -1); });
+    base.def(
+        "__and__",
+        [](const GeoJSON &a, const GeoJSON &b) {
+            return wrap(ns::intersection(a.node, b.node));
+        },
+        nb::is_operator());
+    base.def(
+        "__or__",
+        [](const GeoJSON &a, const GeoJSON &b) {
+            return wrap(ns::union_(a.node, b.node));
+        },
+        nb::is_operator());
+    base.def(
+        "__sub__",
+        [](const GeoJSON &a, const GeoJSON &b) {
+            return wrap(ns::difference(a.node, b.node));
+        },
+        nb::is_operator());
+    base.def(
+        "__xor__",
+        [](const GeoJSON &a, const GeoJSON &b) {
+            return wrap(ns::symmetric_difference(a.node, b.node));
+        },
+        nb::is_operator());
+    m.def("shape", [](nb::object v) {
+        if (nb::hasattr(v, "__geo_interface__"))
+            v = v.attr("__geo_interface__");
+        Node n(convert(v));
+        return wrap(unbox(n));
+    });
+    m.def("mapping",
+          [](const GeoJSON &g) { return python(unbox(g.node).value()); });
+
     m.def(
         "setup_signal_checks",
         [](int interval) {
@@ -482,11 +553,15 @@ NB_MODULE(_core, m)
     };
     base.def("dwithin", near);
     m.def("dwithin", near);
-    auto exact = [](const GeoJSON &a, const GeoJSON &b, double tol) {
+    auto exact = [](const GeoJSON &a, const GeoJSON &b, double tol, bool norm) {
+        if (norm)
+            return ns::exact(ns::normalize(a.node), ns::normalize(b.node), tol);
         return ns::exact(a.node, b.node, tol);
     };
-    base.def("equals_exact", exact, "other"_a, "tolerance"_a = 0.);
-    m.def("equals_exact", exact, "a"_a, "b"_a, "tolerance"_a = 0.);
+    base.def("equals_exact", exact, "other"_a, "tolerance"_a = 0.,
+             "normalize"_a = false);
+    m.def("equals_exact", exact, "a"_a, "b"_a, "tolerance"_a = 0.,
+          "normalize"_a = false);
     auto buf = [](const GeoJSON &a, double d, int q) {
         return wrap(ns::buffer(a.node, d, q));
     };

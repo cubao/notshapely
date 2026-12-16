@@ -58,3 +58,48 @@ if __name__ == "__main__":
     print(f"Median us/op       notshapely   shapely {sh.__version__}")
     for size in (64, 1024, 4096):
         run(size)
+
+
+def compare_batch():
+    rng = np.random.default_rng(42)
+    sites = rng.normal(size=(1024, 2))
+    query = rng.normal(size=(128, 2))
+    left, right = ns.points(sites), sh.points(sites)
+    a, b = ns.points(query), sh.points(query)
+    index, oracle = ns.STRtree(left), sh.STRtree(right)
+    line, ref = ns.LineString(sites), sh.LineString(sites)
+    feature = ns.Feature(line)
+    data, wkb = feature.to_geobuf(), ref.wkb
+    assert feature.from_geobuf(data).as_numpy().shape == (1024, 3)
+    np.testing.assert_array_equal(index.nearest(a), oracle.nearest(b))
+    np.testing.assert_allclose(ns.distance(left, a[0]), sh.distance(right, b[0]))
+    print("Batch median us/call, 1024 sites or 128 queries")
+    for name, fn, other in [
+        (
+            "distance[1024]",
+            lambda: ns.distance(left, a[0]),
+            lambda: sh.distance(right, b[0]),
+        ),
+        (
+            "coords[1024]",
+            lambda: ns.get_coordinates(left),
+            lambda: sh.get_coordinates(right),
+        ),
+        ("nearest[128]", lambda: index.nearest(a), lambda: oracle.nearest(b)),
+        ("from_wkb", lambda: ns.from_wkb(wkb), lambda: sh.from_wkb(wkb)),
+        ("to_wkb", lambda: ns.to_wkb(line), lambda: sh.to_wkb(ref)),
+        ("buffer", lambda: ns.buffer(a[0], 1), lambda: sh.buffer(b[0], 1)),
+        (
+            "line_locate_point",
+            lambda: ns.line_locate_point(line, a[0]),
+            lambda: sh.line_locate_point(ref, b[0]),
+        ),
+    ]:
+        print(f"{name:20} {measure(fn, 20):10.3f} {measure(other, 20):10.3f}")
+    print(
+        f"from_geobuf[1024] {measure(lambda: feature.from_geobuf(data), 50):10.3f} us"
+    )
+
+
+if __name__ == "__main__":
+    compare_batch()
