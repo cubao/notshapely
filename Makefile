@@ -1,9 +1,13 @@
-.PHONY: build test install package format lint lint_install clean
+.PHONY: build test install package format lint lint_install benchmark clean
 .venv/bin/python:
 	uv venv --python 3.12
 build: .venv/bin/python
 	uv pip install -e . pytest
+benchmark: build
+	uv pip install "shapely>=2,<3"
+	.venv/bin/python benchmarks/geometry.py
 test: build
+	uv pip install "shapely>=2,<3"
 	.venv/bin/python -m pytest
 package:
 	uv build

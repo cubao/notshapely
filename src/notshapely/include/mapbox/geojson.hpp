@@ -3,12 +3,14 @@
 #include <mapbox/geometry/multi_line_string.hpp>
 #include <mapbox/geometry/multi_point.hpp>
 #include <mapbox/geometry/multi_polygon.hpp>
+#include <memory>
 #include <variant>
 namespace mapbox::geojson
 {
 using Json = jsoncons::ojson;
 namespace g = mapbox::geometry;
 using Point = g::point<double>;
+struct GeometryCache;
 struct Node
 {
     using Children = std::vector<Node>;
@@ -19,6 +21,7 @@ struct Node
     Data data;
     Json fields;
     bool xyz = false;
+    mutable std::shared_ptr<GeometryCache> cache;
     template <class T> T read(const Json &a)
     {
         if (!a.is_array())

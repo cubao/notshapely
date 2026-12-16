@@ -10,3 +10,8 @@ find_package(nanobind CONFIG REQUIRED)
 nanobind_add_module(_core src/notshapely/bindings/main.cpp)
 target_include_directories(_core SYSTEM PRIVATE src/notshapely/include)
 install(TARGETS _core LIBRARY DESTINATION notshapely)
+execute_process(
+    COMMAND "${Python_EXECUTABLE}" -c "import boost_headers; print(boost_headers.get_include())"
+    OUTPUT_VARIABLE BOOST_SUPPORT
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+target_include_directories(_core SYSTEM PRIVATE "${BOOST_SUPPORT}")

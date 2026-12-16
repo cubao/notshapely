@@ -1,0 +1,502 @@
+#pragma once
+#include <api.hpp>
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/adapted/std_variant.hpp>
+#include <boost/geometry/geometries/geometry_collection.hpp>
+#include <optional>
+namespace mapbox::geojson
+{
+namespace bg = boost::geometry;
+namespace planar
+{
+using P = bg::model::d2::point_xy<double>;
+using L = bg::model::linestring<P>;
+using A = bg::model::polygon<P>;
+using Points = bg::model::multi_point<P>;
+using Lines = bg::model::multi_linestring<L>;
+using Areas = bg::model::multi_polygon<A>;
+using Part = std::variant<Points, Lines, Areas>;
+using Shape = bg::model::geometry_collection<Part>;
+
+inline P project(const Point &p) { return {p.x, p.y}; }
+template <class T, class U> void copy_line(T &out, const U &in)
+{
+    out.reserve(in.size());
+    for (auto &p : in)
+        out.push_back(project(p));
+}
+inline void polygon(Areas &out, const g::polygon<double> &poly)
+{
+    if (poly.empty() || poly.front().empty())
+        return;
+    auto &a = out.emplace_back();
+    copy_line(a.outer(), poly.front());
+    for (size_t i = 1; i < poly.size(); ++i)
+        copy_line(a.inners().emplace_back(), poly[i]);
+    bg::correct(a);
+}
+inline void append(Shape &out, const Node &node)
+{
+    std::visit(
+        [&](const auto &v) {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, Node::Children>) {
+                for (auto &child : v)
+                    append(out, child);
+            } else if constexpr (std::is_same_v<T, Point>) {
+                out.emplace_back(Points{project(v)});
+            } else if constexpr (std::is_same_v<T, g::multi_point<double>>) {
+                Points p;
+                copy_line(p, v);
+                if (!p.empty())
+                    out.emplace_back(std::move(p));
+            } else if constexpr (std::is_same_v<T, g::polygon<double>> ||
+                                 std::is_same_v<T, g::multi_polygon<double>>) {
+                Areas a;
+                if constexpr (std::is_same_v<T, g::polygon<double>>)
+                    polygon(a, v);
+                else
+                    for (auto &poly : v)
+                        polygon(a, poly);
+                if (!a.empty())
+                    out.emplace_back(std::move(a));
+            } else if constexpr (!std::is_same_v<T, std::monostate>) {
+                Lines lines;
+                if constexpr (std::is_same_v<T, g::multi_line_string<double>>) {
+                    for (auto &line : v)
+                        if (!line.empty())
+                            copy_line(lines.emplace_back(), line);
+                } else if (!v.empty())
+                    copy_line(lines.emplace_back(), v);
+                if (!lines.empty())
+                    out.emplace_back(std::move(lines));
+            }
+        },
+        node.data);
+}
+} // namespace planar
+struct GeometryCache
+{
+    std::optional<planar::Shape> geom;
+};
+inline const Node &unbox(const Node &n)
+{
+    if (n.fields.contains("features"))
+        throw std::invalid_argument("Expected geometry or Feature");
+    return n.fields.contains("geometry")
+               ? std::get<Node::Children>(n.data).at(0)
+               : n;
+}
+inline const planar::Shape &shape(const Node &n)
+{
+    auto &v = unbox(n);
+    if (!v.cache)
+        v.cache = std::make_shared<GeometryCache>();
+    if (!v.cache->geom) {
+        planar::Shape s;
+        planar::append(s, v);
+        v.cache->geom.emplace(std::move(s));
+    }
+    return *v.cache->geom;
+}
+inline Node snapshot(const Node &n)
+{
+    // Share only the cache of the current value. Setters replace the whole
+    // node.
+    if (!n.cache)
+        n.cache = std::make_shared<GeometryCache>();
+    return n;
+}
+} // namespace mapbox::geojson
+namespace ns
+{
+namespace op
+{
+using namespace mapbox::geojson::planar;
+namespace bg = boost::geometry;
+inline Node output(const char *type)
+{
+    Node n(Json::null());
+    n.fields = Json();
+    n.fields["type"] = type;
+    n.fields["coordinates"] = array();
+    return n;
+}
+inline mapbox::geojson::Point point(const P &p) { return {p.x(), p.y()}; }
+template <class Ring> inline auto ring(const Ring &r)
+{
+    g::linear_ring<double> out;
+    for (auto &p : r)
+        out.push_back(point(p));
+    return out;
+}
+inline auto polygon(const A &a)
+{
+    g::polygon<double> out;
+    if (!a.outer().empty())
+        out.push_back(ring(a.outer()));
+    for (auto &r : a.inners())
+        out.push_back(ring(r));
+    return out;
+}
+inline Node polygons(const Areas &a)
+{
+    if (a.size() <= 1) {
+        auto n = output("Polygon");
+        n.data = a.empty() ? g::polygon<double>{} : polygon(a[0]);
+        return n;
+    }
+    auto n = output("MultiPolygon");
+    auto &v = n.data.emplace<g::multi_polygon<double>>();
+    for (auto &p : a)
+        v.push_back(polygon(p));
+    return n;
+}
+inline Node unpack(const Part &part)
+{
+    if (auto a = std::get_if<Areas>(&part))
+        return polygons(*a);
+    if (auto p = std::get_if<Points>(&part)) {
+        if (p->size() == 1) {
+            auto n = output("Point");
+            n.data = point(p->front());
+            return n;
+        }
+        auto n = output("MultiPoint");
+        auto &pts = n.data.emplace<g::multi_point<double>>();
+        for (auto &v : *p)
+            pts.push_back(point(v));
+        return n;
+    }
+    auto &lines = std::get<Lines>(part);
+    auto line = [](auto &l) {
+        g::line_string<double> v;
+        for (auto &p : l)
+            v.push_back(point(p));
+        return v;
+    };
+    if (lines.size() == 1) {
+        auto n = output("LineString");
+        n.data = line(lines.front());
+        return n;
+    }
+    auto n = output("MultiLineString");
+    auto &ls = n.data.emplace<g::multi_line_string<double>>();
+    for (auto &v : lines)
+        ls.push_back(line(v));
+    return n;
+}
+inline Node collection()
+{
+    Json j;
+    j["type"] = "GeometryCollection";
+    j["geometries"] = array();
+    return Node(std::move(j));
+}
+} // namespace op
+inline double area(const Node &n)
+{
+    double a = 0;
+    for (auto &part : shape(n))
+        if (auto p = std::get_if<op::Areas>(&part))
+            a += boost::geometry::area(*p);
+    return a;
+}
+inline double length(const Node &n)
+{
+    double a = 0;
+    for (auto &part : shape(n)) {
+        if (auto p = std::get_if<op::Areas>(&part))
+            a += boost::geometry::perimeter(*p);
+        if (auto p = std::get_if<op::Lines>(&part))
+            a += boost::geometry::length(*p);
+    }
+    return a;
+}
+inline bool is_empty(const Node &n) { return shape(n).empty(); }
+inline bool is_valid(const Node &n)
+{
+    for (auto &part : shape(n))
+        if (!std::visit([](auto &v) { return boost::geometry::is_valid(v); },
+                        part))
+            return false;
+    return true;
+}
+inline std::array<double, 4> bounds(const Node &n)
+{
+    if (is_empty(n))
+        return {NAN, NAN, NAN, NAN};
+    boost::geometry::model::box<op::P> box;
+    boost::geometry::assign_inverse(box);
+    for (auto &part : shape(n))
+        std::visit(
+            [&](auto &v) {
+                boost::geometry::expand(
+                    box, boost::geometry::return_envelope<decltype(box)>(v));
+            },
+            part);
+    return {box.min_corner().x(), box.min_corner().y(), box.max_corner().x(),
+            box.max_corner().y()};
+}
+inline Node envelope(const Node &n)
+{
+    if (is_empty(n))
+        return op::output("Point");
+    auto [a, b, c, d] = bounds(n);
+    if (a == c && b == d) {
+        auto p = op::output("Point");
+        p.data.emplace<mapbox::geojson::Point>(a, b);
+        return p;
+    }
+    op::A poly;
+    poly.outer() = {{a, b}, {a, d}, {c, d}, {c, b}, {a, b}};
+    return op::polygons({poly});
+}
+inline Node convex_hull(const Node &n)
+{
+    if (is_empty(n))
+        return op::collection();
+    op::Points pts;
+    for (auto &part : shape(n))
+        std::visit(
+            [&](auto &v) {
+                boost::geometry::for_each_point(
+                    v, [&](auto &p) { pts.push_back(p); });
+            },
+            part);
+    op::A poly;
+    boost::geometry::convex_hull(pts, poly);
+    if (boost::geometry::area(poly) != 0)
+        return op::polygons({poly});
+    auto ends =
+        std::minmax_element(pts.begin(), pts.end(), [](auto &a, auto &b) {
+            return a.x() < b.x() || (a.x() == b.x() && a.y() < b.y());
+        });
+    if (boost::geometry::equals(*ends.first, *ends.second))
+        return op::unpack(op::Points{*ends.first});
+    return op::unpack(op::Lines{op::L{*ends.first, *ends.second}});
+}
+inline Node centroid(const Node &n)
+{
+    auto out = op::output("Point");
+    double x = 0, y = 0, w = 0;
+    int dim = -1;
+    for (auto &part : shape(n)) {
+        int k = int(part.index());
+        if (k < dim)
+            continue;
+        if (k > dim) {
+            x = y = w = 0;
+            dim = k;
+        }
+        std::visit(
+            [&](auto &v) {
+                op::P p;
+                boost::geometry::centroid(v, p);
+                double weight = 1;
+                using T = std::decay_t<decltype(v)>;
+                if constexpr (std::is_same_v<T, op::Areas>)
+                    weight = boost::geometry::area(v);
+                else if constexpr (std::is_same_v<T, op::Lines>)
+                    weight = boost::geometry::length(v);
+                else
+                    weight = v.size();
+                if (!weight)
+                    weight = 1;
+                x += p.x() * weight;
+                y += p.y() * weight;
+                w += weight;
+            },
+            part);
+    }
+    if (w)
+        out.data.emplace<mapbox::geojson::Point>(x / w, y / w);
+    return out;
+}
+inline double distance(const Node &a, const Node &b)
+{
+    if (is_empty(a) || is_empty(b))
+        return NAN;
+    double d = INFINITY;
+    for (auto &x : shape(a))
+        for (auto &y : shape(b))
+            d = std::min(d, std::visit(
+                                [](auto &u, auto &v) -> double {
+                                    return boost::geometry::distance(u, v);
+                                },
+                                x, y));
+    return d;
+}
+inline bool intersects(const Node &a, const Node &b)
+{
+    for (auto &x : shape(a))
+        for (auto &y : shape(b))
+            if (std::visit(
+                    [](auto &u, auto &v) {
+                        return boost::geometry::intersects(u, v);
+                    },
+                    x, y))
+                return true;
+    return false;
+}
+inline bool disjoint(const Node &a, const Node &b) { return !intersects(a, b); }
+template <bool Boundary> inline bool inclusion(const Node &a, const Node &b)
+{
+    if (is_empty(a) || is_empty(b))
+        return false;
+    if (shape(a).size() > 1 || shape(b).size() > 1) {
+        if constexpr (Boundary)
+            return boost::geometry::covered_by(shape(a), shape(b));
+        else
+            return boost::geometry::within(shape(a), shape(b));
+    }
+    for (auto &x : shape(a)) {
+        auto &y = shape(b).front();
+        if (!std::visit(
+                [](auto &u, auto &v) {
+                    using U = std::decay_t<decltype(u)>;
+                    using V = std::decay_t<decltype(v)>;
+                    if constexpr (boost::geometry::topological_dimension<
+                                      U>::value >
+                                  boost::geometry::topological_dimension<
+                                      V>::value)
+                        return false;
+                    else if constexpr (Boundary)
+                        return boost::geometry::covered_by(u, v);
+                    else
+                        return boost::geometry::within(u, v);
+                },
+                x, y))
+            return false;
+    }
+    return true;
+}
+inline bool within(const Node &a, const Node &b)
+{
+    return inclusion<false>(a, b);
+}
+inline bool contains(const Node &a, const Node &b) { return within(b, a); }
+inline bool covers(const Node &a, const Node &b)
+{
+    return inclusion<true>(b, a);
+}
+inline bool covered_by(const Node &a, const Node &b) { return covers(b, a); }
+inline bool equals(const Node &a, const Node &b)
+{
+    if (is_empty(a) || is_empty(b))
+        return is_empty(a) && is_empty(b);
+    return covers(a, b) && covers(b, a);
+}
+enum class SetOp
+{
+    intersection,
+    unite,
+    difference,
+    symmetric
+};
+inline Node overlay(const Node &a, const Node &b, SetOp which)
+{
+    auto &x = shape(a);
+    auto &y = shape(b);
+    if (which == SetOp::difference && x.empty())
+        return unbox(a);
+    op::Shape out;
+    switch (which) {
+    case SetOp::intersection:
+        boost::geometry::intersection(x, y, out);
+        break;
+    case SetOp::unite:
+        boost::geometry::union_(x, y, out);
+        break;
+    case SetOp::difference:
+        boost::geometry::difference(x, y, out);
+        break;
+    case SetOp::symmetric:
+        boost::geometry::sym_difference(x, y, out);
+        break;
+    }
+    // A shared polygon edge can also be emitted as its own endpoint.
+    if (which == SetOp::intersection && out.size() > 1) {
+        for (auto &part : out)
+            if (auto pts = std::get_if<op::Points>(&part)) {
+                pts->erase(
+                    std::remove_if(
+                        pts->begin(), pts->end(),
+                        [&](auto &p) {
+                            for (auto &other : out) {
+                                if (auto lines = std::get_if<op::Lines>(&other);
+                                    lines &&
+                                    boost::geometry::covered_by(p, *lines))
+                                    return true;
+                                if (auto areas = std::get_if<op::Areas>(&other);
+                                    areas &&
+                                    boost::geometry::covered_by(p, *areas))
+                                    return true;
+                            }
+                            return false;
+                        }),
+                    pts->end());
+            }
+        out.erase(std::remove_if(out.begin(), out.end(),
+                                 [](auto &v) {
+                                     return std::visit(
+                                         [](auto &m) { return m.empty(); }, v);
+                                 }),
+                  out.end());
+    }
+    // Boost may emit one multi-geometry per disconnected component.
+    if (out.size() > 1 && std::all_of(out.begin(), out.end(), [&](auto &part) {
+            return part.index() == out.front().index();
+        })) {
+        std::visit(
+            [&](auto &first) {
+                using Multi = std::decay_t<decltype(first)>;
+                for (size_t i = 1; i < out.size(); ++i) {
+                    auto &next = std::get<Multi>(out[i]);
+                    first.insert(first.end(),
+                                 std::make_move_iterator(next.begin()),
+                                 std::make_move_iterator(next.end()));
+                }
+            },
+            out.front());
+        out.resize(1);
+    }
+    if (out.size() == 1)
+        return op::unpack(out.front());
+    if (out.empty()) {
+        auto dim = [](auto &v) {
+            return v.empty() ? size_t(3) : v.front().index();
+        };
+        auto k = which == SetOp::difference ? dim(x) : std::min(dim(x), dim(y));
+        if (k == 0)
+            return op::output("Point");
+        if (k == 1) {
+            auto n = op::output("LineString");
+            n.data.emplace<g::line_string<double>>();
+            return n;
+        }
+        if (k == 2)
+            return op::polygons({});
+    }
+    auto n = op::collection();
+    for (auto &part : out)
+        std::get<Node::Children>(n.data).push_back(op::unpack(part));
+    return n;
+}
+inline Node intersection(const Node &a, const Node &b)
+{
+    return overlay(a, b, SetOp::intersection);
+}
+inline Node union_(const Node &a, const Node &b)
+{
+    return overlay(a, b, SetOp::unite);
+}
+inline Node difference(const Node &a, const Node &b)
+{
+    return overlay(a, b, SetOp::difference);
+}
+inline Node symmetric_difference(const Node &a, const Node &b)
+{
+    return overlay(a, b, SetOp::symmetric);
+}
+} // namespace ns

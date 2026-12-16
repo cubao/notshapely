@@ -8,6 +8,7 @@
 #include <nanobind/stl/set.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
+#include <operations.hpp>
 namespace nb = nanobind;
 using namespace ns;
 using namespace nb::literals;
@@ -106,7 +107,7 @@ template <int K> void bind_type(nb::module_ &m)
                 new (self) T(std::move(f));
             },
             "geometry"_a = nb::none(), "properties"_a = nb::none());
-        c.def("geometry", [](T &s) { return wrap(s.geometry()); });
+        c.def("geometry", [](T &s) { return wrap(snapshot(s.geometry())); });
         for (auto k : {"properties", "id"})
             c.def(k, [k](T &s) {
                 return s.node.fields.contains(k) ? python(s.node.fields.at(k))
@@ -170,8 +171,8 @@ struct Decoder
 };
 NB_MODULE(_core, m)
 {
-    nb::class_<GeoJSON>(m, "GeoJSON")
-        .def(
+    nb::class_<GeoJSON> base(m, "GeoJSON");
+    base.def(
             "__init__",
             [](GeoJSON *self, nb::object v) {
                 GeoJSON a;
@@ -210,6 +211,50 @@ NB_MODULE(_core, m)
         });
     nb::class_<Geometry, GeoJSON>(m, "Geometry").def(nb::init<>());
     bind_type<2>(m);
+    auto property = [&](const char *name, auto fn) {
+        auto get = [fn](const GeoJSON &g) {
+            using T = decltype(fn(g.node));
+            if constexpr (std::is_same_v<T, Node>)
+                return wrap(fn(g.node));
+            else if constexpr (std::is_same_v<T, std::array<double, 4>>) {
+                auto v = fn(g.node);
+                return nb::make_tuple(v[0], v[1], v[2], v[3]);
+            } else
+                return fn(g.node);
+        };
+        base.def_prop_ro(name, get);
+        m.def(name, get);
+    };
+    auto binary_op = [&](const char *name, auto fn) {
+        auto call = [fn](const GeoJSON &a, const GeoJSON &b) {
+            if constexpr (std::is_same_v<decltype(fn(a.node, b.node)), Node>)
+                return wrap(fn(a.node, b.node));
+            else
+                return fn(a.node, b.node);
+        };
+        base.def(name, call);
+        m.def(name, call);
+    };
+    property("area", ns::area);
+    property("length", ns::length);
+    property("bounds", ns::bounds);
+    property("centroid", ns::centroid);
+    property("convex_hull", ns::convex_hull);
+    property("envelope", ns::envelope);
+    property("is_empty", ns::is_empty);
+    property("is_valid", ns::is_valid);
+    binary_op("distance", ns::distance);
+    binary_op("intersects", ns::intersects);
+    binary_op("disjoint", ns::disjoint);
+    binary_op("contains", ns::contains);
+    binary_op("within", ns::within);
+    binary_op("covers", ns::covers);
+    binary_op("covered_by", ns::covered_by);
+    binary_op("equals", ns::equals);
+    binary_op("intersection", ns::intersection);
+    binary_op("union", ns::union_);
+    binary_op("difference", ns::difference);
+    binary_op("symmetric_difference", ns::symmetric_difference);
     nb::class_<Encoder>(m, "Encoder")
         .def(nb::init<>())
         .def("encode",
