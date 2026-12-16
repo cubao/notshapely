@@ -10,6 +10,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <operations.hpp>
+#include <triangulation.hpp>
 namespace nb = nanobind;
 using namespace ns;
 using namespace nb::literals;
@@ -418,6 +419,29 @@ NB_MODULE(_core, m)
             return wrap(ns::maximum_inscribed_circle(g.node, d));
         },
         "geometry"_a, "tolerance"_a = nb::none());
+    batch::unary(m, "constrained_delaunay_triangles",
+                 ns::constrained_delaunay_triangles);
+    m.def(
+        "delaunay_triangles",
+        [](const GeoJSON &g, double t, bool edges) {
+            return wrap(ns::delaunay_triangles(g.node, t, edges));
+        },
+        "geometry"_a, "tolerance"_a = 0., "only_edges"_a = false);
+    m.def(
+        "concave_hull",
+        [](const GeoJSON &g, double r, bool holes) {
+            return wrap(ns::concave_hull(g.node, r, holes));
+        },
+        "geometry"_a, "ratio"_a = 0., "allow_holes"_a = false);
+    m.def(
+        "voronoi_polygons",
+        [](const GeoJSON &g, double t, nb::object e, bool edges, bool ordered) {
+            return wrap(ns::voronoi_polygons(
+                g.node, t, e.is_none() ? nullptr : &batch::node(e), edges,
+                ordered));
+        },
+        "geometry"_a, "tolerance"_a = 0., "extend_to"_a = nb::none(),
+        "only_edges"_a = false, "ordered"_a = false);
     binary_op("split", ns::split);
     binary_op("shared_paths", ns::shared_paths);
     batch::unary(m, "node", ns::node);
