@@ -1,73 +1,15 @@
 # notshapely
 
-对标 Shapely 的 Python 几何库。内部采用定制的 Mapbox GeoJSON，使用 C++17 和 nanobind。第一阶段实现几何容器、有序属性、JSON、MessagePack、Geobuf 及索引。通过 Boost.Geometry 提供与 Shapely 接口对齐的几何计算。
+notshapely 是一个提供 Shapely 风格 API 的 Python 几何库。你可以直接对 Geometry 和 Feature 做平面运算，批量查询 NumPy 坐标，读写 GeoJSON、MessagePack 和 Geobuf，并在内存或文件中建立空间索引。
 
-## 开发参考仓库
-
-- ../shapely/ 提供 API 与行为参考。
-- ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
-- ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
-- ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
-- ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
-- ../fast-crossing/ 和 ../headers/ 提供点在多边形内判断的实现参考。
-- ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
-- ../pybind11-jsoncons/ 提供 Python 值转换参考。
-- ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
-- ../eigen-core-amalgamate/ 提供合并后的 Eigen 头文件。
-
-## 开发与验证
-
-准备 uv、CMake、C++17 编译器。用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
-
-## 使用
-
-```python
-import notshapely as ns
-
-f = ns.Feature().geometry(ns.Point(1, 2, 3)).properties({"name": "上海"}).id(7)
-data = f.to_geobuf()
-copy = ns.Feature().from_geobuf(data)
-coords = copy.as_numpy()
-ns.FeatureCollection([f]).dump("points.pbf")
-ns.GeobufIndex.indexing("points.pbf", "points.idx")
-index = ns.GeobufIndex()
-index.mmap_init("points.idx", "points.pbf")
-assert index.decode_feature_of_id("7").properties()["name"] == "上海"
-assert index.query([0, 0], [2, 3]) == {0}
-```
-
-属性无参读取，传值修改并返回自身。读取的几何和属性是副本。as_numpy() 返回只读 float64 N×3 快照，二维坐标补零，复合几何按顺序展开。
-
-to_json()/from_json() 使用字符串，to_msgpack()/from_msgpack() 和 to_geobuf()/from_geobuf() 使用 bytes。文件 load()/dump() 支持 .json、.geojson、.mpk、.msgpack、.pbf 和 .geobuf。Geobuf 使用统一坐标维度，默认最多保留八位小数，数字 ID 沿用 pybind11-geobuf 的 int64 编码。LinearRing 作为多边形环使用，Geobuf 没有独立环类型。空间查询返回包围盒相交的要素序号。
-
-### Geobuf 精度和纯内存索引
-
-```python
-fc = ns.FeatureCollection([f])
-data = fc.to_geobuf(precision=7, round_z=2)
-idx = ns.GeobufIndex.indexing(data)
-assert isinstance(idx, bytes)
-index = ns.GeobufIndex()
-index.init(idx, data)
-assert index.decode_feature_of_id("7").id() == 7
-```
-
-`to_geobuf` 和 `dump` 的关键字参数为 `precision=8`、`only_xy=False` 和 `round_z=None`。precision 是小数位数上限，取值 0 到 18，坐标缩放后超出可编码范围会报错。only_xy 丢弃 Z，round_z 在编码前单独舍入 Z。独立的 `ns.Encoder(max_precision=10**6)` 与 pybind11-geobuf 一样接受十进制缩放倍数，可传入几何、要素、集合或字典。Geobuf 使用统一维度，混合维度可能补零。跨库测试比较解码值，属性顺序与编码字节可能不同。
-
-`GeobufIndex.indexing_bytes(data)` 和单参数 `indexing(data)` 等价。只用索引查询时可调用 `init(idx)`，随机解码时使用 `init(idx, data)`，C++ 保存数据副本。文件版仍可使用 mmap_init。
-
-### 类型提示和持续集成
-
-构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，不自动发布。
-
-C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
+几何与有序属性存储在定制的 Mapbox GeoJSON 容器中。C++17 实现通过 nanobind 暴露给 Python，按需缓存 Boost.Geometry 运算对象。运行时依赖 NumPy，无需安装 Shapely 或 GEOS。
 
 ## Shapely 风格的平面运算
 
 ```python
 import notshapely as ns
 
-poly = ns.Polygon([[[0, 0], [3, 0], [3, 2], [0, 2], [0, 0]]])
+poly = ns.from_wkt("POLYGON ((0 0, 3 0, 3 2, 0 2, 0 0))")
 f = ns.Feature(poly)
 assert f.geometry().area == ns.area(f) == 6
 assert f.geometry().contains(ns.Point(1, 1))
@@ -92,7 +34,45 @@ assert tree.query(region, predicate="contains").tolist() == [0, 1]
 assert ns.from_wkb(region.wkb).equals(region)
 ```
 
-首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。计时不包含对象构造，报告七轮中位数。
+## GeoJSON 与 Geobuf
+
+```python
+import notshapely as ns
+
+f = ns.Feature().geometry(ns.Point(1, 2, 3)).properties({"name": "上海"}).id(7)
+data = f.to_geobuf()
+copy = ns.Feature().from_geobuf(data)
+coords = copy.as_numpy()
+ns.FeatureCollection([f]).dump("points.pbf")
+ns.GeobufIndex.indexing("points.pbf", "points.idx")
+index = ns.GeobufIndex()
+index.mmap_init("points.idx", "points.pbf")
+assert index.decode_feature_of_id("7").properties()["name"] == "上海"
+assert index.query([0, 0], [2, 3]) == {0}
+```
+
+属性无参读取，传值修改并返回自身。读取的几何和属性是副本。as_numpy() 返回只读 float64 N×3 快照，二维坐标补零，复合几何按顺序展开。
+
+to_json()/from_json() 使用字符串，to_msgpack()/from_msgpack() 和 to_geobuf()/from_geobuf() 使用 bytes。文件 load()/dump() 支持 .json、.geojson、.mpk、.msgpack、.pbf 和 .geobuf。Geobuf 使用统一坐标维度，默认最多保留八位小数，数字 ID 沿用 pybind11-geobuf 的 int64 编码。LinearRing 作为多边形环使用，Geobuf 没有独立环类型。空间查询返回包围盒相交的要素序号。
+
+### Geobuf 精度和纯内存索引
+
+```python
+import notshapely as ns
+
+f = ns.Feature(ns.Point(1, 2, 3)).id(7)
+fc = ns.FeatureCollection([f])
+data = fc.to_geobuf(precision=7, round_z=2)
+idx = ns.GeobufIndex.indexing(data)
+assert isinstance(idx, bytes)
+index = ns.GeobufIndex()
+index.init(idx, data)
+assert index.decode_feature_of_id("7").id() == 7
+```
+
+`to_geobuf` 和 `dump` 的关键字参数为 `precision=8`、`only_xy=False` 和 `round_z=None`。precision 是小数位数上限，取值 0 到 18，坐标缩放后超出可编码范围会报错。only_xy 丢弃 Z，round_z 在编码前单独舍入 Z。独立的 `ns.Encoder(max_precision=10**6)` 与 pybind11-geobuf 一样接受十进制缩放倍数，可传入几何、要素、集合或字典。Geobuf 使用统一维度，混合维度可能补零。跨库测试比较解码值，属性顺序与编码字节可能不同。
+
+`GeobufIndex.indexing_bytes(data)` 和单参数 `indexing(data)` 等价。只用索引查询时可调用 `init(idx)`，随机解码时使用 `init(idx, data)`，C++ 保存数据副本。文件版仍可使用 mmap_init。
 
 ## 批量点查询与空间索引
 
@@ -111,7 +91,32 @@ dynamic.insert((5, 5)).remove(items[0])
 assert dynamic.search((3, 3)) == [items[1]]
 ```
 
-两个索引都接受点、外包框、Geometry 和 Feature。查询按插入时的二维外包框计算，相交包括接触，最近邻按到框的距离排序，同距离按插入顺序返回。修改对象前先删除，修改后重新插入。精确几何关系需对候选项另行判断。
+两个索引都接受点、外包框、Geometry 和 Feature。查询按插入时的二维外包框计算，相交包括接触，最近邻按到框的距离排序，同距离按插入顺序返回。对象的几何发生变化时，Flatbush 需要重建。使用 RBush 时，在修改前删除原条目，修改后重新插入。精确几何关系需对候选项另行判断。
 
 - Flatbush 返回从零开始的插入编号。也可预设容量，用 `add` 或 `add_all` 填充，未填满时用 `trim()`，再 `finish()`。二进制读写支持 Flatbush v3 Float64，读取时从叶节点重建索引。
 - RBush 保留原始对象，内部合并多棵 PackedRTree，删除时过滤失效条目并定期重建。结构和遍历顺序可能与 JS 不同。`to_json()` 返回包含原始对象的树形字典，传给 `from_json()` 可恢复。要与 JS 交换 JSON，请使用带 minX、minY、maxX、maxY 的可序列化字典。
+
+## 开发与验证
+
+准备 uv、CMake、C++17 编译器。用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
+
+首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。
+
+### 类型提示和持续集成
+
+构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，不自动发布。
+
+C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
+
+## 开发参考仓库
+
+- ../shapely/ 提供 API 与行为参考。
+- ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
+- ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
+- ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
+- ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
+- ../fast-crossing/ 和 ../headers/ 提供点在多边形内判断的实现参考。
+- ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
+- ../pybind11-jsoncons/ 提供 Python 值转换参考。
+- ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
+- ../eigen-core-amalgamate/ 提供合并后的 Eigen 头文件。
