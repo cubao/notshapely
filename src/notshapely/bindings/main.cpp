@@ -1,5 +1,6 @@
 #include <editing.hpp>
 #include <geobuf/index.hpp>
+#include <linework.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
@@ -417,6 +418,18 @@ NB_MODULE(_core, m)
             return wrap(ns::maximum_inscribed_circle(g.node, d));
         },
         "geometry"_a, "tolerance"_a = nb::none());
+    binary_op("split", ns::split);
+    binary_op("shared_paths", ns::shared_paths);
+    batch::unary(m, "node", ns::node);
+    batch::unary(m, "make_valid", ns::make_valid);
+    batch::unary(m, "build_area", ns::build_area);
+    m.def("polygonize", [](nb::object x) {
+        return wrap(ns::polygonize(binding::InputArray(x).values));
+    });
+    m.def("polygonize_full", [](nb::object x) {
+        auto v = ns::polygonize_full(binding::InputArray(x).values);
+        return nb::make_tuple(wrap(v[0]), wrap(v[1]), wrap(v[2]), wrap(v[3]));
+    });
     binary_op("relate", ns::relate);
     binary_op("touches", ns::touches);
     binary_op("crosses", ns::crosses);
