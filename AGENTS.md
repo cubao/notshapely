@@ -1,10 +1,11 @@
 # notshapely
 
-对标 Shapely 的 Python 几何库。内部采用定制的 Mapbox GeoJSON，使用 C++17 和 nanobind。第一阶段实现几何容器、有序属性、JSON、MessagePack、Geobuf 及索引。后续将通过 Boost.Geometry 提供与 Shapely 接口对齐的几何计算。
+对标 Shapely 的 Python 几何库。内部采用定制的 Mapbox GeoJSON，使用 C++17 和 nanobind。第一阶段实现几何容器、有序属性、JSON、MessagePack、Geobuf 及索引。通过 Boost.Geometry 提供与 Shapely 接口对齐的几何计算。
 
 ## 开发参考仓库
 
 - ../shapely/ 提供 API 与行为参考。
+- ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
 - ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
 - ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、protozero、mio 和 packedrtree。
 - ../pybind11-jsoncons/ 提供 Python 值转换参考。
@@ -20,3 +21,7 @@
 ## C++ 与 Python 边界
 
 业务能力在 C++17 头文件中实现，必须能在无 Python 环境下使用。nanobind 仅负责导出接口、类型转换和生命周期管理，Python 包只重导出符号。Geobuf 解码直接填充 Mapbox 容器，禁止通过 JSON 文本中转。新增测试和 benchmark 仅从 Python 侧调用。
+
+## 几何运算
+
+以 Mapbox 为存储，Boost.Geometry 仅作内部 XY 运算表示。保持几何值与缓存一致，setter 替换几何节点，禁止绕过 setter 原地改动已缓存坐标。全局函数和对象接口共用 C++ 实现，接受 Geometry 和 Feature，几何结果返回 Mapbox。新增测试和基准在 Python 侧对照 Shapely。运行 make lint_install 安装 hook，make lint 全量检查。禁止格式化或直接修改 include/boost 下的源码。

@@ -1,10 +1,11 @@
 # notshapely
 
-对标 Shapely 的 Python 几何库。内部采用定制的 Mapbox GeoJSON，使用 C++17 和 nanobind。第一阶段实现几何容器、有序属性、JSON、MessagePack、Geobuf 及索引。后续将通过 Boost.Geometry 提供与 Shapely 接口对齐的几何计算。
+对标 Shapely 的 Python 几何库。内部采用定制的 Mapbox GeoJSON，使用 C++17 和 nanobind。第一阶段实现几何容器、有序属性、JSON、MessagePack、Geobuf 及索引。通过 Boost.Geometry 提供与 Shapely 接口对齐的几何计算。
 
 ## 开发参考仓库
 
 - ../shapely/ 提供 API 与行为参考。
+- ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
 - ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
 - ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、protozero、mio 和 packedrtree。
 - ../pybind11-jsoncons/ 提供 Python 值转换参考。
@@ -36,4 +37,25 @@ assert index.query([0, 0], [2, 3]) == {0}
 
 to_json()/from_json() 使用字符串，to_msgpack()/from_msgpack() 和 to_geobuf()/from_geobuf() 使用 bytes。文件 load()/dump() 支持 .json、.geojson、.mpk、.msgpack、.pbf 和 .geobuf。Geobuf 使用六位小数精度和统一坐标维度，数字 ID 沿用 pybind11-geobuf 的 int64 编码。LinearRing 作为多边形环使用，Geobuf 没有独立环类型。空间查询返回包围盒相交的要素序号。
 
-C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。Boost.Geometry 计算仍在规划中。
+C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
+
+## Shapely 风格的平面运算
+
+```python
+import notshapely as ns
+
+poly = ns.Polygon([[[0, 0], [3, 0], [3, 2], [0, 2], [0, 0]]])
+f = ns.Feature(poly)
+assert f.geometry().area == ns.area(f) == 6
+assert f.geometry().contains(ns.Point(1, 1))
+assert ns.intersection(f, poly).equals(poly)
+```
+
+以下操作同时提供模块函数和对象接口。Feature 自动取其几何，构造结果返回独立的 Mapbox 几何，不携带原 Feature 的属性。运算使用 XY，原始 XYZ 坐标保留。首次运算按需生成 Boost 表示，后续运算复用。替换坐标或几何后重新按需生成，单独修改属性不会清空几何缓存。
+
+- 属性包括 area、length、bounds、centroid、convex_hull、envelope、is_empty、is_valid。
+- 方法包括 distance、intersects、disjoint、contains、within、covers、covered_by、equals、intersection、union、difference、symmetric_difference。
+
+当前支持标量 Geometry 和 Feature，未实现 Shapely 的向量化接口。退化几何、非法输入和浮点精度边界可能与 GEOS 有差异。
+
+首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。计时不包含对象构造，报告七轮中位数。

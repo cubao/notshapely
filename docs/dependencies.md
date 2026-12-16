@@ -12,3 +12,10 @@
 核对相邻仓库的 git rev-parse HEAD 和 git ls-remote origin HEAD。jsoncons 上游为 https://github.com/danielaparker/jsoncons ，本次从 pybind11-jsoncons 随附版本更新到上列上游提交，替换 include/jsoncons 与 include/jsoncons_ext 两棵目录。下次更新也应完整替换，并核对许可证、记录新旧 SHA、独立提交、执行 make test 和 make package。
 
 Mapbox 保留原始 XYZ 容器，变体与属性层改用标准库和 ojson。旧 pybind11 绑定、RapidJSON 和 Geobuf 原始文件保留在导入提交中，当前实现按原有协议用 protozero 读写。Eigen 合并文件来自 eigen-dst，许可说明来自同仓库 eigen-src/COPYING.*。
+
+## Boost.Geometry
+
+- ../boost/ boost-1.93.0 @ 7b29ce9925907d4aa7c464f17207b49dd1c02d76
+- libs/geometry @ f39de8c30322067d0ed2c99b52ab9a140ea53c66
+- 仅复制 libs/geometry/include/boost 至 src/notshapely/include/boost，许可证为 docs/licenses/LICENSE_1_0.txt。更新时完整替换、用 diff -qr 校验并单独提交，禁止格式化。
+- CMake 优先使用仓库中的 Geometry。其他依赖头由构建环境的 boost-headers 1.85.0.post1 提供，不随 wheel 分发。两者版本不同，升级时需重新验证编译和 Shapely 对标用例。
