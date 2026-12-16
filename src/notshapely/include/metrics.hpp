@@ -95,7 +95,7 @@ inline Node calipers(const Node &n, bool width)
                 far = u;
         }
         double cost = (top - bottom) * (width ? 1 : hi - lo);
-        if (cost >= best)
+        if (cost >= best * (1 - 8 * std::numeric_limits<double>::epsilon()))
             continue;
         best = cost;
         auto at = [&](double u, double v) {
@@ -209,6 +209,8 @@ inline Node shortest_line(const Node &a, const Node &b)
 inline std::string is_valid_reason(const Node &n)
 {
     for (auto &part : shape(n)) {
+        if (is_valid(n))
+            return "Valid Geometry";
         std::string reason;
         if (!std::visit(
                 [&](auto &v) { return boost::geometry::is_valid(v, reason); },

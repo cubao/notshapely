@@ -4,7 +4,7 @@
 namespace ns
 {
 inline bool has_m(const Node &) { return false; }
-inline double get_m(const Node &) { return NAN; }
+inline double get_m(const Node &n) { return ordinate(n, 3); }
 inline Node offset_curve(const Node &n, double d, int quad,
                          const std::string &join, double limit)
 {

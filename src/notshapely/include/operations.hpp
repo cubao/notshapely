@@ -233,10 +233,25 @@ inline double length(const Node &n)
 inline bool is_empty(const Node &n) { return shape(n).empty(); }
 inline bool is_valid(const Node &n)
 {
-    for (auto &part : shape(n))
+    for (auto &part : shape(n)) {
+        // Relative coordinate tolerances can collapse small triangles far from
+        // the origin.
+        if (auto a = std::get_if<op::Areas>(&part);
+            a && a->size() == 1 && a->front().inners().empty()) {
+            const auto &r = a->front().outer();
+            if (r.size() == 4 && r.front().x() == r.back().x() &&
+                r.front().y() == r.back().y()) {
+                using Side = boost::geometry::strategy::side::side_robust<
+                    double, boost::geometry::strategy::side::fp_equals_policy>;
+                if (!Side::apply(r[0], r[1], r[2]))
+                    return false;
+                continue;
+            }
+        }
         if (!std::visit([](auto &v) { return boost::geometry::is_valid(v); },
                         part))
             return false;
+    }
     return true;
 }
 inline std::array<double, 4> bounds(const Node &n)
@@ -471,8 +486,58 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
         boost::geometry::sym_difference(x, y, out);
         break;
     }
-    // A shared polygon edge can also be emitted as its own endpoint.
-    if (which == SetOp::intersection && out.size() > 1) {
+    // Split the surviving linework at crossings, including point contacts
+    // which Boost leaves inside a segment when subtracting another line.
+    if (which != SetOp::intersection && x.size() == 1 && y.size() == 1 &&
+        std::holds_alternative<op::Lines>(x.front()) &&
+        std::holds_alternative<op::Lines>(y.front())) {
+        op::Points cuts;
+        boost::geometry::intersection(std::get<op::Lines>(x.front()),
+                                      std::get<op::Lines>(y.front()), cuts);
+        if (!cuts.empty())
+            for (auto &part : out)
+                if (auto lines = std::get_if<op::Lines>(&part)) {
+                    op::Lines split;
+                    for (auto &line : *lines) {
+                        if (line.empty())
+                            continue;
+                        op::L piece{line.front()};
+                        for (size_t i = 1; i < line.size(); ++i) {
+                            auto &a = line[i - 1];
+                            auto &b = line[i];
+                            boost::geometry::model::segment<op::P> segment(a,
+                                                                           b);
+                            op::Points points;
+                            for (const auto &p : cuts)
+                                if (!boost::geometry::equals(p, a) &&
+                                    boost::geometry::covered_by(p, segment))
+                                    points.push_back(p);
+                            std::sort(
+                                points.begin(), points.end(),
+                                [&](auto &p, auto &q) {
+                                    return boost::geometry::comparable_distance(
+                                               p, a) <
+                                           boost::geometry::comparable_distance(
+                                               q, a);
+                                });
+                            for (auto &p : points) {
+                                if (boost::geometry::equals(piece.back(), p))
+                                    continue;
+                                piece.push_back(p);
+                                split.push_back(std::move(piece));
+                                piece = op::L{p};
+                            }
+                            if (!boost::geometry::equals(piece.back(), b))
+                                piece.push_back(b);
+                        }
+                        if (piece.size() > 1)
+                            split.push_back(std::move(piece));
+                    }
+                    *lines = std::move(split);
+                }
+    }
+    // Drop isolated points already represented by another output component.
+    if (out.size() > 1) {
         for (auto &part : out)
             if (auto pts = std::get_if<op::Points>(&part)) {
                 pts->erase(

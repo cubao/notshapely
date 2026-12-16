@@ -161,6 +161,9 @@ inline double ordinate(const Node &n, int i)
 {
     auto &v = unbox(n);
     auto p = std::get_if<Position>(&v.data);
+    if (!p && get_type_id(n) == 0)
+        throw std::invalid_argument(std::string("get") + "XYZM"[i] +
+                                    " called on empty Point");
     return !p                ? NAN
            : i == 0          ? p->x
            : i == 1          ? p->y
@@ -220,15 +223,32 @@ inline bool is_simple(const Node &n)
 {
     if (get_type_id(n) == 7)
         return false;
-    for (auto &part : shape(n))
-        if (!std::visit([](auto &v) { return boost::geometry::is_simple(v); },
-                        part))
+    for (auto &part : shape(n)) {
+        if (auto polys = std::get_if<op::Areas>(&part)) {
+            if (is_valid(n))
+                return true;
+            // Polygon simplicity is defined independently for each boundary
+            // ring.
+            auto simple = [](const auto &ring) {
+                return ring.size() >= 4 && boost::geometry::is_simple(
+                                               op::L(ring.begin(), ring.end()));
+            };
+            for (auto &poly : *polys)
+                if (!simple(poly.outer()) ||
+                    !std::all_of(poly.inners().begin(), poly.inners().end(),
+                                 simple))
+                    return false;
+        } else if (!std::visit(
+                       [](auto &v) { return boost::geometry::is_simple(v); },
+                       part))
             return false;
+    }
     return true;
 }
 inline bool is_ring(const Node &n)
 {
-    return get_num_points(n) > 0 && is_closed(n) && is_simple(n);
+    return (get_type_id(n) == 2 || get_type_id(n) == 1) && is_closed(n) &&
+           is_simple(n);
 }
 template <class F> Node transform_node(const Node &input, F fn)
 {

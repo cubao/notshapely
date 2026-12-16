@@ -129,7 +129,7 @@ struct WktReader
             flag = word();
         if (flag == "EMPTY") {
             auto n = empty(id);
-            n.xyz = z;
+            n.xyz = z && id < 4;
             return n;
         }
         if (!flag.empty())
