@@ -73,6 +73,8 @@ def test_index(tmp_path, legacy):
             assert index.decode_feature(3).id() == 4
             assert index.decode_feature_of_id("4").properties() == {"x": 3}
             assert n.Decoder().decode(data)[3].id() == 4
+        # Windows cannot truncate files while the previous reader maps them.
+        del index
 
 
 def test_empty_feature_in_collection():
