@@ -1,0 +1,12 @@
+[build-system]
+requires=["scikit-build-core>=0.10","nanobind>=2.4"]
+build-backend="scikit_build_core.build"
+[project]
+name="notshapely"
+version="0.1.0"
+requires-python=">=3.10"
+dependencies=["numpy"]
+readme="README.md"
+[tool.scikit-build]
+build-dir="build/{wheel_tag}"
+wheel.exclude=["**/include/**","**/bindings/**"]
