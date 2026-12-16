@@ -226,4 +226,25 @@ using MultiPolygon = Typed<8>;
 using GeometryCollection = Typed<9>;
 using Feature = Typed<10>;
 using FeatureCollection = Typed<11>;
+struct Encoder
+{
+    int precision = 0;
+    bool only_xy;
+    std::optional<int> round_z;
+    Encoder(uint32_t factor = 1000000, bool xy = false,
+            std::optional<int> z = {})
+        : only_xy(xy), round_z(z)
+    {
+        while (factor > 1 && factor % 10 == 0) {
+            factor /= 10;
+            ++precision;
+        }
+        if (factor != 1)
+            throw std::invalid_argument("max_precision must be a power of ten");
+    }
+    std::string encode(const GeoJSON &value) const
+    {
+        return value.to_geobuf(precision, only_xy, round_z);
+    }
+};
 } // namespace ns

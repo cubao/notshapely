@@ -63,3 +63,46 @@ def test_precision():
     ]
     with pytest.raises(ValueError):
         p.to_geobuf(precision=-1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "POINT (3.12345678 -2.25)",
+        "MULTIPOINT ((1 2),(3 4))",
+        "LINESTRING (0 1,2 3)",
+        "MULTILINESTRING ((0 1,2 3),(5 6,7 8))",
+        "POLYGON ((0 0,0 4,4 4,4 0,0 0),(1 1,2 1,2 2,1 1))",
+        "MULTIPOLYGON (((0 0,2 0,0 2,0 0)),((4 4,6 4,4 6,4 4)))",
+        "GEOMETRYCOLLECTION (POINT (1 2),LINESTRING (3 4,5 6))",
+    ],
+)
+def test_roundtrip_through_legacy(text):
+    legacy = pytest.importorskip("pybind11_geobuf")
+    g = ns.from_wkt(text)
+    props = {
+        "name": "苏州",
+        "obj": {"a": [1, False, None]},
+        "count": 2**40,
+        "temperature": -1.25,
+    }
+    feature = ns.Feature(g, props).id("test")
+    for obj in (g, feature, ns.FeatureCollection([feature])):
+        wire = obj.to_geobuf()
+        back = legacy.geojson.GeoJSON().from_geobuf(wire).to_geobuf()
+        assert ns.GeoJSON().from_geobuf(back).to_dict() == obj.to_dict()
+        other = legacy.Encoder(max_precision=10**8).encode(obj.to_dict())
+        decoded = ns.GeoJSON().from_geobuf(other)
+        assert decoded.to_dict() == obj.to_dict()
+        assert json.loads(legacy.Decoder().decode(decoded.to_geobuf())) == json.loads(
+            legacy.Decoder().decode(other)
+        )
+
+
+def test_encoder_dict():
+    encoder = ns.Encoder(max_precision=1000, round_z=1)
+    g = ns.Point(1.123456, 2, 3.45)
+    assert encoder.max_precision() == 1000
+    assert encoder.round_z() == 1
+    assert not encoder.only_xy()
+    assert encoder.encode(g.to_dict()) == g.to_geobuf(precision=3, round_z=1)

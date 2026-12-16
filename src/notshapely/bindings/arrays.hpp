@@ -134,6 +134,19 @@ struct Operand
         return v.is_none() ? nullptr : &node(v);
     }
 };
+template <class F>
+nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
+{
+    auto triple =
+        numpy().attr("broadcast_arrays")(objects(x), objects(y), limit);
+    nb::object a = triple[0], b = triple[1], t = triple[2];
+    Operand lhs(a), rhs(b);
+    auto limits = t.attr("ravel")();
+    return apply<bool>(a, [&](size_t i) {
+        auto p = lhs.get(i), q = rhs.get(i);
+        return nb::cast(p && q && fn(*p, *q, nb::cast<double>(limits[i])));
+    });
+}
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
     m.def(

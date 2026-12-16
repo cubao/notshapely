@@ -220,22 +220,6 @@ template <int K> void bind_type(nb::module_ &m)
     if constexpr (K < 11)
         bind_type<K + 1>(m);
 }
-struct Encoder
-{
-    int precision = 0;
-    bool only_xy;
-    std::optional<int> round_z;
-    Encoder(uint32_t factor, bool xy, std::optional<int> z)
-        : only_xy(xy), round_z(z)
-    {
-        while (factor > 1 && factor % 10 == 0) {
-            factor /= 10;
-            ++precision;
-        }
-        if (factor != 1)
-            throw std::invalid_argument("max_precision must be a power of ten");
-    }
-};
 struct Decoder
 {
 };
@@ -587,8 +571,14 @@ NB_MODULE(_core, m)
     auto near = [](const GeoJSON &a, const GeoJSON &b, double d) {
         return ns::dwithin(a.node, b.node, d);
     };
-    base.def("dwithin", near);
-    m.def("dwithin", near);
+    base.def("dwithin", near, "other"_a, "distance"_a);
+    m.def("dwithin", near, "a"_a, "b"_a, "distance"_a);
+    m.def(
+        "dwithin",
+        [](nb::object a, nb::object b, nb::object distance) {
+            return batch::threshold(a, b, distance, ns::dwithin);
+        },
+        "a"_a.none(), "b"_a.none(), "distance"_a);
     auto exact = [](const GeoJSON &a, const GeoJSON &b, double tol, bool norm) {
         if (norm)
             return ns::exact(ns::normalize(a.node), ns::normalize(b.node), tol);
@@ -598,6 +588,18 @@ NB_MODULE(_core, m)
              "normalize"_a = false);
     m.def("equals_exact", exact, "a"_a, "b"_a, "tolerance"_a = 0.,
           "normalize"_a = false);
+    m.def(
+        "equals_exact",
+        [](nb::object a, nb::object b, nb::object tolerance, bool normalize) {
+            return batch::threshold(
+                a, b, tolerance,
+                [normalize](const Node &x, const Node &y, double t) {
+                    return normalize ? ns::exact(ns::normalize(x),
+                                                 ns::normalize(y), t)
+                                     : ns::exact(x, y, t);
+                });
+        },
+        "a"_a.none(), "b"_a.none(), "tolerance"_a = 0., "normalize"_a = false);
     auto enums = nb::module_::import_("enum").attr("IntEnum");
     m.attr("BufferCapStyle") =
         enums("BufferCapStyle",
@@ -733,9 +735,18 @@ NB_MODULE(_core, m)
         .def(nb::init<uint32_t, bool, std::optional<int>>(), nb::kw_only(),
              "max_precision"_a = 1000000, "only_xy"_a = false,
              "round_z"_a = nb::none())
-        .def("encode", [](Encoder &e, const GeoJSON &s) {
-            return binary(s.to_geobuf(e.precision, e.only_xy, e.round_z));
-        });
+        .def("encode",
+             [](Encoder &e, const GeoJSON &s) { return binary(e.encode(s)); })
+        .def("encode",
+             [](Encoder &e, nb::dict data) {
+                 return binary(e.encode(GeoJSON().assign(Node(convert(data)))));
+             })
+        .def("max_precision",
+             [](const Encoder &e) {
+                 return static_cast<uint32_t>(std::pow(10, e.precision));
+             })
+        .def("only_xy", [](const Encoder &e) { return e.only_xy; })
+        .def("round_z", [](const Encoder &e) { return e.round_z; });
     auto decode = [](Decoder &, nb::bytes b) {
         return wrap(Codec().decode(b.c_str(), b.size()));
     };
