@@ -7,7 +7,10 @@
 - ../shapely/ 提供 API 与行为参考。
 - ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
 - ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
-- ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、protozero、mio 和 packedrtree。
+- ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
+- ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
+- ../fast-crossing/ 和 ../headers/ 提供点在多边形内判断的实现参考。
+- ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
 - ../pybind11-jsoncons/ 提供 Python 值转换参考。
 - ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
 - ../eigen-core-amalgamate/ 提供合并后的 Eigen 头文件。

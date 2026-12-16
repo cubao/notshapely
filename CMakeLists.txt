@@ -7,7 +7,7 @@ execute_process(
     OUTPUT_VARIABLE nanobind_DIR
     OUTPUT_STRIP_TRAILING_WHITESPACE)
 find_package(nanobind CONFIG REQUIRED)
-nanobind_add_module(_core src/notshapely/bindings/main.cpp)
+nanobind_add_module(_core src/notshapely/bindings/main.cpp src/notshapely/bindings/extras.cpp)
 target_include_directories(_core SYSTEM PRIVATE src/notshapely/include)
 install(TARGETS _core LIBRARY DESTINATION notshapely)
 execute_process(

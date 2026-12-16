@@ -225,8 +225,10 @@ struct Encoder
 struct Decoder
 {
 };
+void bind_extras(nb::module_ &parent);
 NB_MODULE(_core, m)
 {
+    bind_extras(m);
     nb::class_<GeoJSON> base(m, "GeoJSON");
     base.def(
             "__init__",

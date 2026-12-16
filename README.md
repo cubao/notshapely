@@ -7,7 +7,10 @@
 - ../shapely/ 提供 API 与行为参考。
 - ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
 - ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
-- ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、protozero、mio 和 packedrtree。
+- ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
+- ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
+- ../fast-crossing/ 和 ../headers/ 提供点在多边形内判断的实现参考。
+- ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
 - ../pybind11-jsoncons/ 提供 Python 值转换参考。
 - ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
 - ../eigen-core-amalgamate/ 提供合并后的 Eigen 头文件。
@@ -70,3 +73,25 @@ assert ns.from_wkb(region.wkb).equals(region)
 ```
 
 首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。计时不包含对象构造，报告七轮中位数。
+
+## 批量点查询与空间索引
+
+`contains_xy(poly, xy)` 和 `intersects_xy(poly, x, y)` 支持 NumPy 坐标。前者排除边界，后者包含边界。多边形首次查询时按 Y 区间缓存边，后续查询复用。修改几何或调用 `destroy_prepared` 会清除缓存。
+
+```python
+from notshapely.extras import Flatbush, RBush
+
+items = [(0, 0), (2, 2, 4, 4)]
+fixed = Flatbush.load(items)
+assert fixed.search((1, 1, 3, 3)) == [1]
+assert Flatbush.from_bytes(fixed.data).neighbors(0, 0, 1) == [0]
+
+dynamic = RBush().load(items)
+dynamic.insert((5, 5)).remove(items[0])
+assert dynamic.search((3, 3)) == [items[1]]
+```
+
+两个索引都接受点、外包框、Geometry 和 Feature。查询按插入时的二维外包框计算，相交包括接触，最近邻按到框的距离排序，同距离按插入顺序返回。修改对象前先删除，修改后重新插入。精确几何关系需对候选项另行判断。
+
+- Flatbush 返回从零开始的插入编号。也可预设容量，用 `add` 或 `add_all` 填充，未填满时用 `trim()`，再 `finish()`。二进制读写支持 Flatbush v3 Float64，读取时从叶节点重建索引。
+- RBush 保留原始对象，内部合并多棵 PackedRTree，删除时过滤失效条目并定期重建。结构和遍历顺序可能与 JS 不同。`to_json()` 返回包含原始对象的树形字典，传给 `from_json()` 可恢复。要与 JS 交换 JSON，请使用带 minX、minY、maxX、maxY 的可序列化字典。

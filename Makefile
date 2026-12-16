@@ -6,6 +6,7 @@ build: .venv/bin/python
 benchmark: build
 	uv pip install "shapely==2.2.0"
 	.venv/bin/python benchmarks/geometry.py
+	.venv/bin/python benchmarks/extras.py
 test: build
 	uv pip install "shapely==2.2.0"
 	.venv/bin/python -m pytest

@@ -5,7 +5,14 @@
 - ../jsoncons/ @ 1d198d833d98ed6fa76ba106e78e11321c264f2d — include
 - ../geobuf-cpp/ @ 7949fec8632ca3585d505aa9a31f97f4dfaa9965 — src/pybind11_geojson.cpp
 - ../geobuf-cpp/ @ 7949fec8632ca3585d505aa9a31f97f4dfaa9965 — src/geobuf
-- ../headers/ @ a34a57024dfffd46cb93d5e594ce572f8ff497ff — include/{protozero,mio,packedrtree.hpp}
+- ../headers/ @ a34a57024dfffd46cb93d5e594ce572f8ff497ff — include/{mio,packedrtree.hpp}
+- ../protozero/ @ c6ea615c70ba6cbad9fdb7f3e67632cf55ce0534 — include/protozero，替换原先来自 ../headers/ 的版本。许可证见 docs/licenses/protozero.md 和 protozero.from_folly。更新时在官方 mapbox/protozero 仓库执行 `git pull --ff-only`，完整同步头文件并用 `diff -qr` 核对。
+
+## 算法和接口参考（构建时无需这些仓库）
+
+- ../fast-crossing/ @ 73d4452087457b8a1f7189efacbceb1dd2b944c7 — 点与多边形
+- ../flatbush/ @ 0701b9d186499d73fee1ddfcb1f1e0e873de052d — 静态索引和 v3 二进制格式
+- ../rbush/ @ e59712716a84dda2e31f9b471b32faa178d8056f — 动态索引和 JSON 结构
 
 ## 更新方式
 
