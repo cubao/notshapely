@@ -12,12 +12,12 @@
 
 #include <jsoncons/allocator_set.hpp>
 #include <jsoncons/basic_json.hpp>
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/conv_error.hpp>
 #include <jsoncons/json_decoder.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/reflect/decode_traits.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/source.hpp>
 #include <jsoncons/utility/more_type_traits.hpp>
 
@@ -28,10 +28,10 @@
 namespace jsoncons { 
 namespace bson {
 
-template <typename T,typename BytesLike>
+template <typename T,typename BytesViewLike>
 typename std::enable_if<ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_byte_sequence<BytesLike>::value,read_result<T>>::type 
-try_decode_bson(const BytesLike& v, 
+                        ext_traits::is_bytes_view_like<BytesViewLike>::value,read_result<T>>::type 
+try_decode_bson(const BytesViewLike& v, 
     const bson_decode_options& options = bson_decode_options())
 {
     using value_type = T;
@@ -53,10 +53,10 @@ try_decode_bson(const BytesLike& v,
     return result_type{decoder.get_result()};
 }
 
-template <typename T,typename BytesLike>
+template <typename T,typename BytesViewLike>
 typename std::enable_if<!ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_byte_sequence<BytesLike>::value,read_result<T>>::type 
-try_decode_bson(const BytesLike& v, 
+                        ext_traits::is_bytes_view_like<BytesViewLike>::value,read_result<T>>::type 
+try_decode_bson(const BytesViewLike& v, 
     const bson_decode_options& options = bson_decode_options())
 {
     using value_type = T;
@@ -69,7 +69,7 @@ try_decode_bson(const BytesLike& v,
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(make_alloc_set(), cursor);
+    return reflect::decode_traits<T>::decode(make_alloc_set(), cursor);
 }
 
 template <typename T>
@@ -111,7 +111,7 @@ try_decode_bson(std::istream& is,
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(make_alloc_set(), cursor);
+    return reflect::decode_traits<T>::decode(make_alloc_set(), cursor);
 }
 
 template <typename T,typename InputIt>
@@ -125,7 +125,7 @@ try_decode_bson(InputIt first, InputIt last,
     std::error_code ec;   
     jsoncons::json_decoder<T> decoder;
     auto adaptor = make_json_visitor_adaptor<json_visitor>(decoder);
-    basic_bson_reader<binary_iterator_source<InputIt>> reader(binary_iterator_source<InputIt>(first, last), adaptor, options);
+    basic_bson_reader<iterator_source<InputIt>> reader(iterator_source<InputIt>(first, last), adaptor, options);
     reader.read(ec);
     if (JSONCONS_UNLIKELY(ec))
     {
@@ -147,22 +147,22 @@ try_decode_bson(InputIt first, InputIt last,
     using result_type = read_result<value_type>;
 
     std::error_code ec;
-    basic_bson_cursor<binary_iterator_source<InputIt>> cursor(binary_iterator_source<InputIt>(first, last), options, ec);
+    basic_bson_cursor<iterator_source<InputIt>> cursor(iterator_source<InputIt>(first, last), options, ec);
     if (JSONCONS_UNLIKELY(ec))
     {
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(make_alloc_set(), cursor);
+    return reflect::decode_traits<T>::decode(make_alloc_set(), cursor);
 }
 
 // With leading allocator_set parameter
 
-template <typename T,typename BytesLike,typename Alloc,typename TempAlloc >
+template <typename T,typename BytesViewLike,typename Alloc,typename TempAlloc >
 typename std::enable_if<ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_byte_sequence<BytesLike>::value,read_result<T>>::type 
+                        ext_traits::is_bytes_view_like<BytesViewLike>::value,read_result<T>>::type 
 try_decode_bson(const allocator_set<Alloc,TempAlloc>& aset,
-    const BytesLike& v, 
+    const BytesViewLike& v, 
     const bson_decode_options& options = bson_decode_options())
 {
     using value_type = T;
@@ -184,11 +184,11 @@ try_decode_bson(const allocator_set<Alloc,TempAlloc>& aset,
     return result_type{decoder.get_result()};
 }
 
-template <typename T,typename BytesLike,typename Alloc,typename TempAlloc >
+template <typename T,typename BytesViewLike,typename Alloc,typename TempAlloc >
 typename std::enable_if<!ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_byte_sequence<BytesLike>::value,read_result<T>>::type 
+                        ext_traits::is_bytes_view_like<BytesViewLike>::value,read_result<T>>::type 
 try_decode_bson(const allocator_set<Alloc,TempAlloc>& aset,
-    const BytesLike& v, 
+    const BytesViewLike& v, 
     const bson_decode_options& options = bson_decode_options())
 {
     using value_type = T;
@@ -201,7 +201,7 @@ try_decode_bson(const allocator_set<Alloc,TempAlloc>& aset,
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(aset, cursor);
+    return reflect::decode_traits<T>::decode(aset, cursor);
 }
 
 template <typename T,typename Alloc,typename TempAlloc >
@@ -248,7 +248,7 @@ try_decode_bson(const allocator_set<Alloc,TempAlloc>& aset,
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(aset, cursor);
+    return reflect::decode_traits<T>::decode(aset, cursor);
 }
 
 template <typename T, typename... Args>

@@ -1,0 +1,160 @@
+// Copyright 2013-2026 Daniel Parker
+// Distributed under the Boost license, Version 1.0.
+// (See accompanying file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+// See https://github.com/danielaparker/jsoncons for latest version
+
+#ifndef JSONCONS_EXT_CBOR_CBOR_COMMON_HPP
+#define JSONCONS_EXT_CBOR_CBOR_COMMON_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+#include <jsoncons/config/jsoncons_config.hpp>
+#include <jsoncons/json_visitor.hpp>
+
+// 0x00..0x17 (0..23)
+#define JSONCONS_EXT_CBOR_0x00_0x17 \
+    0x00:case 0x01:case 0x02:case 0x03:case 0x04:case 0x05:case 0x06:case 0x07:case 0x08:case 0x09:case 0x0a:case 0x0b:case 0x0c:case 0x0d:case 0x0e:case 0x0f:case 0x10:case 0x11:case 0x12:case 0x13:case 0x14:case 0x15:case 0x16:case 0x17
+
+#define JSONCONS_EXT_CBOR_ARRAY_TAGS \
+    0x40:case 0x41:case 0x42:case 0x43:case 0x44:case 0x45:case 0x46:case 0x47:case 0x48:case 0x49:case 0x4a:case 0x4b:case 0x4c:case 0x4d:case 0x4e:case 0x4f:case 0x50:case 0x51:case 0x52:case 0x53:case 0x54:case 0x55:case 0x56:case 0x57    
+
+namespace jsoncons { 
+namespace cbor { 
+
+enum class cbor_major_type : uint8_t
+{
+    unsigned_integer = 0x00,
+    negative_integer = 0x01,
+    byte_string = 0x02,
+    text_string = 0x03,
+    array = 0x04,
+    map = 0x05,   
+    tag = 0x06,
+    simple = 0x7
+};
+
+constexpr bool is_container(cbor_major_type type) noexcept
+{
+    return (static_cast<uint8_t>(type) & 0xfe) ==
+           static_cast<uint8_t>(cbor_major_type::array);
+}
+
+constexpr bool is_integer(cbor_major_type type) noexcept
+{
+    return type <= cbor_major_type::negative_integer;
+}
+
+enum class typed_array_type : uint8_t
+{
+    uint8         = 0x40,
+    uint8_clamped = 0x44,
+    uint16        = 0x41, // 0x41, 0x45
+    uint32        = 0x42, // 0x42, 0x46
+    uint64        = 0x43, // 0x43, 0x47
+    int8          = 0x48,
+    int16         = 0x49, // 0x49, 0x4d
+    int32         = 0x4a, // 0x4a, 0x4e
+    int64         = 0x4b, // 0x4b, 0x4f
+    float16       = 0x50, // 0x50, 0x54
+    float32       = 0x51, // 0x51, 0x55
+    float64       = 0x52, // 0x52, 0x56
+    float128      = 0x53  // 0x53, 0x57
+};
+
+constexpr typed_array_type to_typed_array_type(uint64_t tag) noexcept
+{
+    return (tag >= 0x40 && tag <= 0x57 && tag != 0x4C)
+        ? static_cast<typed_array_type>(tag & ~uint64_t{0x04})
+        : typed_array_type{};
+}
+
+constexpr std::size_t typed_array_element_size(uint64_t tag) noexcept
+{
+    return std::size_t{1} << ((tag & 0x03) + ((tag & 0x10) != 0));
+}
+
+constexpr jsoncons::endian typed_array_endian(uint64_t tag) noexcept
+{
+    return (tag & 0x04) != 0 ? jsoncons::endian::little : jsoncons::endian::big; 
+}
+
+constexpr std::size_t element_size(typed_array_type type) noexcept
+{
+    return typed_array_element_size(static_cast<uint64_t>(type));
+}
+
+enum class array_layout
+{
+    row_major,
+    column_major
+};
+
+inline
+jsoncons::cbor::cbor_major_type get_major_type(uint8_t initial_byte)
+{
+    static constexpr uint8_t major_type_shift = 0x05;
+    uint8_t value = initial_byte >> major_type_shift;
+    return static_cast<jsoncons::cbor::cbor_major_type>(value);
+}
+
+inline
+uint8_t get_additional_info(uint8_t initial_byte)
+{
+    static constexpr uint8_t additional_information_mask = (1U << 5) - 1;
+    uint8_t value = initial_byte & additional_information_mask;
+    return value;
+}
+
+namespace detail {
+
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_010_mask = 0xE0;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_f_mask = 0x10;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_s_mask = 0x08;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_e_mask = 0x04;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_ll_mask = 0x03;
+
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_010_shift = 5;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_f_shift = 4;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_s_shift = 3;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_e_shift = 2;
+JSONCONS_INLINE_CONSTEXPR uint8_t cbor_array_tags_ll_shift = 0;
+
+namespace additional_info
+{
+    JSONCONS_INLINE_CONSTEXPR uint8_t indefinite_length = 0x1f;
+}
+
+inline
+size_t min_length_for_stringref(uint64_t index)
+{
+    std::size_t n;
+    if (index <= 23)
+    {
+        n = 3;
+    }
+    else if (index <= 255)
+    {
+        n = 4;
+    }
+    else if (index <= 65535)
+    {
+        n = 5;
+    }
+    else if (index <= 4294967295)
+    {
+        n = 7;
+    }
+    else 
+    {
+        n = 11;
+    }
+    return n;
+}
+
+} // namespace detail 
+} // namespace cbor
+} // namespace jsoncons
+
+#endif

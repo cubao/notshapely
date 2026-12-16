@@ -17,16 +17,16 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/utility/write_number.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 #include <jsoncons/json_error.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_options.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/sink.hpp>
 #include <jsoncons/utility/bigint.hpp>
 #include <jsoncons/utility/byte_string.hpp>
@@ -558,12 +558,7 @@ namespace jsoncons {
             {
                 //std::cout << "noesc\n";
                 sink_.push_back('\"');
-                const CharT* begin = sv.data();
-                const CharT* end = begin + sv.length();
-                for (const CharT* it = begin; it != end; ++it)
-                {
-                    sink_.push_back(*it);
-                }
+                sink_.append(sv.data(), sv.length());
                 sink_.push_back('\"');
                 column_ += (sv.length()+2);
             }
@@ -756,7 +751,7 @@ namespace jsoncons {
                     break_line();
                 }
             }
-            std::size_t length = jsoncons::from_integer(value, sink_);
+            std::size_t length = jsoncons::append_to_string(value, sink_);
             column_ += length;
             end_value();
             JSONCONS_VISITOR_RETURN;
@@ -778,7 +773,7 @@ namespace jsoncons {
                     break_line();
                 }
             }
-            std::size_t length = jsoncons::from_integer(value, sink_);
+            std::size_t length = jsoncons::append_to_string(value, sink_);
             column_ += length;
             end_value();
             JSONCONS_VISITOR_RETURN;
@@ -1270,12 +1265,7 @@ namespace jsoncons {
             {
                 //std::cout << "noesc\n";
                 sink_.push_back('\"');
-                const CharT* begin = sv.data();
-                const CharT* end = begin + sv.length();
-                for (const CharT* it = begin; it != end; ++it)
-                {
-                    sink_.push_back(*it);
-                }
+                sink_.append(sv.data(), sv.length());
                 sink_.push_back('\"');
             }
             else if (tag == semantic_tag::bigint)
@@ -1441,7 +1431,7 @@ namespace jsoncons {
             {
                 sink_.push_back(',');
             }
-            jsoncons::from_integer(value, sink_);
+            jsoncons::append_to_string(value, sink_);
             if (!stack_.empty())
             {
                 stack_.back().increment_count();
@@ -1458,7 +1448,7 @@ namespace jsoncons {
             {
                 sink_.push_back(',');
             }
-            jsoncons::from_integer(value, sink_);
+            jsoncons::append_to_string(value, sink_);
             if (!stack_.empty())
             {
                 stack_.back().increment_count();

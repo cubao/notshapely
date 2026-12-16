@@ -16,10 +16,10 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/json_decoder.hpp>
 #include <jsoncons/json_parser.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/semantic_tag.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
 
@@ -482,6 +482,20 @@ namespace detail {
                                 buffer.push_back(*p_);
                                 ++p_;
                                 ++column_;
+                                break;
+                            case '+':
+                                // An exponent sign, as in 1e+2. Anywhere else the
+                                // number ends here.
+                                if (!buffer.empty() && (buffer.back() == 'e' || buffer.back() == 'E'))
+                                {
+                                    buffer.push_back(*p_);
+                                    ++p_;
+                                    ++column_;
+                                }
+                                else
+                                {
+                                    state_stack_.pop_back(); // number
+                                }
                                 break;
                             default:
                                 state_stack_.pop_back(); // number
@@ -1906,6 +1920,11 @@ namespace detail {
                             ++column_;
                             state_stack_.back() = path_state::escape_expect_surrogate_pair1;
                         }
+                        else if (JSONCONS_UNLIKELY(unicode_traits::is_low_surrogate(cp)))
+                        {
+                            ec = jsonpath_errc::invalid_codepoint;
+                            return path_expression_type(alloc_);
+                        }
                         else
                         {
                             unicode_traits::convert(&cp, 1, buffer);
@@ -1975,6 +1994,11 @@ namespace detail {
                         cp2 = append_to_codepoint(cp2, *p_, ec);
                         if (JSONCONS_UNLIKELY(ec))
                         {
+                            return path_expression_type(alloc_);
+                        }
+                        if (JSONCONS_UNLIKELY(!unicode_traits::is_low_surrogate(cp2)))
+                        {
+                            ec = jsonpath_errc::invalid_codepoint;
                             return path_expression_type(alloc_);
                         }
                         uint32_t codepoint = 0x10000 + ((cp & 0x3FF) << 10) + (cp2 & 0x3FF);

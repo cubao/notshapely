@@ -17,12 +17,12 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/sink.hpp>
 #include <jsoncons/utility/binary.hpp>
 #include <jsoncons/utility/byte_string.hpp>
@@ -42,7 +42,6 @@ class basic_bson_encoder final : public basic_json_visitor<char>
 {
     enum class decimal_parse_state { start, integer, exp1, exp2, fraction1 };
     static constexpr int64_t nanos_in_milli = 1000000;
-    static constexpr int64_t nanos_in_second = 1000000000;
     static constexpr int64_t millis_in_second = 1000;
 public:
     using allocator_type = Allocator;
@@ -53,12 +52,12 @@ public:
 private:
     struct stack_item
     {
-        jsoncons::bson::bson_container_type type_;
+        jsoncons::bson::container_type type_;
         std::size_t offset_{0};
         std::size_t name_offset_{0};
         std::size_t index_{0};
 
-        stack_item(jsoncons::bson::bson_container_type type, std::size_t offset) noexcept
+        stack_item(jsoncons::bson::container_type type, std::size_t offset) noexcept
            : type_(type), offset_(offset)
         {
         }
@@ -85,19 +84,21 @@ private:
 
         bool is_object() const
         {
-            return type_ == jsoncons::bson::bson_container_type::document;
+            return type_ == jsoncons::bson::container_type::document;
         }
 
-
+        bool is_array() const
+        {
+            return type_ == jsoncons::bson::container_type::array;
+        }
     };
 
     sink_type sink_;
-    int max_nesting_depth_;
+    std::size_t max_nesting_depth_;
     allocator_type alloc_;
 
     std::vector<stack_item> stack_;
     std::vector<uint8_t> buffer_;
-    int nesting_depth_{0};
 public:
 
     // Noncopyable and nonmoveable
@@ -116,7 +117,7 @@ public:
                                 const bson_encode_options& options, 
                                 const Allocator& alloc = Allocator())
        : sink_(std::forward<Sink>(sink)),
-         max_nesting_depth_(options.max_nesting_depth()),
+         max_nesting_depth_(static_cast<std::size_t>(options.max_nesting_depth())),
          alloc_(alloc)
     {
     }
@@ -133,7 +134,6 @@ public:
     {
         stack_.clear();
         buffer_.clear();
-        nesting_depth_ = 0;
     }
 
     void reset(Sink&& sink)
@@ -145,14 +145,14 @@ public:
 private:
     // Implementing methods
 
-    void visit_flush() override
+    void visit_flush() final
     {
         sink_.flush();
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = bson_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
@@ -167,16 +167,19 @@ private:
             before_value(jsoncons::bson::bson_type::document_type);
         }
 
-        stack_.emplace_back(jsoncons::bson::bson_container_type::document, buffer_.size());
+        stack_.emplace_back(jsoncons::bson::container_type::document, buffer_.size());
         buffer_.insert(buffer_.end(), sizeof(int32_t), 0);
 
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) final
     {
-        JSONCONS_ASSERT(!stack_.empty());
-        --nesting_depth_;
+        if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_object()))
+        {
+            ec = bson_errc::unmatched_end_object;
+            JSONCONS_VISITOR_RETURN;
+        }
 
         buffer_.push_back(0x00);
 
@@ -194,9 +197,9 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = bson_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
@@ -210,15 +213,18 @@ private:
             }
             before_value(jsoncons::bson::bson_type::array_type);
         }
-        stack_.emplace_back(jsoncons::bson::bson_container_type::array, buffer_.size());
+        stack_.emplace_back(jsoncons::bson::container_type::array, buffer_.size());
         buffer_.insert(buffer_.end(), sizeof(int32_t), 0);
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) final
     {
-        JSONCONS_ASSERT(!stack_.empty());
-        --nesting_depth_;
+        if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_array()))
+        {
+            ec = bson_errc::unmatched_end_array;
+            JSONCONS_VISITOR_RETURN;
+        }
 
         buffer_.push_back(0x00);
 
@@ -236,7 +242,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context&, std::error_code&) final
     {
         stack_.back().member_offset(buffer_.size());
         buffer_.push_back(0x00); // reserve space for code
@@ -248,7 +254,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag tag, const ser_context&, std::error_code& ec) final
     {
         if (stack_.empty())
         {
@@ -267,7 +273,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool val, semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool val, semantic_tag, const ser_context&, std::error_code& ec) final
     {
         if (stack_.empty())
         {
@@ -287,7 +293,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag tag, const ser_context&, std::error_code& ec) final
     {
         if (stack_.empty())
         {
@@ -328,7 +334,7 @@ private:
                 std::size_t last = sv.find_last_of('/');
                 if (first == string_view::npos || last == string_view::npos || first == last)
                 {
-                    ec = bson_errc::invalid_regex_string;
+                    ec = bson_errc::bad_regex;
                     JSONCONS_VISITOR_RETURN;
                 }
                 string_view regex = sv.substr(first+1,last-1);
@@ -359,9 +365,9 @@ private:
                 buffer_.insert(buffer_.end(), sizeof(int32_t), 0);
                 std::size_t string_offset = buffer_.size();
                 auto sink = unicode_traits::validate(sv.data(), sv.size());
-                if (sink.ec != unicode_traits::conv_errc())
+                if (sink.ec != unicode_traits::unicode_errc())
                 {
-                    ec = bson_errc::invalid_utf8_text_string;
+                    ec = bson_errc::invalid_utf8;
                     JSONCONS_VISITOR_RETURN;
                 }
                 for (auto c : sv)
@@ -380,7 +386,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
         semantic_tag, 
         const ser_context&,
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (stack_.empty())
         {
@@ -406,9 +412,9 @@ private:
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
-        uint64_t ext_tag, 
+        uint64_t raw_tag, 
         const ser_context&,
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (stack_.empty())
         {
@@ -421,7 +427,7 @@ private:
         buffer_.insert(buffer_.end(), sizeof(int32_t), 0);
         std::size_t string_offset = buffer_.size();
 
-        buffer_.push_back(static_cast<uint8_t>(ext_tag)); // default subtype
+        buffer_.push_back(static_cast<uint8_t>(raw_tag)); // default subtype
 
         for (auto c : b)
         {
@@ -436,7 +442,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_int64(int64_t val, 
         semantic_tag tag, 
         const ser_context&,
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         static constexpr int64_t min_value_div_1000 = (std::numeric_limits<int64_t>::min)() / 1000;
         static constexpr int64_t max_value_div_1000 = (std::numeric_limits<int64_t>::max)() / 1000;
@@ -495,7 +501,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_uint64(uint64_t val, 
         semantic_tag tag, 
         const ser_context&,
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         static constexpr uint64_t max_value_div_1000 = (std::numeric_limits<uint64_t>::max)() / 1000;
         if (stack_.empty())
@@ -523,7 +529,7 @@ private:
                 before_value(jsoncons::bson::bson_type::datetime_type);
                 if (val != 0)
                 {
-                    val /= nanos_in_second;
+                    val /= nanos_in_milli;
                 }
                 binary::native_to_little(static_cast<int64_t>(val),std::back_inserter(buffer_));
                 break;
@@ -553,7 +559,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_double(double val, 
         semantic_tag,
         const ser_context&,
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (stack_.empty())
         {

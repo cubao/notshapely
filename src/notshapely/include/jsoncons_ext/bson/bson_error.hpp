@@ -19,8 +19,10 @@ enum class bson_errc
     success = 0,
     unexpected_eof = 1,
     source_error,
-    invalid_utf8_text_string,
+    invalid_utf8,
     max_nesting_depth_exceeded,
+    unmatched_end_array,
+    unmatched_end_object,
     string_length_is_non_positive,
     length_is_negative,
     number_too_large,
@@ -28,8 +30,9 @@ enum class bson_errc
     datetime_too_small,
     datetime_too_large,
     expected_bson_document,
-    invalid_regex_string,
+    bad_regex,
     size_mismatch,
+    expected_boolean,
     unknown_type
 };
 
@@ -49,16 +52,20 @@ public:
                 return "Unexpected end of file";
             case bson_errc::source_error:
                 return "Source error";
-            case bson_errc::invalid_utf8_text_string:
+            case bson_errc::invalid_utf8:
                 return "Illegal UTF-8 encoding in text string";
             case bson_errc::max_nesting_depth_exceeded:
                 return "Data item nesting exceeds limit in options";
+            case bson_errc::unmatched_end_object:
+                return "Unmatched end object";
+            case bson_errc::unmatched_end_array:
+                return "Unmatched end array";
             case bson_errc::string_length_is_non_positive:
                 return "Request for the length of a string returned a non-positive result";
             case bson_errc::length_is_negative:
                 return "Request for the length of a binary returned a negative result";
             case bson_errc::unknown_type:
-                return "An unknown type was found in the stream";
+                return "Unknown type in input";
             case bson_errc::number_too_large:
                 return "Number too large";
             case bson_errc::invalid_decimal128_string:
@@ -69,8 +76,10 @@ public:
                 return "datetime too small";
             case bson_errc::expected_bson_document:
                 return "Expected BSON document";
-            case bson_errc::invalid_regex_string:
+            case bson_errc::bad_regex:
                 return "Invalid regex string";
+            case bson_errc::expected_boolean:
+                return "Expected a boolean value";
             case bson_errc::size_mismatch:
                 return "Document or array size doesn't match bytes read";
             default:

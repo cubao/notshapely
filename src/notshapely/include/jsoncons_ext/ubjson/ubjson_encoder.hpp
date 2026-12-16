@@ -11,18 +11,20 @@
 #include <cstdint>
 #include <limits> // std::numeric_limits
 #include <memory>
+#include <string>
 #include <system_error>
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/utility/read_number.hpp>
+#include <jsoncons/utility/number_readers.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/sink.hpp>
 #include <jsoncons/utility/binary.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
@@ -34,7 +36,7 @@
 namespace jsoncons { 
 namespace ubjson {
 
-enum class ubjson_container_type {object, indefinite_length_object, array, indefinite_length_array};
+enum class container_type {object, indefinite_length_object, array, indefinite_length_array};
 
 template <typename Sink=jsoncons::binary_stream_sink,typename Allocator=std::allocator<char>>
 class basic_ubjson_encoder final : public basic_json_visitor<char>
@@ -49,11 +51,11 @@ public:
 private:
     struct stack_item
     {
-        ubjson_container_type type_;
+        container_type type_;
         std::size_t length_{0};
         std::size_t count_{0};
 
-        stack_item(ubjson_container_type type, std::size_t length = 0) noexcept
+        stack_item(container_type type, std::size_t length = 0) noexcept
            : type_(type), length_(length)
         {
         }
@@ -72,22 +74,26 @@ private:
 
         bool is_object() const
         {
-            return type_ == ubjson_container_type::object || type_ == ubjson_container_type::indefinite_length_object;
+            return type_ == container_type::object || type_ == container_type::indefinite_length_object;
+        }
+
+        bool is_array() const
+        {
+            return type_ == container_type::array || type_ == container_type::indefinite_length_array;
         }
 
         bool is_indefinite_length() const
         {
-            return type_ == ubjson_container_type::indefinite_length_array || type_ == ubjson_container_type::indefinite_length_object;
+            return type_ == container_type::indefinite_length_array || type_ == container_type::indefinite_length_object;
         }
 
     };
 
     Sink sink_;
-    int max_nesting_depth_;
+    std::size_t max_nesting_depth_;
     allocator_type alloc_;
 
     std::vector<stack_item> stack_;
-    int nesting_depth_{0};
 public:
 
     // Noncopyable and nonmoveable
@@ -104,7 +110,7 @@ public:
                                   const ubjson_encode_options& options, 
                                   const Allocator& alloc = Allocator())
        : sink_(std::forward<Sink>(sink)),
-         max_nesting_depth_(options.max_nesting_depth()),
+         max_nesting_depth_(static_cast<std::size_t>(options.max_nesting_depth())),
          alloc_(alloc)
     {
     }
@@ -126,7 +132,6 @@ public:
     void reset()
     {
         stack_.clear();
-        nesting_depth_ = 0;
     }
 
     void reset(Sink&& sink)
@@ -138,32 +143,32 @@ public:
 private:
     // Implementing methods
 
-    void visit_flush() override
+    void visit_flush() final
     {
         sink_.flush();
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = ubjson_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(ubjson_container_type::indefinite_length_object);
+        stack_.emplace_back(container_type::indefinite_length_object);
         sink_.push_back(jsoncons::ubjson::ubjson_type::start_object_marker);
 
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = ubjson_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(ubjson_container_type::object, length);
+        stack_.emplace_back(container_type::object, length);
         sink_.push_back(jsoncons::ubjson::ubjson_type::start_object_marker);
         sink_.push_back(jsoncons::ubjson::ubjson_type::count_marker);
         put_length(length);
@@ -171,10 +176,13 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) final
     {
-        JSONCONS_ASSERT(!stack_.empty());
-        --nesting_depth_;
+        if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_object()))
+        {
+            ec = ubjson_errc::unmatched_end_object;
+            JSONCONS_VISITOR_RETURN;
+        }
 
         if (stack_.back().is_indefinite_length())
         {
@@ -198,27 +206,27 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = ubjson_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(ubjson_container_type::indefinite_length_array);
+        stack_.emplace_back(container_type::indefinite_length_array);
         sink_.push_back(jsoncons::ubjson::ubjson_type::start_array_marker);
 
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = ubjson_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(ubjson_container_type::array, length);
+        stack_.emplace_back(container_type::array, length);
         sink_.push_back(jsoncons::ubjson::ubjson_type::start_array_marker);
         sink_.push_back(jsoncons::ubjson::ubjson_type::count_marker);
         put_length(length);
@@ -226,10 +234,13 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) final
     {
-        JSONCONS_ASSERT(!stack_.empty());
-        --nesting_depth_;
+        if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_array()))
+        {
+            ec = ubjson_errc::unmatched_end_array;
+            JSONCONS_VISITOR_RETURN;
+        }
 
         if (stack_.back().is_indefinite_length())
         {
@@ -253,12 +264,12 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context&, std::error_code& ec) final
     {
         auto sink = unicode_traits::validate(name.data(), name.size());
-        if (sink.ec != unicode_traits::conv_errc())
+        if (sink.ec != unicode_traits::unicode_errc())
         {
-            ec = ubjson_errc::invalid_utf8_text_string;
+            ec = ubjson_errc::invalid_utf8;
             JSONCONS_VISITOR_RETURN;
         }
 
@@ -271,7 +282,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag, const ser_context&, std::error_code&) final
     {
         // nil
         binary::native_to_big(static_cast<uint8_t>(jsoncons::ubjson::ubjson_type::null_type), std::back_inserter(sink_));
@@ -279,7 +290,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag tag, const ser_context&, std::error_code& ec) final
     {
         switch (tag)
         {
@@ -297,9 +308,9 @@ private:
         }
 
         auto sink = unicode_traits::validate(sv.data(), sv.size());
-        if (sink.ec != unicode_traits::conv_errc())
+        if (sink.ec != unicode_traits::unicode_errc())
         {
-            ec = ubjson_errc::invalid_utf8_text_string;
+            ec = ubjson_errc::invalid_utf8;
             JSONCONS_VISITOR_RETURN;
         }
 
@@ -345,7 +356,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
                               semantic_tag, 
                               const ser_context&,
-                              std::error_code&) override
+                              std::error_code&) final
     {
 
         const size_t length = b.size();
@@ -367,7 +378,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_double(double val, 
                          semantic_tag,
                          const ser_context&,
-                         std::error_code&) override
+                         std::error_code&) final
     {
         float valf = (float)val;
         if ((double)valf == val)
@@ -390,7 +401,7 @@ private:
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_int64(int64_t val, semantic_tag, const ser_context&, 
-        std::error_code&) override
+        std::error_code&) final
     {
         if (val >= 0)
         {
@@ -457,7 +468,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_uint64(uint64_t val, 
                       semantic_tag, 
                       const ser_context&,
-                      std::error_code&) override
+                      std::error_code&) final
     {
         if (val <= (std::numeric_limits<uint8_t>::max)())
         {
@@ -479,11 +490,20 @@ private:
             sink_.push_back(jsoncons::ubjson::ubjson_type::int64_type);
             binary::native_to_big(static_cast<int64_t>(val),std::back_inserter(sink_));
         }
+        else
+        {
+            // too large for int64, write as high-precision number
+            std::string s;
+            jsoncons::append_to_string(val, s);
+            sink_.push_back(jsoncons::ubjson::ubjson_type::high_precision_number_type);
+            put_length(s.length());
+            sink_.append(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+        }
         end_value();
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool val, semantic_tag, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool val, semantic_tag, const ser_context&, std::error_code&) final
     {
         // true and false
         sink_.push_back(static_cast<uint8_t>(val ? jsoncons::ubjson::ubjson_type::true_type : jsoncons::ubjson::ubjson_type::false_type));

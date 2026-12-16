@@ -25,11 +25,13 @@ enum class ubjson_errc
     length_is_negative,
     length_must_be_integer,
     unknown_type,
-    invalid_utf8_text_string,
+    invalid_utf8,
     too_many_items,
     too_few_items,
     number_too_large,
     max_nesting_depth_exceeded,
+    unmatched_end_array,
+    unmatched_end_object,
     key_expected,
     max_items_exceeded
 };
@@ -58,7 +60,7 @@ public:
                 return "Length must be a integer numeric type (int8, uint8, int16, int32, int64)";
             case ubjson_errc::unknown_type:
                 return "Unknown type";
-            case ubjson_errc::invalid_utf8_text_string:
+            case ubjson_errc::invalid_utf8:
                 return "Illegal UTF-8 encoding in text string";
             case ubjson_errc::too_many_items:
                 return "Too many items were added to a UBJSON object or array of known length";
@@ -68,6 +70,10 @@ public:
                 return "Number exceeds implementation limits";
             case ubjson_errc::max_nesting_depth_exceeded:
                 return "Data item nesting exceeds limit in options";
+            case ubjson_errc::unmatched_end_object:
+                return "Unmatched end object";
+            case ubjson_errc::unmatched_end_array:
+                return "Unmatched end array";
             case ubjson_errc::key_expected:
                 return "Text string key in a map expected";
             case ubjson_errc::max_items_exceeded:

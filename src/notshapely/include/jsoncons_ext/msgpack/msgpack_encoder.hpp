@@ -16,14 +16,14 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/utility/read_number.hpp>
+#include <jsoncons/utility/number_readers.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/sink.hpp>
 #include <jsoncons/utility/bigint.hpp>
 #include <jsoncons/utility/binary.hpp>
@@ -37,7 +37,7 @@
 namespace jsoncons { 
 namespace msgpack {
 
-    enum class msgpack_container_type {object, array};
+    enum class container_type {object, array};
 
     template <typename Sink=jsoncons::binary_stream_sink,typename Allocator=std::allocator<char>>
     class basic_msgpack_encoder final : public basic_json_visitor<char>
@@ -56,11 +56,11 @@ namespace msgpack {
     private:
         struct stack_item
         {
-            msgpack_container_type type_;
+            container_type type_;
             std::size_t length_;
             std::size_t index_{0};
 
-            stack_item(msgpack_container_type type, std::size_t length = 0) noexcept
+            stack_item(container_type type, std::size_t length = 0) noexcept
                : type_(type), length_(length)
             {
             }
@@ -77,16 +77,20 @@ namespace msgpack {
 
             bool is_object() const
             {
-                return type_ == msgpack_container_type::object;
+                return type_ == container_type::object;
+            }
+
+            bool is_array() const
+            {
+                return type_ == container_type::array;
             }
         };
 
         Sink sink_;
-        int max_nesting_depth_;
+        std::size_t max_nesting_depth_;
         allocator_type alloc_;
 
         std::vector<stack_item> stack_;
-        int nesting_depth_{0};
     public:
 
         // Noncopyable and nonmoveable
@@ -102,7 +106,7 @@ namespace msgpack {
             const msgpack_encode_options& options, 
             const Allocator& alloc = Allocator())
            : sink_(std::forward<Sink>(sink)),
-             max_nesting_depth_(options.max_nesting_depth()),
+             max_nesting_depth_(static_cast<std::size_t>(options.max_nesting_depth())),
              alloc_(alloc)
         {
         }
@@ -118,7 +122,6 @@ namespace msgpack {
         void reset()
         {
             stack_.clear();
-            nesting_depth_ = 0;
         }
 
         void reset(Sink&& sink)
@@ -143,12 +146,12 @@ namespace msgpack {
 
         JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) final
         {
-            if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+            if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
             {
                 ec = msgpack_errc::max_nesting_depth_exceeded;
                 JSONCONS_VISITOR_RETURN;
             } 
-            stack_.emplace_back(msgpack_container_type::object, length);
+            stack_.emplace_back(container_type::object, length);
 
             if (length <= 15)
             {
@@ -175,8 +178,11 @@ namespace msgpack {
 
         JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) final
         {
-            JSONCONS_ASSERT(!stack_.empty());
-            --nesting_depth_;
+            if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_object()))
+            {
+                ec = msgpack_errc::unmatched_end_object;
+                JSONCONS_VISITOR_RETURN;
+            }
 
             if (stack_.back().count() < stack_.back().length())
             {
@@ -202,12 +208,12 @@ namespace msgpack {
 
         JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) final
         {
-            if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+            if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
             {
                 ec = msgpack_errc::max_nesting_depth_exceeded;
                 JSONCONS_VISITOR_RETURN;
             } 
-            stack_.emplace_back(msgpack_container_type::array, length);
+            stack_.emplace_back(container_type::array, length);
             if (length <= 15)
             {
                 // fixarray
@@ -230,9 +236,11 @@ namespace msgpack {
 
         JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) final
         {
-            JSONCONS_ASSERT(!stack_.empty());
-
-            --nesting_depth_;
+            if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_array()))
+            {
+                ec = msgpack_errc::unmatched_end_array;
+                JSONCONS_VISITOR_RETURN;
+            }
 
             if (stack_.back().count() < stack_.back().length())
             {
@@ -250,7 +258,7 @@ namespace msgpack {
             JSONCONS_VISITOR_RETURN;
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context& context, std::error_code& ec) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context& context, std::error_code& ec) final
         {
             visit_string(name, semantic_tag::none, context, ec);
             JSONCONS_VISITOR_RETURN;
@@ -380,9 +388,9 @@ namespace msgpack {
         void write_string_value(const string_view_type& sv) 
         {
             auto sink = unicode_traits::validate(sv.data(), sv.size());
-            if (sink.ec != unicode_traits::conv_errc())
+            if (sink.ec != unicode_traits::unicode_errc())
             {
-                JSONCONS_THROW(ser_error(msgpack_errc::invalid_utf8_text_string));
+                JSONCONS_THROW(ser_error(msgpack_errc::invalid_utf8));
             }
 
             const size_t length = sv.length();
@@ -452,7 +460,7 @@ namespace msgpack {
         }
 
         JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
-            uint64_t ext_tag, 
+            uint64_t raw_tag, 
             const ser_context&,
             std::error_code&) final
         {
@@ -461,42 +469,42 @@ namespace msgpack {
             {
                 case 1:
                     sink_.push_back(jsoncons::msgpack::msgpack_type::fixext1_type);
-                    sink_.push_back(static_cast<uint8_t>(ext_tag));
+                    sink_.push_back(static_cast<uint8_t>(raw_tag));
                     break;
                 case 2:
                     sink_.push_back(jsoncons::msgpack::msgpack_type::fixext2_type);
-                    sink_.push_back(static_cast<uint8_t>(ext_tag));
+                    sink_.push_back(static_cast<uint8_t>(raw_tag));
                     break;
                 case 4:
                     sink_.push_back(jsoncons::msgpack::msgpack_type::fixext4_type);
-                    sink_.push_back(static_cast<uint8_t>(ext_tag));
+                    sink_.push_back(static_cast<uint8_t>(raw_tag));
                     break;
                 case 8:
                     sink_.push_back(jsoncons::msgpack::msgpack_type::fixext8_type);
-                    sink_.push_back(static_cast<uint8_t>(ext_tag));
+                    sink_.push_back(static_cast<uint8_t>(raw_tag));
                     break;
                 case 16:
                     sink_.push_back(jsoncons::msgpack::msgpack_type::fixext16_type);
-                    sink_.push_back(static_cast<uint8_t>(ext_tag));
+                    sink_.push_back(static_cast<uint8_t>(raw_tag));
                     break;
                 default:
                     if (length <= (std::numeric_limits<uint8_t>::max)())
                     {
                         sink_.push_back(jsoncons::msgpack::msgpack_type::ext8_type);
                         sink_.push_back(static_cast<uint8_t>(length));
-                        sink_.push_back(static_cast<uint8_t>(ext_tag));
+                        sink_.push_back(static_cast<uint8_t>(raw_tag));
                     }
                     else if (length <= (std::numeric_limits<uint16_t>::max)())
                     {
                         sink_.push_back(jsoncons::msgpack::msgpack_type::ext16_type);
                         binary::native_to_big(static_cast<uint16_t>(length), std::back_inserter(sink_));
-                        sink_.push_back(static_cast<uint8_t>(ext_tag));
+                        sink_.push_back(static_cast<uint8_t>(raw_tag));
                     }
                     else if (length <= (std::numeric_limits<uint32_t>::max)())
                     {
                         sink_.push_back(jsoncons::msgpack::msgpack_type::ext32_type);
                         binary::native_to_big(static_cast<uint32_t>(length),std::back_inserter(sink_));
-                        sink_.push_back(static_cast<uint8_t>(ext_tag));
+                        sink_.push_back(static_cast<uint8_t>(raw_tag));
                     }
                     break;
             }

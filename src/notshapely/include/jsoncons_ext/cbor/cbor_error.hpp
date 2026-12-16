@@ -21,16 +21,37 @@ enum class cbor_errc
     success = 0,
     unexpected_eof,
     source_error,
-    invalid_decimal_fraction,
+    reserved_additional_info,
+    invalid_bigdecimal,
+    bigdec_scale_overflow,
+    bigfloat_scale_overflow,
     invalid_bigfloat,
-    invalid_utf8_text_string,
+    invalid_utf8,
     too_many_items,
     too_few_items,
     number_too_large,
     stringref_too_large,
     max_nesting_depth_exceeded,
+    unmatched_end_array,
+    unmatched_end_object,
+    invalid_major_type,
     unknown_type,
-    illegal_chunked_string
+    illegal_chunked_string,
+    invalid_mdarray,
+    bad_extents,
+    bigfloat_to_bigdec_failed,
+    max_dimensions_exceeded,
+    trailing_data,
+    bigfloat_shift_too_large,
+    bigfloat_precision_overflow,
+    bigfloat_decimal_exponent_overflow,
+    precison_must_be_positive,
+    bigfloat_invalid_rounding_carry,
+    bigfloat_decimal_scale_overflow,
+    expected_unsigned_integer,
+    invalid_mdarray_header,
+    float128_not_supported,
+    length_too_large
 };
 
 class cbor_error_category_impl
@@ -47,13 +68,23 @@ public:
         {
             case cbor_errc::unexpected_eof:
                 return "Unexpected end of file";
+            case cbor_errc::reserved_additional_info:
+                return "Additional-information values 28-30 are reserved";
             case cbor_errc::source_error:
                 return "Source error";
-            case cbor_errc::invalid_decimal_fraction:
-                return "Invalid decimal fraction";
+            case cbor_errc::invalid_bigdecimal:
+                return "Invalid BigDecimal value";
+            case cbor_errc::bigdec_scale_overflow:
+                return "bigdec scale overflow";
+            case cbor_errc::bigfloat_scale_overflow:
+                return "bigfloat scale overflow";
             case cbor_errc::invalid_bigfloat:
-                return "Invalid bigfloat";
-            case cbor_errc::invalid_utf8_text_string:
+                return "Invalid bigfloat value";
+            case cbor_errc::bigfloat_to_bigdec_failed:
+                return "CBOR bigfloat requires an impractically large decimal mantissa";
+            case cbor_errc::max_dimensions_exceeded:
+                return "Maximum number of dimensions exceeded.";
+            case cbor_errc::invalid_utf8:
                 return "Illegal UTF-8 encoding in text string";
             case cbor_errc::too_many_items:
                 return "Too many items were added to a CBOR map or array of known length";
@@ -65,10 +96,42 @@ public:
                 return "stringref exceeds stringref map size";
             case cbor_errc::max_nesting_depth_exceeded:
                 return "Data item nesting exceeds limit in options";
+            case cbor_errc::unmatched_end_object:
+                return "Unmatched end object";
+            case cbor_errc::unmatched_end_array:
+                return "Unmatched end array";
             case cbor_errc::unknown_type:
-                return "An unknown type was found in the stream";
+                return "Unknown type in input";
+            case cbor_errc::invalid_major_type:
+                return "Invalid major type in input";
             case cbor_errc::illegal_chunked_string:
                 return "An illegal type was found while parsing an indefinite length string";
+            case cbor_errc::invalid_mdarray:
+                return "Invalid multi-dimensional array.";
+            case cbor_errc::bad_extents:
+                return "Product of extents does not match number of elements.";
+            case cbor_errc::trailing_data:
+                return "Trailing bytes after the end of a CBOR item";
+            case cbor_errc::bigfloat_shift_too_large:
+                return "bigfloat shift count exceeds the supported range.";
+            case cbor_errc::bigfloat_precision_overflow:
+                return "bigfloat precision_overflow";
+            case cbor_errc::bigfloat_decimal_exponent_overflow:
+                return "bigfloat decimal exponent exceeds supported range";
+            case cbor_errc::precison_must_be_positive:
+                return "Precision must be positive.";
+            case cbor_errc::bigfloat_invalid_rounding_carry:
+                return "bigfloat decimal rounding produced an invalid carry.";
+            case cbor_errc::bigfloat_decimal_scale_overflow:
+                return "bigfloat decimal scale overflow.";
+            case cbor_errc::expected_unsigned_integer:
+                return "Expected an unsigned integer.";
+            case cbor_errc::invalid_mdarray_header:
+                return "Invalid multi-dimensional array header.";
+            case cbor_errc::float128_not_supported:
+                return "float128 typed array is not supported.";              
+            case cbor_errc::length_too_large:
+                return "The length of a text or byte string exceeds the payload limit.";              
             default:
                 return "Unknown CBOR parser error";
         }

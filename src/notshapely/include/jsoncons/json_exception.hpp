@@ -13,7 +13,7 @@
 #include <string> // std::string
 #include <system_error> // std::error_code
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/utility/more_type_traits.hpp>
 #include <jsoncons/utility/unicode_traits.hpp> // unicode_traits::convert
 
@@ -72,7 +72,7 @@ namespace jsoncons {
             JSONCONS_TRY
             {
                 unicode_traits::convert(key, length, name_,
-                                 unicode_traits::conv_flags::strict);
+                                 unicode_traits::strict_flag::strict);
             }
             JSONCONS_CATCH(...)
             {
@@ -119,7 +119,7 @@ namespace jsoncons {
             JSONCONS_TRY
             {
                 unicode_traits::convert(key, length, name_,
-                                 unicode_traits::conv_flags::strict);
+                                 unicode_traits::strict_flag::strict);
             }
             JSONCONS_CATCH(...)
             {

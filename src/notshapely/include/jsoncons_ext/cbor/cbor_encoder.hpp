@@ -19,17 +19,18 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/utility/read_number.hpp>
+#include <jsoncons/utility/number_readers.hpp>
 #include <jsoncons/json_exception.hpp> // jsoncons::ser_error
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/sink.hpp>
 #include <jsoncons/utility/binary.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
+#include <jsoncons/utility/string_utils.hpp>
 
 #include <jsoncons_ext/cbor/cbor_error.hpp>
 #include <jsoncons_ext/cbor/cbor_options.hpp>
@@ -37,7 +38,7 @@
 namespace jsoncons { 
 namespace cbor {
 
-enum class cbor_container_type {object, indefinite_length_object, array, indefinite_length_array};
+enum class container_type {object, indefinite_length_object, array, indefinite_length_array};
 
 template <typename Sink=jsoncons::binary_stream_sink,typename Allocator=std::allocator<char>>
 class basic_cbor_encoder final : public basic_json_visitor<char>
@@ -65,11 +66,11 @@ private:
 
     struct stack_item
     {
-        cbor_container_type type_;
+        container_type type_;
         std::size_t length_{0};
         std::size_t index_{0};
 
-        stack_item(cbor_container_type type, std::size_t length = 0) noexcept
+        stack_item(container_type type, std::size_t length = 0) noexcept
            : type_(type), length_(length)
         {
         }
@@ -88,14 +89,18 @@ private:
 
         bool is_object() const
         {
-            return type_ == cbor_container_type::object || type_ == cbor_container_type::indefinite_length_object;
+            return type_ == container_type::object || type_ == container_type::indefinite_length_object;
+        }
+
+        bool is_array() const
+        {
+            return type_ == container_type::array || type_ == container_type::indefinite_length_array;
         }
 
         bool is_indefinite_length() const
         {
-            return type_ == cbor_container_type::indefinite_length_array || type_ == cbor_container_type::indefinite_length_object;
+            return type_ == container_type::indefinite_length_array || type_ == container_type::indefinite_length_object;
         }
-
     };
 
     using string_size_allocator_type = typename std::allocator_traits<allocator_type>:: template rebind_alloc<std::pair<const string_type,size_t>>;
@@ -103,7 +108,7 @@ private:
     using stack_item_allocator_type = typename std::allocator_traits<allocator_type>:: template rebind_alloc<stack_item>;
 
     Sink sink_;
-    int max_nesting_depth_;
+    std::size_t max_nesting_depth_;
     bool pack_strings_;
     bool use_typed_arrays_;
     allocator_type alloc_;
@@ -112,7 +117,6 @@ private:
     std::map<string_type,size_t,std::less<string_type>,string_size_allocator_type> stringref_map_;
     std::map<byte_string_type,size_t,std::less<byte_string_type>,byte_string_size_allocator_type> bytestringref_map_;
     std::size_t next_stringref_ = 0;
-    int nesting_depth_{0};
 public:
 
     // Noncopyable and nonmoveable
@@ -128,7 +132,7 @@ public:
                        const cbor_encode_options& options, 
                        const Allocator& alloc = Allocator())
        : sink_(std::forward<Sink>(sink)), 
-         max_nesting_depth_(options.max_nesting_depth()), 
+         max_nesting_depth_(static_cast<std::size_t>(options.max_nesting_depth())), 
          pack_strings_(options.pack_strings()),
          use_typed_arrays_(options.use_typed_arrays()),
          alloc_(alloc),
@@ -162,7 +166,6 @@ public:
         stringref_map_.clear();
         bytestringref_map_.clear();
         next_stringref_ = 0;
-        nesting_depth_ = 0;
     }
 
     void reset(Sink&& sink)
@@ -224,9 +227,9 @@ public:
         end_value();
     }
 
-    template <typename ByteStringLike>
-    void byte_string_value_with_tag(const ByteStringLike& value, uint64_t raw_tag,
-        typename std::enable_if<ext_traits::is_byte_sequence<ByteStringLike>::value,int>::type = 0) 
+    template <typename BytesViewLike>
+    void byte_string_value_with_tag(const BytesViewLike& value, uint64_t raw_tag,
+        typename std::enable_if<ext_traits::is_bytes_view_like<BytesViewLike>::value,int>::type = 0) 
     {
         write_tag(raw_tag);
         write_byte_string(byte_string_view(reinterpret_cast<const uint8_t*>(value.data()),value.size()));
@@ -256,74 +259,45 @@ public:
 private:
     // Implementing methods
 
-    void visit_flush() override
+    void visit_flush() final
     {
         sink_.flush();
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = cbor_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(cbor_container_type::indefinite_length_object);
+        stack_.emplace_back(container_type::indefinite_length_object);
         
         sink_.push_back(0xbf);
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = cbor_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(cbor_container_type::object, length);
+        stack_.emplace_back(container_type::object, length);
 
-        if (length <= 0x17)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0xa0 + length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (length <= 0xff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0xb8), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint8_t>(length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (length <= 0xffff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0xb9), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint16_t>(length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (length <= 0xffffffff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0xba), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint32_t>(length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (uint64_t(length) <= (std::numeric_limits<std::uint64_t>::max)())
-        {
-            binary::native_to_big(static_cast<uint8_t>(0xbb), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint64_t>(length), 
-                                  std::back_inserter(sink_));
-        }
+        write_type_and_length(0xa0, length);
 
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) final
     {
-        JSONCONS_ASSERT(!stack_.empty());
-        --nesting_depth_;
+        if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_object()))
+        {
+            ec = cbor_errc::unmatched_end_object;
+            JSONCONS_VISITOR_RETURN;
+        }
 
         if (stack_.back().is_indefinite_length())
         {
@@ -349,66 +323,37 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = cbor_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(cbor_container_type::indefinite_length_array);
+        stack_.emplace_back(container_type::indefinite_length_array);
         sink_.push_back(0x9f);
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(std::size_t length, semantic_tag, const ser_context&, std::error_code& ec) final
     {
-        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        if (JSONCONS_UNLIKELY(stack_.size() >= max_nesting_depth_))
         {
             ec = cbor_errc::max_nesting_depth_exceeded;
             JSONCONS_VISITOR_RETURN;
         } 
-        stack_.emplace_back(cbor_container_type::array, length);
-        if (length <= 0x17)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x80 + length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (length <= 0xff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x98), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint8_t>(length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (length <= 0xffff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x99), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint16_t>(length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (length <= 0xffffffff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x9a), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint32_t>(length), 
-                                  std::back_inserter(sink_));
-        } 
-        else if (uint64_t(length) <= (std::numeric_limits<std::uint64_t>::max)())
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x9b), 
-                                  std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint64_t>(length), 
-                                  std::back_inserter(sink_));
-        }
+        stack_.emplace_back(container_type::array, length);
+        write_type_and_length(0x80, length);
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) final
     {
-        JSONCONS_ASSERT(!stack_.empty());
-        --nesting_depth_;
+        if (JSONCONS_UNLIKELY(stack_.empty() || !stack_.back().is_array()))
+        {
+            ec = cbor_errc::unmatched_end_array;
+            JSONCONS_VISITOR_RETURN;
+        }
 
         if (stack_.back().is_indefinite_length())
         {
@@ -434,13 +379,13 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context& context, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context& context, std::error_code& ec) final
     {
         visit_string(name, semantic_tag::none, context, ec);
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag tag, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag tag, const ser_context&, std::error_code&) final
     {
         if (tag == semantic_tag::undefined)
         {
@@ -458,9 +403,9 @@ private:
     void write_string(const string_view& sv)
     {
         auto sink = unicode_traits::validate(sv.data(), sv.size());
-        if (sink.ec != unicode_traits::conv_errc())
+        if (sink.ec != unicode_traits::unicode_errc())
         {
-            JSONCONS_THROW(ser_error(cbor_errc::invalid_utf8_text_string));
+            JSONCONS_THROW(ser_error(cbor_errc::invalid_utf8));
         }
 
         if (pack_strings_ && sv.size() >= jsoncons::cbor::detail::min_length_for_stringref(next_stringref_))
@@ -484,49 +429,42 @@ private:
         }
     }
 
-    void write_utf8_string(const string_view& sv)
+    void write_type_and_length(uint8_t major_type, uint64_t length)
     {
-        const size_t length = sv.size();
-
         if (length <= 0x17)
         {
-            // fixstr stores a byte array whose length is upto 31 bytes
-            binary::native_to_big(static_cast<uint8_t>(0x60 + length), 
-                                            std::back_inserter(sink_));
+            sink_.push_back(static_cast<uint8_t>(major_type + length));
         }
         else if (length <= 0xff)
         {
-            binary::native_to_big(static_cast<uint8_t>(0x78), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint8_t>(length), 
-                                            std::back_inserter(sink_));
+            sink_.push_back(static_cast<uint8_t>(major_type + 0x18));
+            sink_.push_back(static_cast<uint8_t>(length));
         }
         else if (length <= 0xffff)
         {
-            binary::native_to_big(static_cast<uint8_t>(0x79), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint16_t>(length), 
+            sink_.push_back(static_cast<uint8_t>(major_type + 0x19));
+            binary::native_to_big(static_cast<uint16_t>(length),
                                             std::back_inserter(sink_));
         }
         else if (length <= 0xffffffff)
         {
-            binary::native_to_big(static_cast<uint8_t>(0x7a), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint32_t>(length), 
+            sink_.push_back(static_cast<uint8_t>(major_type + 0x1a));
+            binary::native_to_big(static_cast<uint32_t>(length),
                                             std::back_inserter(sink_));
         }
-        else if (uint64_t(length) <= (std::numeric_limits<std::uint64_t>::max)())
+        else
         {
-            binary::native_to_big(static_cast<uint8_t>(0x7b), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint64_t>(length), 
+            sink_.push_back(static_cast<uint8_t>(major_type + 0x1b));
+            binary::native_to_big(static_cast<uint64_t>(length),
                                             std::back_inserter(sink_));
         }
+    }
 
-        for (auto c : sv)
-        {
-            sink_.push_back(c);
-        }
+    void write_utf8_string(const string_view& sv)
+    {
+        write_type_and_length(0x60, sv.size());
+
+        sink_.append(reinterpret_cast<const uint8_t*>(sv.data()), sv.size());
     }
 
     void write_bignum(bigint& n)
@@ -611,9 +549,15 @@ private:
                             s.push_back(c);
                             state = decimal_parse_state::integer;
                             break;
+                        case '+':
+                            state = decimal_parse_state::integer;
+                            break;
+                        case '.':
+                            state = decimal_parse_state::fraction1;
+                            break;
                         default:
                         {
-                            ec = cbor_errc::invalid_decimal_fraction;
+                            ec = cbor_errc::invalid_bigdecimal;
                             return;
                         }
                     }
@@ -634,7 +578,7 @@ private:
                             break;
                         default:
                         {
-                            ec = cbor_errc::invalid_decimal_fraction;
+                            ec = cbor_errc::invalid_bigdecimal;
                             return;
                         }
                     }
@@ -654,7 +598,7 @@ private:
                             break;
                         default:
                         {
-                            ec = cbor_errc::invalid_decimal_fraction;
+                            ec = cbor_errc::invalid_bigdecimal;
                             return;
                         }
                     }
@@ -669,7 +613,7 @@ private:
                             break;
                         default:
                         {
-                            ec = cbor_errc::invalid_decimal_fraction;
+                            ec = cbor_errc::invalid_bigdecimal;
                             return;
                         }
                     }
@@ -683,9 +627,12 @@ private:
                             s.push_back(c);
                             --scale;
                             break;
+                        case 'e': case 'E':
+                            state = decimal_parse_state::exp1;
+                            break;
                         default:
                         {
-                            ec = cbor_errc::invalid_decimal_fraction;
+                            ec = cbor_errc::invalid_bigdecimal;
                             return;
                         }
                     }
@@ -700,7 +647,7 @@ private:
         if (exponent.length() > 0)
         {
             int64_t val{};
-            auto r = jsoncons::to_integer(exponent.data(), exponent.length(), val);
+            auto r = jsoncons::dec_to_integer(exponent.data(), exponent.length(), val);
             if (!r)
             {
                 ec = r.error_code();
@@ -712,7 +659,7 @@ private:
         if (JSONCONS_UNLIKELY(ec)) {return;}
 
         int64_t val{ 0 };
-        auto r = jsoncons::to_integer(s.data(),s.length(), val);
+        auto r = jsoncons::dec_to_integer(s.data(),s.length(), val);
         if (r)
         {
             visit_int64(val, semantic_tag::none, context, ec);
@@ -907,7 +854,7 @@ private:
         visit_end_array(context, ec);
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag tag, const ser_context& context, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag tag, const ser_context& context, std::error_code& ec) final
     {
         switch (tag)
         {
@@ -921,11 +868,6 @@ private:
             case semantic_tag::bigdec:
             {
                 write_decimal_value(sv, context, ec);
-                break;
-            }
-            case semantic_tag::bigfloat:
-            {
-                write_hexfloat_value(sv, context, ec);
                 break;
             }
             case semantic_tag::datetime:
@@ -970,7 +912,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
                            semantic_tag tag, 
                            const ser_context&,
-                           std::error_code&) override
+                           std::error_code&) final
     {
         byte_string_chars_format encoding_hint;
         switch (tag)
@@ -1027,9 +969,9 @@ private:
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
-                           uint64_t ext_tag, 
+                           uint64_t raw_tag, 
                            const ser_context&,
-                           std::error_code&) override
+                           std::error_code&) final
     {
         if (pack_strings_ && b.size() >= jsoncons::cbor::detail::min_length_for_stringref(next_stringref_))
         {
@@ -1038,7 +980,7 @@ private:
             if (it == bytestringref_map_.end())
             {
                 bytestringref_map_.emplace(std::make_pair(bs, next_stringref_++));
-                write_tag(ext_tag);
+                write_tag(raw_tag);
                 write_byte_string(bs);
             }
             else
@@ -1049,7 +991,7 @@ private:
         }
         else
         {
-            write_tag(ext_tag);
+            write_tag(raw_tag);
             write_byte_string(b);
         }
 
@@ -1059,51 +1001,15 @@ private:
 
     void write_byte_string(const byte_string_view& b) 
     {
-        if (b.size() <= 0x17)
-        {
-            // fixstr stores a byte array whose length is upto 31 bytes
-            binary::native_to_big(static_cast<uint8_t>(0x40 + b.size()), 
-                                            std::back_inserter(sink_));
-        }
-        else if (b.size() <= 0xff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x58), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint8_t>(b.size()), 
-                                            std::back_inserter(sink_));
-        }
-        else if (b.size() <= 0xffff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x59), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint16_t>(b.size()), 
-                                            std::back_inserter(sink_));
-        }
-        else if (b.size() <= 0xffffffff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x5a), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint32_t>(b.size()), 
-                                            std::back_inserter(sink_));
-        }
-        else // if (b.size() <= 0xffffffffffffffff)
-        {
-            binary::native_to_big(static_cast<uint8_t>(0x5b), 
-                                            std::back_inserter(sink_));
-            binary::native_to_big(static_cast<uint64_t>(b.size()), 
-                                            std::back_inserter(sink_));
-        }
+        write_type_and_length(0x40, b.size());
 
-        for (auto c : b)
-        {
-            sink_.push_back(c);
-        }
+        sink_.append(b.data(), b.size());
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_double(double val, 
                       semantic_tag tag,
                       const ser_context&,
-                      std::error_code&) override
+                      std::error_code&) final
     {
         switch (tag)
         {
@@ -1151,14 +1057,13 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_int64(int64_t value, 
                         semantic_tag tag, 
                         const ser_context& context,
-                        std::error_code& ec) override
+                        std::error_code& ec) final
     {
         switch (tag)
         {
             case semantic_tag::epoch_milli:
             case semantic_tag::epoch_nano:
-                visit_double(static_cast<double>(value), tag, context, ec);
-                break;
+                return visit_double(static_cast<double>(value), tag, context, ec);
             case semantic_tag::epoch_second:
                 write_tag(1);
                 break;
@@ -1173,14 +1078,13 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_uint64(uint64_t value, 
                       semantic_tag tag, 
                       const ser_context& context,
-                      std::error_code& ec) override
+                      std::error_code& ec) final
     {
         switch (tag)
         {
             case semantic_tag::epoch_milli:
             case semantic_tag::epoch_nano:
-                visit_double(static_cast<double>(value), tag, context, ec);
-                break;
+                return visit_double(static_cast<double>(value), tag, context, ec);
             case semantic_tag::epoch_second:
                 write_tag(1);
                 break;
@@ -1195,143 +1099,27 @@ private:
 
     void write_tag(uint64_t value)
     {
-        if (value <= 0x17)
-        {
-            sink_.push_back(0xc0 | static_cast<uint8_t>(value)); 
-        } 
-        else if (value <=(std::numeric_limits<uint8_t>::max)())
-        {
-            sink_.push_back(0xd8);
-            sink_.push_back(static_cast<uint8_t>(value));
-        } 
-        else if (value <=(std::numeric_limits<uint16_t>::max)())
-        {
-            sink_.push_back(0xd9);
-            binary::native_to_big(static_cast<uint16_t>(value), 
-                                            std::back_inserter(sink_));
-        }
-        else if (value <=(std::numeric_limits<uint32_t>::max)())
-        {
-            sink_.push_back(0xda);
-            binary::native_to_big(static_cast<uint32_t>(value), 
-                                            std::back_inserter(sink_));
-        }
-        else 
-        {
-            sink_.push_back(0xdb);
-            binary::native_to_big(static_cast<uint64_t>(value), 
-                                            std::back_inserter(sink_));
-        }
+        write_type_and_length(0xc0, value);
     }
 
-    void write_uint64_value(uint64_t value) 
+    void write_uint64_value(uint64_t value)
     {
-        if (value <= 0x17)
-        {
-            sink_.push_back(static_cast<uint8_t>(value));
-        } 
-        else if (value <=(std::numeric_limits<uint8_t>::max)())
-        {
-            sink_.push_back(static_cast<uint8_t>(0x18));
-            sink_.push_back(static_cast<uint8_t>(value));
-        } 
-        else if (value <=(std::numeric_limits<uint16_t>::max)())
-        {
-            sink_.push_back(static_cast<uint8_t>(0x19));
-            binary::native_to_big(static_cast<uint16_t>(value), 
-                                            std::back_inserter(sink_));
-        } 
-        else if (value <=(std::numeric_limits<uint32_t>::max)())
-        {
-            sink_.push_back(static_cast<uint8_t>(0x1a));
-            binary::native_to_big(static_cast<uint32_t>(value), 
-                                            std::back_inserter(sink_));
-        } 
-        else if (value <=(std::numeric_limits<uint64_t>::max)())
-        {
-            sink_.push_back(static_cast<uint8_t>(0x1b));
-            binary::native_to_big(static_cast<uint64_t>(value), 
-                                            std::back_inserter(sink_));
-        }
+        write_type_and_length(0x00, value);
     }
 
     void write_int64_value(int64_t value) 
     {
         if (value >= 0)
         {
-            if (value <= 0x17)
-            {
-                binary::native_to_big(static_cast<uint8_t>(value), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (value <= (std::numeric_limits<uint8_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x18), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<uint8_t>(value), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (value <= (std::numeric_limits<uint16_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x19), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<uint16_t>(value), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (value <= (std::numeric_limits<uint32_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x1a), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<uint32_t>(value), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (value <= (std::numeric_limits<int64_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x1b), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<int64_t>(value), 
-                                  std::back_inserter(sink_));
-            }
-        } else
+            write_type_and_length(0x00, static_cast<uint64_t>(value));
+        }
+        else
         {
-            const auto posnum = -1 - value;
-            if (value >= -24)
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x20 + posnum), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (posnum <= (std::numeric_limits<uint8_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x38), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<uint8_t>(posnum), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (posnum <= (std::numeric_limits<uint16_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x39), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<uint16_t>(posnum), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (posnum <= (std::numeric_limits<uint32_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x3a), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<uint32_t>(posnum), 
-                                  std::back_inserter(sink_));
-            } 
-            else if (posnum <= (std::numeric_limits<int64_t>::max)())
-            {
-                binary::native_to_big(static_cast<uint8_t>(0x3b), 
-                                  std::back_inserter(sink_));
-                binary::native_to_big(static_cast<int64_t>(posnum), 
-                                  std::back_inserter(sink_));
-            }
+            write_type_and_length(0x20, static_cast<uint64_t>(-1 - value));
         }
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool value, semantic_tag, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool value, semantic_tag, const ser_context&, std::error_code&) final
     {
         if (value)
         {
@@ -1346,10 +1134,10 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const uint8_t>& v, 
+    JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const uint8_t>& data, 
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
@@ -1362,14 +1150,15 @@ private:
                     write_tag(0x40);
                     break;
             }
-            write_byte_string(byte_string_view(v));
+            write_byte_string(byte_string_view(data));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
         {
-            this->begin_array(v.size(), semantic_tag::none, context, ec);
+            this->begin_array(data.size(), semantic_tag::none, context, ec);
             if (JSONCONS_UNLIKELY(ec)) {JSONCONS_VISITOR_RETURN;}
-            for (auto p = v.begin(); p != v.end(); ++p)
+            for (auto p = data.begin(); p != data.end(); ++p)
             {
                 this->uint64_value(*p, tag, context, ec);
                 if (JSONCONS_UNLIKELY(ec)) {JSONCONS_VISITOR_RETURN;}
@@ -1382,16 +1171,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const uint16_t>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   uint16_t(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(uint16_t));
-            std::memcpy(v.data(),data.data(),data.size()*sizeof(uint16_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size()*sizeof(uint16_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1411,16 +1200,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const uint32_t>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   uint32_t(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(uint32_t));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(uint32_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(uint32_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1440,16 +1229,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const uint64_t>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   uint64_t(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(uint64_t));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(uint64_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(uint64_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1469,14 +1258,14 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const int8_t>& data,  
         semantic_tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_tag(0x48);
-            std::vector<uint8_t> v(data.size()*sizeof(int8_t));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(int8_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(int8_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1496,16 +1285,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const int16_t>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   int16_t(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(int16_t));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(int16_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(int16_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1525,16 +1314,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const int32_t>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   int32_t(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(int32_t));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(int32_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(int32_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1554,16 +1343,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const int64_t>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   int64_t(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(int64_t));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(int64_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(int64_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1584,16 +1373,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(half_arg_t, const jsoncons::span<const uint16_t>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   half_arg, 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(uint16_t));
-            std::memcpy(v.data(),data.data(),data.size()*sizeof(uint16_t));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(uint16_t));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
@@ -1613,25 +1402,25 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const float>& data,  
                         semantic_tag tag,
                         const ser_context& context, 
-                        std::error_code& ec) override
+                        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   float(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(float));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(float));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(float));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         else
         {
             this->begin_array(data.size(), semantic_tag::none,context, ec);
             if (JSONCONS_UNLIKELY(ec)) {JSONCONS_VISITOR_RETURN;}
-            for (const auto* p = data.begin(); p != data.end(); ++p)
+            for (auto it = data.begin(); it != data.end(); ++it)
             {
-                this->double_value(*p,semantic_tag::none,context, ec);
+                this->double_value(*it,semantic_tag::none,context, ec);
                 if (JSONCONS_UNLIKELY(ec)) {JSONCONS_VISITOR_RETURN;}
             }
             this->end_array(context, ec);
@@ -1642,16 +1431,16 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const double>& data,  
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (use_typed_arrays_)
         {
             write_typed_array_tag(std::integral_constant<bool, jsoncons::endian::native == jsoncons::endian::big>(), 
                                   double(), 
                                   tag);
-            std::vector<uint8_t> v(data.size()*sizeof(double));
-            std::memcpy(v.data(), data.data(), data.size()*sizeof(double));
-            write_byte_string(byte_string_view(v));
+            jsoncons::span<const uint8_t> s((const uint8_t*)(data.data()), data.size() * sizeof(double));
+            write_byte_string(byte_string_view(s));
+            end_value();
             JSONCONS_VISITOR_RETURN;
         }
         
@@ -1669,7 +1458,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_typed_array(const jsoncons::span<const float128_type>&, 
                         semantic_tag,
                         const ser_context&, 
-                        std::error_code&) override
+                        std::error_code&) final
     {
         JSONCONS_VISITOR_RETURN;
     }
@@ -1677,7 +1466,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_begin_multi_dim(const jsoncons::span<const size_t>& shape,
         semantic_tag tag,
         const ser_context& context, 
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         switch (tag)
         {
@@ -1702,7 +1491,7 @@ private:
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_end_multi_dim(const ser_context& context,
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         visit_end_array(context, ec);
         JSONCONS_VISITOR_RETURN;

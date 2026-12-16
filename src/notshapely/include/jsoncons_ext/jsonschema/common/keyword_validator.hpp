@@ -26,10 +26,11 @@
 #include <jsoncons/utility/byte_string.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
 #include <jsoncons/utility/uri.hpp>
+#include <jsoncons/utility/string_utils.hpp>
 
 #include <jsoncons_ext/jsonpointer/jsonpointer.hpp>
-#include <jsoncons_ext/jsonschema/common/format.hpp>
-#include <jsoncons_ext/jsonschema/common/uri_wrapper.hpp>
+#include <jsoncons_ext/jsonschema/common/format_validators.hpp>
+#include <jsoncons_ext/jsonschema/common/schema_location.hpp>
 #include <jsoncons_ext/jsonschema/common/validator.hpp>
 
 #if defined(JSONCONS_HAS_STD_REGEX)
@@ -40,21 +41,11 @@ namespace jsoncons {
 namespace jsonschema {
     
     template <typename Json>
-    class schema_validator;
+    class compiled_schema;
 
     template <typename Json>
-    class ref
+    class keyword_base : public validation_message_factory, public schema_property<Json>
     {
-    public:
-        virtual ~ref() = default;
-        virtual void set_referred_schema(const schema_validator<Json>* target) = 0;
-    };
-
-    template <typename Json>
-    class keyword_base : public validation_message_factory
-    {
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
-
         std::string keyword_name_;
         const Json* schema_ptr_;
         uri schema_location_;
@@ -75,17 +66,17 @@ namespace jsonschema {
         keyword_base& operator=(const keyword_base&) = delete;
         keyword_base& operator=(keyword_base&&) = default;
 
-        const std::string& keyword_name() const 
+        const std::string& keyword() const override
         {
             return keyword_name_;
         }
 
-        const Json& schema() const
+        const Json& subschemas() const override
         {
             return *schema_ptr_;
         }
 
-        const uri& schema_location() const 
+        const uri& schema_location() const override
         {
             return schema_location_;
         }
@@ -116,7 +107,7 @@ namespace jsonschema {
     };
 
     template <typename Json>
-    class keyword_validator : public keyword_base<Json>, public virtual validator_base<Json> 
+    class keyword_validator : public keyword_base<Json>, public virtual validator<Json> 
     {
     public:
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
@@ -149,17 +140,16 @@ namespace jsonschema {
     };
 
     template <typename Json>
-    class ref_validator : public keyword_validator<Json>, public virtual ref<Json>
+    class ref_validator : public keyword_validator<Json>, public virtual schema_ref<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using schema_validator_ptr_type = std::unique_ptr<schema_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = std::unique_ptr<compiled_schema<Json>>;
 
-        const schema_validator<Json>* referred_schema_;
+        const compiled_schema<Json>* referred_schema_;
 
     public:
         ref_validator(const Json& schema, const ref_validator& other)
-            : keyword_validator<Json>(other.keyword_name(), schema, other.schema_location()),
+            : keyword_validator<Json>(other.keyword(), schema, other.schema_location()),
                   referred_schema_{other.referred_schema_}
         {
         }
@@ -170,16 +160,16 @@ namespace jsonschema {
             //std::cout << "ref_validator: " << this->schema_location().string() << "\n";
         }
 
-        ref_validator(const Json& schema, const uri& schema_location, const schema_validator<Json>* referred_schema, 
+        ref_validator(const Json& schema, const uri& schema_location, const compiled_schema<Json>* referred_schema, 
             const std::string& custom_message = std::string{})
             : keyword_validator<Json>("$ref", schema, schema_location, custom_message), referred_schema_(referred_schema)
         {
             //std::cout << "ref_validator2: " << this->schema_location().string() << "\n";
         }
 
-        const schema_validator<Json>* referred_schema() const {return referred_schema_;}
+        const compiled_schema<Json>* referred_schema() const {return referred_schema_;}
         
-        void set_referred_schema(const schema_validator<Json>* target) final { referred_schema_ = target; }
+        void set_referred_schema(const compiled_schema<Json>* target) final { referred_schema_ = target; }
 
         uri get_base_uri() const
         {
@@ -188,46 +178,46 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (!referred_schema_)
             {
-                return reporter.error(validation_message(this->keyword_name(), 
+                return reporter.error(validation_message(this->keyword(), 
                     this_context.eval_path(),
                     this->schema_location(), 
                     instance_location, 
-                    "Unresolved schema reference " + this->schema_location().string()));
+                    "Unresolved schema reference " + this->schema_location().string()),
+                    patch);
             }
 
             return referred_schema_->validate(this_context, instance, instance_location, results, reporter, patch);
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final 
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final 
         {
             if (!referred_schema_)
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            eval_context<Json> this_context(context, this->keyword_name());
-            return referred_schema_->walk(this_context, instance, instance_location, reporter);           
+            eval_context<Json> this_context(context, this->keyword());
+            return referred_schema_->walk(this_context, instance, instance_location, reporter, patch);           
         }
     };
     
     template <typename Json>
-    class recursive_ref_validator : public keyword_validator<Json>, public virtual ref<Json>
+    class recursive_ref_validator : public keyword_validator<Json>, public virtual schema_ref<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using schema_validator_ptr_type = std::unique_ptr<schema_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = std::unique_ptr<compiled_schema<Json>>;
 
-        const schema_validator<Json> *tentative_target_{nullptr}; 
+        const compiled_schema<Json> *tentative_target_{nullptr}; 
 
     public:
         recursive_ref_validator(const Json& schema, const uri& schema_location, const std::string& custom_message) 
@@ -239,21 +229,21 @@ namespace jsonschema {
             return this->schema_location();
         }
 
-        void set_referred_schema(const schema_validator<Json>* target) final { tentative_target_ = target; }
+        void set_referred_schema(const compiled_schema<Json>* target) final { tentative_target_ = target; }
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, 
+        walk_state do_validate(const eval_context<Json>& context, 
             const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             auto rit = context.dynamic_scope().rbegin();
             auto rend = context.dynamic_scope().rend();
 
-            const schema_validator<Json>* schema_ptr = tentative_target_; 
+            const compiled_schema<Json>* schema_ptr = tentative_target_; 
  
             JSONCONS_ASSERT(schema_ptr != nullptr);
 
@@ -269,26 +259,26 @@ namespace jsonschema {
                 }
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
             if (schema_ptr == nullptr)
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    "Unresolved schema reference " + this->schema_location().string()));
+                    "Unresolved schema reference " + this->schema_location().string()), patch);
                 return result;
             }
 
             return schema_ptr->validate(this_context, instance, instance_location, results, reporter, patch);
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
             auto rit = context.dynamic_scope().rbegin();
             auto rend = context.dynamic_scope().rend();
 
-            const schema_validator<Json>* schema_ptr = tentative_target_; 
+            const compiled_schema<Json>* schema_ptr = tentative_target_; 
 
             JSONCONS_ASSERT(schema_ptr != nullptr);
 
@@ -308,33 +298,30 @@ namespace jsonschema {
 
             if (schema_ptr == nullptr)
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            eval_context<Json> this_context(context, this->keyword_name());
-            return schema_ptr->walk(this_context, instance, instance_location, reporter);
+            eval_context<Json> this_context(context, this->keyword());
+            return schema_ptr->walk(this_context, instance, instance_location, reporter, patch);
         }
     };
 
     template <typename Json>
-    class dynamic_ref_validator : public keyword_validator<Json>, public virtual ref<Json>
+    class dynamic_ref : public keyword_validator<Json>, public virtual schema_ref<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using schema_validator_ptr_type = std::unique_ptr<schema_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = std::unique_ptr<compiled_schema<Json>>;
 
-        uri_wrapper value_;
-        const schema_validator<Json>* tentative_target_{nullptr};
+        schema_uri value_;
+        const compiled_schema<Json>* tentative_target_{nullptr};
 
     public:
-        dynamic_ref_validator(const Json& schema, const uri& schema_location, const std::string& custom_message, const uri_wrapper& value) 
+        dynamic_ref(const Json& schema, const uri& schema_location, const std::string& custom_message, const schema_uri& value) 
             : keyword_validator<Json>("$dynamicRef", schema, schema_location, custom_message), value_(value)
         {
-            //std::cout << "dynamic_ref_validator path: " << schema_location.string() << ", value: " << value.string() << "\n";
+            //std::cout << "dynamic_ref path: " << schema_location.string() << ", value: " << value.string() << "\n";
         }
 
-        void set_referred_schema(const schema_validator<Json>* target) final { tentative_target_ = target; }
-
-        const jsoncons::uri& value() const { return value_.uri(); }
+        void set_referred_schema(const compiled_schema<Json>* target) final { tentative_target_ = target; }
 
         uri get_base_uri() const
         {
@@ -343,13 +330,13 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
-            //std::cout << "dynamic_ref_validator [" << context.eval_path().string() << "," << this->schema_location().string() << "]";
+            //std::cout << "dynamic_ref [" << context.eval_path().string() << "," << this->schema_location().string() << "]";
             //std::cout << "results:\n";
             //for (const auto& s : results)
             //{
@@ -360,13 +347,13 @@ namespace jsonschema {
             auto rit = context.dynamic_scope().rbegin();
             auto rend = context.dynamic_scope().rend();
 
-            //std::cout << "dynamic_ref_validator::do_validate " << this->value().string() << "\n";
+            //std::cout << "dynamic_ref::do_validate " << this->value().string() << "\n";
 
-            const schema_validator<Json> *schema_ptr = tentative_target_;
+            const compiled_schema<Json> *schema_ptr = tentative_target_;
 
             JSONCONS_ASSERT(schema_ptr != nullptr);
 
-            if (value_.has_plain_name_fragment() && schema_ptr->dynamic_anchor())
+            if (value_.has_plain_name() && schema_ptr->dynamic_anchor())
             {
                 while (rit != rend)
                 {
@@ -385,23 +372,23 @@ namespace jsonschema {
             
             //assert(schema_ptr != tentative_target_);
 
-            //std::cout << "dynamic_ref_validator.do_validate " << "keywordLocation: << " << this->schema_location().string() << ", instanceLocation:" << instance_location.string() << "\n";
+            //std::cout << "dynamic_ref.do_validate " << "keywordLocation: << " << this->schema_location().string() << ", instanceLocation:" << instance_location.string() << "\n";
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
             return schema_ptr->validate(this_context, instance, instance_location, results, reporter, patch);
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
             auto rit = context.dynamic_scope().rbegin();
             auto rend = context.dynamic_scope().rend();
 
-            const schema_validator<Json> *schema_ptr = tentative_target_;
+            const compiled_schema<Json> *schema_ptr = tentative_target_;
 
             JSONCONS_ASSERT(schema_ptr != nullptr);
 
-            if (value_.has_plain_name_fragment() && schema_ptr->dynamic_anchor())
+            if (value_.has_plain_name() && schema_ptr->dynamic_anchor())
             {
                 while (rit != rend)
                 {
@@ -414,8 +401,8 @@ namespace jsonschema {
                 }
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
-            return schema_ptr->walk(this_context, instance, instance_location, reporter);
+            eval_context<Json> this_context(context, this->keyword());
+            return schema_ptr->walk(this_context, instance, instance_location, reporter, patch);
         }
     };
 
@@ -425,7 +412,6 @@ namespace jsonschema {
     class content_encoding_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::string content_encoding_;
 
@@ -438,18 +424,18 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_string())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (content_encoding_ == "base64")
             {
@@ -458,11 +444,11 @@ namespace jsonschema {
                 auto retval = jsoncons::base64_to_bytes(s.begin(), s.end(), content);
                 if (retval.ec != jsoncons::conv_errc::success)
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        "Content is not a base64 string"));
-                    if (result == walk_result::abort)
+                        "Content is not a base64 string"), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -470,22 +456,22 @@ namespace jsonschema {
             }
             else if (!content_encoding_.empty())
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    "unable to check for contentEncoding '" + content_encoding_ + "'"));
-                if (result == walk_result::abort)
+                    "unable to check for contentEncoding '" + content_encoding_ + "'"), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -495,7 +481,6 @@ namespace jsonschema {
     class content_media_type_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::string content_media_type_;
         std::string content_encoding_;
@@ -511,15 +496,15 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_string())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
             
             std::string str = instance.as_string();
@@ -529,12 +514,12 @@ namespace jsonschema {
                 auto retval = jsoncons::base64_to_bytes(str.begin(), str.end(), content);
                 if (retval.ec != jsoncons::conv_errc::success)
                 {
-                    return walk_result::advance;
+                    return walk_state::advance;
                 }
                 str = std::move(content);
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (content_media_type_ == "application/json")
             {
@@ -544,23 +529,23 @@ namespace jsonschema {
 
                 if (JSONCONS_UNLIKELY(ec))
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        std::string("Content is not JSON: ") + ec.message()));
-                    if (result == walk_result::abort)
+                        std::string("Content is not JSON: ") + ec.message()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -570,47 +555,46 @@ namespace jsonschema {
     class format_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
-        validate_format validate_;
+        validate_format<Json> validate_;
 
     public:
-        format_validator(const Json& schema, const uri& schema_location, const std::string& custom_message, const validate_format& validate)
+        format_validator(const Json& schema, const uri& schema_location, const std::string& custom_message, const validate_format<Json>& validate)
             : keyword_validator<Json>("format", schema, schema_location, custom_message), validate_(validate)
         {
         }
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_string())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
             if (validate_ != nullptr) 
             {
-                eval_context<Json> this_context(context, this->keyword_name());
-                auto s = instance.template as<std::string>();
+                eval_context<Json> this_context(context, this->keyword());
+                auto sv = instance.as_string_view();
 
-                walk_result result = validate_(*this, this_context.eval_path(), instance_location, s, reporter);
-                if (result == walk_result::abort)
+                walk_state result = validate_(*this, this_context.eval_path(), instance_location, sv, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -621,7 +605,6 @@ namespace jsonschema {
     class pattern_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::string pattern_string_;
         std::regex regex_;
@@ -636,43 +619,43 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_string())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
-            auto s = instance.template as<std::string>();
-            if (!std::regex_search(s, regex_))
+            auto sv = instance.as_string_view();
+            if (!std::regex_search(sv.begin(), sv.end(), regex_))
             {
                 std::string message("String '");
-                message.append(s);
+                message.append(sv.data(), sv.size());
                 message.append("' does not match pattern '");
                 message.append(pattern_string_);
                 message.append("'.");
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::move(message)));
-                if (result == walk_result::abort)
+                    std::move(message)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 #else
@@ -680,7 +663,6 @@ namespace jsonschema {
     class pattern_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
     public:
         pattern_validator(const Json& schema, const uri& schema_location, const std::string& custom_message)
@@ -690,19 +672,19 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const Json&, 
+        walk_state do_validate(const Json&, 
             const jsonpointer::json_pointer&,
-            evaluation_results& /*results*/, 
-            error_reporter&,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>&,
+            jsoncons::optional<Json>& /*patch*/) const final
         {
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 #endif
@@ -713,7 +695,6 @@ namespace jsonschema {
     class max_length_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t max_length_{0};
     public:
@@ -726,39 +707,39 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_string())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             auto sv = instance.as_string_view();
             std::size_t length = unicode_traits::count_codepoints(sv.data(), sv.size());
             if (length > max_length_)
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::string("Number of characters must be at most ") + std::to_string(max_length_)));
-                if (result == walk_result::abort)
+                    std::string("Number of characters must be at most ") + std::to_string(max_length_)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }          
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -768,7 +749,6 @@ namespace jsonschema {
     class min_length_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t min_length_;
 
@@ -780,39 +760,39 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_string())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             auto sv = instance.as_string_view();
             std::size_t length = unicode_traits::count_codepoints(sv.data(), sv.size());
             if (length < min_length_) 
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::string("Number of characters must be at least ") + std::to_string(min_length_)));
-                if (result == walk_result::abort)
+                    std::string("Number of characters must be at least ") + std::to_string(min_length_)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -822,7 +802,6 @@ namespace jsonschema {
     class max_items_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t max_items_;
     public:
@@ -833,39 +812,39 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.size() > max_items_)
             {
                 std::string message("Maximum number of items is " + std::to_string(max_items_));
                 message.append(" but found " + std::to_string(instance.size()));
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::move(message)));
-                if (result == walk_result::abort)
+                    std::move(message)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }          
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -875,7 +854,6 @@ namespace jsonschema {
     class min_items_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t min_items_;
     public:
@@ -887,39 +865,39 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.size() < min_items_)
             {
                 std::string message("Minimum number of items is " + std::to_string(min_items_));
                 message.append(" but found " + std::to_string(instance.size()));
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::move(message)));
-                if (result == walk_result::abort)
+                    std::move(message)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }          
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -929,14 +907,13 @@ namespace jsonschema {
     class items_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type schema_val_;
+        schema_ptr_type schema_val_;
     public:
         items_validator(const std::string& keyword_name, const Json& schema, const uri& schema_location, 
             const std::string& custom_message, 
-            schema_validator_ptr_type&& schema_val)
+            schema_ptr_type&& schema_val)
             : keyword_validator<Json>(keyword_name, schema, schema_location, custom_message), 
               schema_val_(std::move(schema_val))
         {
@@ -944,35 +921,35 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter,
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.size() > 0 && schema_val_)
             {
                 if (schema_val_->always_fails())
                 {
                     jsonpointer::json_pointer item_location = instance_location / 0;
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         item_location, 
-                        "Item at index '0' but the schema does not allow any items."));
+                        "Item at index '0' but the schema does not allow any items."), patch);
                     return result;
                 }
                 else if (schema_val_->always_succeeds())
                 {
                     if (context.require_evaluated_items())
                     {
-                        results.evaluated_items.insert(range{0,instance.size()});
+                        results.evaluated_items.insert(index_range{0,instance.size()});
                     }
                 }
                 else
@@ -984,8 +961,8 @@ namespace jsonschema {
                     {
                         jsonpointer::json_pointer item_location = instance_location / index;
                         std::size_t errors = reporter.error_count();
-                        walk_result result = schema_val_->validate(this_context, item, item_location, results, reporter, patch);
-                        if (result == walk_result::abort)
+                        walk_state result = schema_val_->validate(this_context, item, item_location, results, reporter, patch);
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
@@ -1004,7 +981,7 @@ namespace jsonschema {
                         {
                             if (start < end)
                             {
-                                results.evaluated_items.insert(range{start, end});
+                                results.evaluated_items.insert(index_range{start, end});
                                 start = end;
                             }
                         }
@@ -1012,24 +989,24 @@ namespace jsonschema {
                     }
                     if (start < end)
                     {
-                        results.evaluated_items.insert(range{start, end});
+                        results.evaluated_items.insert(index_range{start, end});
                         start = end;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final 
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final 
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
@@ -1040,15 +1017,15 @@ namespace jsonschema {
                 for (const auto& item : instance.array_range()) 
                 {
                     jsonpointer::json_pointer item_location = instance_location / index;
-                    result = schema_val_->walk(context, item, item_location, reporter);
-                    if (result == walk_result::abort)
+                    result = schema_val_->walk(context, item, item_location, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                     ++index;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -1060,7 +1037,6 @@ namespace jsonschema {
     class unique_items_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         bool are_unique_;
     public:
@@ -1071,31 +1047,31 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (are_unique_ && !array_has_unique_items(instance))
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    "Array items are not unique"));
-                if (result == walk_result::abort)
+                    "Array items are not unique"), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
         static bool array_has_unique_items(const Json& a) 
@@ -1113,10 +1089,10 @@ namespace jsonschema {
             return true; // elements are unique
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -1126,14 +1102,13 @@ namespace jsonschema {
     class not_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type schema_val_;
+        schema_ptr_type schema_val_;
 
     public:
         not_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-            schema_validator_ptr_type&& schema_val)
+            schema_ptr_type&& schema_val)
             : keyword_validator<Json>("not", schema, schema_location, custom_message), 
               schema_val_(std::move(schema_val))
         {
@@ -1151,18 +1126,18 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
-            evaluation_results local_results;
-            collecting_error_listener local_reporter;
-            walk_result result = schema_val_->validate(this_context, instance, instance_location, local_results, local_reporter, patch);
-            if (result == walk_result::abort)
+            eval_results local_results;
+            collecting_error_listener<Json> local_reporter;
+            walk_state result = schema_val_->validate(this_context, instance, instance_location, local_results, local_reporter, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
@@ -1172,23 +1147,19 @@ namespace jsonschema {
                 result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    "Instance must not be valid against schema"));
-                if (result == walk_result::abort)
+                    "Instance must not be valid against schema"), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            else
-            {
-                results.merge(local_results);
-            }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -1196,14 +1167,13 @@ namespace jsonschema {
     class any_of_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::vector<schema_validator_ptr_type> validators_;
+        std::vector<schema_ptr_type> validators_;
 
     public:
         any_of_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-             std::vector<schema_validator_ptr_type>&& validators)
+             std::vector<schema_ptr_type>&& validators)
             : keyword_validator<Json>("anyOf", schema, schema_location, custom_message),
               validators_(std::move(validators))
         {
@@ -1211,39 +1181,42 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             //std::cout << "any_of_validator.do_validate " << context.eval_path().string() << ", " << instance << "\n";
 
-            collecting_error_listener local_reporter;
+            collecting_error_listener<Json> local_reporter;
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
-            evaluation_results local_results1;
-            Json local_patch1(json_array_arg);
+            eval_results local_results1;
+            auto local_patch1 = patch ? jsoncons::optional<Json>{jsoncons::in_place, json_array_arg} : jsoncons::optional<Json>{};
             std::size_t count = 0;
             for (std::size_t i = 0; i < validators_.size(); ++i) 
             {
-                evaluation_results local_results2;
-                Json local_patch2{json_array_arg};
+                eval_results local_results2;
+                jsoncons::optional<Json> local_patch2{jsoncons::in_place, json_array_arg};
                 eval_context<Json> item_context(this_context, i);
 
                 std::size_t errors = local_reporter.errors.size();
-                walk_result result = validators_[i]->validate(item_context, instance, instance_location, local_results2, local_reporter, local_patch2);
-                if (result == walk_result::abort)
+                walk_state result = validators_[i]->validate(item_context, instance, instance_location, local_results2, local_reporter, local_patch2);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
                 if (errors == local_reporter.errors.size())
                 {
                     local_results1.merge(local_results2);
-                    for (auto& item : local_patch2.array_range())
+                    if (local_patch1 && local_patch2)
                     {
-                        local_patch1.push_back(std::move(item));
+                        for (auto& item : local_patch2->array_range())
+                        {
+                            local_patch1->push_back(std::move(item));
+                        }
                     }
                     ++count;
                 }
@@ -1253,48 +1226,51 @@ namespace jsonschema {
             if (count > 0)
             {
                 results.merge(local_results1);
-                for (auto& item : local_patch1.array_range())
+                if (patch && local_patch1)
                 {
-                    patch.push_back(std::move(item));
+                    for (auto& item : local_patch1->array_range())
+                    {
+                        patch->push_back(std::move(item));
+                    }
                 }
             }
             else 
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
                     "Must be valid against at least one schema, but found no matching schemas", 
-                    local_reporter.errors));
-                if (result == walk_result::abort)
+                    local_reporter.errors), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (std::size_t i = 0; i < validators_.size(); ++i) 
             {
                 eval_context<Json> item_context(this_context, i);
 
-                result = validators_[i]->walk(item_context, instance, instance_location, reporter);
-                if (result == walk_result::abort)
+                result = validators_[i]->walk(item_context, instance, instance_location, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
 
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -1302,14 +1278,13 @@ namespace jsonschema {
     class one_of_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::vector<schema_validator_ptr_type> validators_;
+        std::vector<schema_ptr_type> validators_;
 
     public:
         one_of_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-             std::vector<schema_validator_ptr_type>&& validators)
+             std::vector<schema_ptr_type>&& validators)
             : keyword_validator<Json>("oneOf", schema, schema_location, custom_message),
               validators_(std::move(validators))
         {
@@ -1317,30 +1292,30 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             //std::cout << "any_of_validator.do_validate " << context.eval_path().string() << ", " << instance << "\n";
 
-            collecting_error_listener local_reporter;
+            collecting_error_listener<Json> local_reporter;
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
-            evaluation_results local_results1;
-            Json local_patch1(json_array_arg);
+            eval_results local_results1;
+            auto local_patch1 = patch ? jsoncons::optional<Json>{jsoncons::in_place, json_array_arg} : jsoncons::optional<Json>{};
             std::vector<std::size_t> indices;
             for (std::size_t i = 0; i < validators_.size(); ++i) 
             {
-                evaluation_results local_results2;
-                Json local_patch2{json_array_arg};
+                eval_results local_results2;
+                auto local_patch2 = patch ? jsoncons::optional<Json>{jsoncons::in_place, json_array_arg} : jsoncons::optional<Json>{};
                 eval_context<Json> item_context(this_context, i);
 
                 std::size_t errors = local_reporter.errors.size();
-                walk_result result = validators_[i]->validate(item_context, instance, instance_location, local_results2, local_reporter, local_patch2);
-                if (result == walk_result::abort)
+                walk_state result = validators_[i]->validate(item_context, instance, instance_location, local_results2, local_reporter, local_patch2);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -1348,9 +1323,12 @@ namespace jsonschema {
                 {
                     local_results1.merge(local_results2);
                     indices.push_back(i);
-                    for (auto& item : local_patch2.array_range())
+                    if (local_patch1 && local_patch2)
                     {
-                        local_patch1.push_back(std::move(item));
+                        for (auto& item : local_patch2->array_range())
+                        {
+                            local_patch1->push_back(std::move(item));
+                        }
                     }
                 }
                 //std::cout << "success: " << i << " " << success << "\n";
@@ -1359,9 +1337,12 @@ namespace jsonschema {
             if (indices.size() == 1)
             {
                 results.merge(local_results1);
-                for (auto& item : local_patch1.array_range())
+                if (patch && local_patch1)
                 {
-                    patch.push_back(std::move(item));
+                    for (auto& item : local_patch1->array_range())
+                    {
+                        patch->push_back(std::move(item));
+                    }
                 }
             }
             else 
@@ -1383,42 +1364,42 @@ namespace jsonschema {
                         message.append(std::to_string(i));
                     }
                 }
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
                     message, 
-                    local_reporter.errors));
-                if (result == walk_result::abort)
+                    local_reporter.errors), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (std::size_t i = 0; i < validators_.size(); ++i) 
             {
                 eval_context<Json> item_context(this_context, i);
 
-                result = validators_[i]->walk(item_context, instance, instance_location, reporter);
-                if (result == walk_result::abort)
+                result = validators_[i]->walk(item_context, instance, instance_location, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
 
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -1426,14 +1407,13 @@ namespace jsonschema {
     class all_of_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::vector<schema_validator_ptr_type> validators_;
+        std::vector<schema_ptr_type> validators_;
 
     public:
         all_of_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-             std::vector<schema_validator_ptr_type>&& validators)
+             std::vector<schema_ptr_type>&& validators)
             : keyword_validator<Json>("allOf", schema, schema_location, custom_message),
               validators_(std::move(validators))
         {
@@ -1441,28 +1421,28 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
-            //std::cout << this->keyword_name() << " [" << context.eval_path().string() << ", " << this->schema_location().string() << "]\n";
+            //std::cout << this->keyword() << " [" << context.eval_path().string() << ", " << this->schema_location().string() << "]\n";
 
-            evaluation_results local_results1;
-            collecting_error_listener local_reporter;
+            eval_results local_results1;
+            collecting_error_listener<Json> local_reporter;
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             std::size_t count = 0;
             for (std::size_t i = 0; i < validators_.size(); ++i) 
             {
-                evaluation_results local_results2;
+                eval_results local_results2;
                 eval_context<Json> item_context(this_context, i);
 
                 std::size_t errors = local_reporter.errors.size();
-                walk_result result = validators_[i]->validate(item_context, instance, instance_location, local_results2, local_reporter, patch);
-                if (result == walk_result::abort)
+                walk_state result = validators_[i]->validate(item_context, instance, instance_location, local_results2, local_reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -1491,41 +1471,41 @@ namespace jsonschema {
             }
             else 
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
                     "Must be valid against all schemas, but found unmatched schemas", 
-                    local_reporter.errors));
-                if (result == walk_result::abort)
+                    local_reporter.errors), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (std::size_t i = 0; i < validators_.size(); ++i) 
             {
                 eval_context<Json> item_context(this_context, i);
 
-                result = validators_[i]->walk(item_context, instance, instance_location, reporter);
-                if (result == walk_result::abort)
+                result = validators_[i]->walk(item_context, instance, instance_location, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
 
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -1533,7 +1513,6 @@ namespace jsonschema {
     class maximum_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         Json value_;
         std::string message_;
@@ -1541,29 +1520,29 @@ namespace jsonschema {
     public:
         maximum_validator(const Json& schema, const uri& schema_location, const std::string& custom_message, const Json& value)
             : keyword_validator<Json>("maximum", schema, schema_location, custom_message), value_(value),
-              message_{"Maximum value is " + value.template as<std::string>() + " but found"}
+              message_{"Maximum value is " + value.template as<std::string>() + " but found "}
         {
         }
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter, 
-            Json& /*patch*/) const final 
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final 
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.is_int64() && value_.is_int64())
             {
                 if (instance.template as<int64_t>() > value_.template as<int64_t>())
                 {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1573,11 +1552,11 @@ namespace jsonschema {
             {
                 if (instance.template as<uint64_t>() > value_.template as<uint64_t>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1591,11 +1570,11 @@ namespace jsonschema {
                 bigint n2(s2.data(), s2.length());
                 if (n1 > n2)
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1605,23 +1584,23 @@ namespace jsonschema {
             {
                 if (instance.template as<double>() > value_.template as<double>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -1629,7 +1608,6 @@ namespace jsonschema {
     class exclusive_maximum_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         Json value_;
         std::string message_;
@@ -1643,23 +1621,23 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter, 
-            Json& /*patch*/) const final 
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final 
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.is_int64() && value_.is_int64())
             {
                 if (instance.template as<int64_t>() >= value_.template as<int64_t>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1669,11 +1647,11 @@ namespace jsonschema {
             {
                 if (instance.template as<uint64_t>() >= value_.template as<uint64_t>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1687,11 +1665,11 @@ namespace jsonschema {
                 bigint n2(s2.data(), s2.length());
                 if (n1 >= n2)
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1701,23 +1679,23 @@ namespace jsonschema {
             {
                 if (instance.template as<double>() >= value_.template as<double>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -1725,7 +1703,6 @@ namespace jsonschema {
     class minimum_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         Json value_;
         std::string message_;
@@ -1739,23 +1716,23 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter, 
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.is_int64() && value_.is_int64())
             {
                 if (instance.template as<int64_t>() < value_.template as<int64_t>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1765,11 +1742,11 @@ namespace jsonschema {
             {
                 if (instance.template as<uint64_t>() < value_.template as<uint64_t>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1783,11 +1760,11 @@ namespace jsonschema {
                 bigint n2(s2.data(), s2.length());
                 if (n1 < n2)
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1797,23 +1774,23 @@ namespace jsonschema {
             {
                 if (instance.template as<double>() < value_.template as<double>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -1821,7 +1798,6 @@ namespace jsonschema {
     class exclusive_minimum_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         Json value_;
         std::string message_;
@@ -1835,23 +1811,23 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter, 
-            Json& /*patch*/) const final 
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final 
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.is_int64() && value_.is_int64())
             {
                 if (instance.template as<int64_t>() <= value_.template as<int64_t>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1861,11 +1837,11 @@ namespace jsonschema {
             {
                 if (instance.template as<uint64_t>() <= value_.template as<uint64_t>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1879,11 +1855,11 @@ namespace jsonschema {
                 bigint n2(s2.data(), s2.length());
                 if (n1 <= n2)
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -1893,23 +1869,23 @@ namespace jsonschema {
             {
                 if (instance.template as<double>() <= value_.template as<double>())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        message_ + instance.template as<std::string>()));
-                    if (result == walk_result::abort)
+                        message_ + instance.template as<std::string>()), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -1917,7 +1893,6 @@ namespace jsonschema {
     class multiple_of_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         double value_;
 
@@ -1929,34 +1904,34 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter, 
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_number())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             double value = instance.template as<double>();
             if (value != 0) // Exclude zero
             {
                 if (!is_multiple_of(value, static_cast<double>(value_)))
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        instance.template as<std::string>() + " is not a multiple of " + std::to_string(value_)));
-                    if (result == walk_result::abort)
+                        instance.template as<std::string>() + " is not a multiple of " + std::to_string(value_)), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
         static bool is_multiple_of(double x, double multiple_of) 
@@ -1966,10 +1941,10 @@ namespace jsonschema {
             return std::fabs(rem) < std::fabs(eps);
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -1977,7 +1952,6 @@ namespace jsonschema {
     class required_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::vector<std::string> items_;
 
@@ -1995,41 +1969,41 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter, 
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (const auto& key : items_)
             {
                 if(instance.find(key) == instance.object_range().end())
                 {
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        "Required property '" + key + "' not found."));
-                    if(result == walk_result::abort)
+                        "Required property '" + key + "' not found."), patch);
+                    if(result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
             
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -2039,7 +2013,6 @@ namespace jsonschema {
     class max_properties_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t max_properties_;
     public:
@@ -2051,39 +2024,39 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
             
             if (instance.size() > max_properties_)
             {
-                eval_context<Json> this_context(context, this->keyword_name());
+                eval_context<Json> this_context(context, this->keyword());
 
                 std::string message("Maximum number of properties is " + std::to_string(max_properties_));
                 message.append(" but found " + std::to_string(instance.size()));
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::move(message)));
-                if (result == walk_result::abort)
+                    std::move(message)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -2093,7 +2066,6 @@ namespace jsonschema {
     class min_properties_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t min_properties_;
     public:
@@ -2104,39 +2076,39 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
             if (instance.size() < min_properties_)
             {
-                eval_context<Json> this_context(context, this->keyword_name());
+                eval_context<Json> this_context(context, this->keyword());
 
                 std::string message("Minimum number of properties is " + std::to_string(min_properties_));
                 message.append(" but found " + std::to_string(instance.size()));
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::move(message)));
-                if (result == walk_result::abort)
+                    std::move(message)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
             
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -2144,19 +2116,18 @@ namespace jsonschema {
     class conditional_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type if_val_;
-        schema_validator_ptr_type then_val_;
-        schema_validator_ptr_type else_val_;
+        schema_ptr_type if_val_;
+        schema_ptr_type then_val_;
+        schema_ptr_type else_val_;
 
     public:
         conditional_validator(const Json& schema, const uri& schema_location,
             const std::string& custom_message,
-            schema_validator_ptr_type&& if_val,
-            schema_validator_ptr_type&& then_val,
-            schema_validator_ptr_type&& else_val
+            schema_ptr_type&& if_val,
+            schema_ptr_type&& then_val,
+            schema_ptr_type&& else_val
         ) : keyword_validator<Json>("", schema, std::move(schema_location), custom_message), 
               if_val_(std::move(if_val)), 
               then_val_(std::move(then_val)), 
@@ -2166,20 +2137,20 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (if_val_) 
             {
-                collecting_error_listener local_reporter;
-                evaluation_results local_results;
+                collecting_error_listener<Json> local_reporter;
+                eval_results local_results;
                 
                 eval_context<Json> if_context(context, "if");
-                walk_result result = if_val_->validate(if_context, instance, instance_location, local_results, local_reporter, patch);
-                if (result == walk_result::abort)
+                walk_state result = if_val_->validate(if_context, instance, instance_location, local_results, local_reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -2195,7 +2166,7 @@ namespace jsonschema {
                     {
                         eval_context<Json> then_context(context, "then");
                         result = then_val_->validate(then_context, instance, instance_location, results, reporter, patch);
-                        if (result == walk_result::abort)
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
@@ -2212,7 +2183,7 @@ namespace jsonschema {
                     {
                         eval_context<Json> else_context(context, "else");
                         result = else_val_->validate(else_context, instance, instance_location, results, reporter, patch);
-                        if (result == walk_result::abort)
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
@@ -2224,18 +2195,18 @@ namespace jsonschema {
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final 
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final 
         {
-            walk_result result = walk_result::advance;
+            walk_state result = walk_state::advance;
             if (if_val_) 
             {
                 eval_context<Json> if_context(context, "if");
-                result = if_val_->walk(if_context, instance, instance_location, reporter);
-                if (result == walk_result::abort)
+                result = if_val_->walk(if_context, instance, instance_location, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -2243,8 +2214,8 @@ namespace jsonschema {
                 if (then_val_)
                 {
                     eval_context<Json> then_context(context, "then");
-                    result = then_val_->walk(then_context, instance, instance_location, reporter);
-                    if (result == walk_result::abort)
+                    result = then_val_->walk(then_context, instance, instance_location, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -2252,14 +2223,14 @@ namespace jsonschema {
                 if (else_val_)
                 {
                     eval_context<Json> else_context(context, "else");
-                    result = else_val_->walk(else_context, instance, instance_location, reporter);
-                    if (result == walk_result::abort)
+                    result = else_val_->walk(else_context, instance, instance_location, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -2269,7 +2240,6 @@ namespace jsonschema {
     class enum_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         Json value_;
 
@@ -2281,13 +2251,13 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             bool in_range = false;
             for (const auto& item : value_.array_range())
@@ -2301,22 +2271,22 @@ namespace jsonschema {
 
             if (!in_range)
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    "'" + instance.template as<std::string>() + "' is not a valid enum value."));
-                if (result == walk_result::abort)
+                    "'" + instance.template as<std::string>() + "' is not a valid enum value."), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -2326,7 +2296,6 @@ namespace jsonschema {
     class const_validator : public keyword_validator<Json>
     {        
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         Json value_;
 
@@ -2338,32 +2307,32 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/, 
-            error_reporter& reporter,
-            Json& /*patch*/) const final
+            eval_results& /*results*/, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (value_ != instance)
             {
-                eval_context<Json> this_context(context, this->keyword_name());
+                eval_context<Json> this_context(context, this->keyword());
 
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    "Instance is not const"));
-                if (result == walk_result::abort)
+                    "Instance is not const"), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -2398,7 +2367,6 @@ namespace jsonschema {
     class type_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::vector<json_schema_type> expected_types_;
 
@@ -2417,11 +2385,11 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& /*results*/,
-            error_reporter& reporter, 
-            Json& /*patch*/) const final
+            eval_results& /*results*/,
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             //std::cout << "type_validator.do_validate " << context.eval_path().string() << instance << "\n";
             //for (auto& type : expected_types_ )
@@ -2429,7 +2397,7 @@ namespace jsonschema {
             //    std::cout << "    " << to_string(type) << "\n";
             //}
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             bool is_type_found = expected_types_.empty();
 
@@ -2473,9 +2441,14 @@ namespace jsonschema {
                         {
                             is_type_found = true;
                         }
-                        else if (instance.is_double() && static_cast<double>(instance.template as<int64_t>()) == instance.template as<double>())
+                        else if (instance.is_double())
                         {
-                            is_type_found = true;
+                            const double d = instance.template as<double>();
+                            int64_t val{0};
+                            if (jsoncons::double_to_integer(d, val) && static_cast<double>(val) == d)
+                            {
+                                is_type_found = true;
+                            }
                         }
                         else if (instance.is_string() && instance.tag() == semantic_tag::bigint)
                         {
@@ -2514,9 +2487,9 @@ namespace jsonschema {
                 return reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    message));
+                    message), patch);
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
         
         std::string to_schema_type(json_type type, semantic_tag tag) const
@@ -2560,10 +2533,10 @@ namespace jsonschema {
             }
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -2571,10 +2544,9 @@ namespace jsonschema {
     class properties_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::map<std::string, schema_validator_ptr_type> properties_;
+        std::map<std::string, schema_ptr_type,transparent_string_less<std::string>> properties_;
     public:
         properties_validator(const properties_validator&) = delete;
         properties_validator& operator=(const properties_validator&) = delete;
@@ -2582,23 +2554,23 @@ namespace jsonschema {
         properties_validator& operator=(properties_validator&&) = default;
 
         properties_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-            std::map<std::string, schema_validator_ptr_type>&& properties)
+            std::map<std::string, schema_ptr_type,transparent_string_less<std::string>>&& properties)
             : keyword_validator<Json>("properties", schema, std::move(schema_location), custom_message),
               properties_(std::move(properties))
         {
         }
 
-        walk_result validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch,
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch,
             std::unordered_set<std::string>& allowed_properties) const 
         {
             //std::cout << "properties_validator begin[" << context.eval_path().string() << "," << this->schema_location().string() << "]\n";
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
             //std::cout << "results:\n";
@@ -2608,30 +2580,30 @@ namespace jsonschema {
             //}
             //std::cout << "\n";
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (const auto& prop : instance.object_range()) 
             {
-                auto prop_it = properties_.find(prop.key());
+                auto prop_it = properties_.find(prop.name());
 
                 // check if it is in "properties"
                 if (prop_it != properties_.end()) 
                 {
-                    eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
+                    eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                     jsonpointer::json_pointer prop_location = instance_location / prop.key();
 
                     std::size_t errors = reporter.error_count();
-                    walk_result result = (*prop_it).second->validate(prop_context, prop.value(), prop_location, results, reporter, patch);
-                    if (result == walk_result::abort)
+                    walk_state result = (*prop_it).second->validate(prop_context, prop.value(), prop_location, results, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
-                    allowed_properties.insert(prop.key());
+                    allowed_properties.insert(std::string(prop.name()));
                     if (errors == reporter.error_count())
                     {
                         if (context.require_evaluated_properties())
                         {
-                            results.evaluated_properties.insert(prop.key());
+                            results.evaluated_properties.insert(std::string(prop.name()));
                         }
                     }
                 }
@@ -2663,68 +2635,73 @@ namespace jsonschema {
             //    std::cout << "    " << s << "\n";
             //}
             //std::cout << "\n";
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter,
+        walk_state walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch,
             std::unordered_set<std::string>& allowed_properties) const
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
-
+            eval_context<Json> this_context(context, this->keyword());
             for (const auto& prop : instance.object_range()) 
             {
-                auto prop_it = properties_.find(prop.key());
+                auto prop_it = properties_.find(prop.name());
 
                 if (prop_it != properties_.end()) 
                 {
+                    eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                     jsonpointer::json_pointer prop_location = instance_location / prop.key();
-                    result = (*prop_it).second->walk(context, prop.value(), prop_location, reporter);
-                    allowed_properties.insert(prop.key());
-                    if (result == walk_result::abort)
+                    result = (*prop_it).second->walk(prop_context, prop.value(), prop_location, reporter, patch);
+                    allowed_properties.insert(std::string(prop.name()));
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             std::unordered_set<std::string> allowed_properties;
             return validate(context, instance, instance_location, results, reporter, patch, allowed_properties);
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final 
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final 
         {
             std::unordered_set<std::string> allowed_properties;
-            return walk(context, instance, instance_location, reporter, allowed_properties);
+            return walk(context, instance, instance_location, reporter, patch, allowed_properties);
         }
 
-        void update_patch(Json& patch, const jsonpointer::json_pointer& instance_location, const Json& default_value) const
+        void update_patch(jsoncons::optional<Json>& patch, const jsonpointer::json_pointer& instance_location, const Json& default_value) const
         {
             Json j;
             j.try_emplace("op", "add"); 
             j.try_emplace("path", instance_location.string()); 
             j.try_emplace("value", default_value); 
-            patch.push_back(std::move(j));
+            if (patch)
+            {
+                patch->push_back(std::move(j));
+            }
         }
     };
 
@@ -2732,24 +2709,23 @@ namespace jsonschema {
     class pattern_properties_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::vector<std::pair<std::regex, schema_validator_ptr_type>> pattern_properties_;
+        std::vector<std::pair<std::regex, schema_ptr_type>> pattern_properties_;
 
     public:
         pattern_properties_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-            std::vector<std::pair<std::regex, schema_validator_ptr_type>>&& pattern_properties)
+            std::vector<std::pair<std::regex, schema_ptr_type>>&& pattern_properties)
             : keyword_validator<Json>("patternProperties", schema, std::move(schema_location), custom_message),
               pattern_properties_(std::move(pattern_properties))
         {
         }
 
-        walk_result validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location, 
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch,
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch,
             std::unordered_set<std::string>& allowed_properties) const 
         {
             (void)context;
@@ -2762,12 +2738,12 @@ namespace jsonschema {
 #if defined(JSONCONS_HAS_STD_REGEX)
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
             for (const auto& prop : instance.object_range()) 
             {
-                eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
+                eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                 jsonpointer::json_pointer prop_location = instance_location / prop.key();
 
                 // check all matching "patternProperties"
@@ -2775,10 +2751,10 @@ namespace jsonschema {
                 {
                     if (std::regex_search(prop.key(), schema_pp.first)) 
                     {
-                        allowed_properties.insert(prop.key());
+                        allowed_properties.insert(std::string(prop.name()));
                         std::size_t errors = reporter.error_count();
-                        walk_result result = schema_pp.second->validate(prop_context, prop.value() , prop_location, results, reporter, patch);
-                        if (result == walk_result::abort)
+                        walk_state result = schema_pp.second->validate(prop_context, prop.value() , prop_location, results, reporter, patch);
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
@@ -2786,35 +2762,36 @@ namespace jsonschema {
                         {
                             if (context.require_evaluated_properties())
                             {
-                                results.evaluated_properties.insert(prop.key());
+                                results.evaluated_properties.insert(std::string(prop.name()));
                             }
                         }
                     }
                 }
             }
 #endif
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter,
+        walk_state walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, 
+            walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch,
             std::unordered_set<std::string>& allowed_properties) const
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
             (void)context;
 #if defined(JSONCONS_HAS_STD_REGEX)
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
             for (const auto& prop : instance.object_range()) 
             {
-                eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
+                eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                 jsonpointer::json_pointer prop_location = instance_location / prop.key();
 
                 // check all matching "patternProperties"
@@ -2822,9 +2799,9 @@ namespace jsonschema {
                 {
                     if (std::regex_search(prop.key(), schema_pp.first)) 
                     {
-                        allowed_properties.insert(prop.key());
-                        result = schema_pp.second->walk(prop_context, prop.value() , prop_location, reporter);
-                        if (result == walk_result::abort)
+                        allowed_properties.insert(std::string(prop.name()));
+                        result = schema_pp.second->walk(prop_context, prop.value() , prop_location, reporter, patch);
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
@@ -2832,26 +2809,26 @@ namespace jsonschema {
                 }
             }
 #endif
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             std::unordered_set<std::string> allowed_properties;
             return validate(context, instance, instance_location, results, reporter, patch, allowed_properties);
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
             std::unordered_set<std::string> allowed_properties;
-            return walk(context,instance, instance_location, reporter, allowed_properties);
+            return walk(context,instance, instance_location, reporter, patch, allowed_properties);
         }
     };
 
@@ -2859,12 +2836,11 @@ namespace jsonschema {
     class additional_properties_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
         std::unique_ptr<properties_validator<Json>> properties_; 
         std::unique_ptr<pattern_properties_validator<Json>> pattern_properties_;
-        schema_validator_ptr_type additional_properties_;
+        schema_ptr_type additional_properties_;
 
     public:
         additional_properties_validator(const Json& schema, 
@@ -2872,7 +2848,7 @@ namespace jsonschema {
             const std::string& custom_message,
             std::unique_ptr<properties_validator<Json>>&& properties,
             std::unique_ptr<pattern_properties_validator<Json>>&& pattern_properties,
-            schema_validator_ptr_type&& additional_properties
+            schema_ptr_type&& additional_properties
         )
             : keyword_validator<Json>("additionalProperties", schema, std::move(schema_location),
                 custom_message), 
@@ -2884,23 +2860,23 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
             std::unordered_set<std::string> allowed_properties;
 
             if (properties_)
             {
-                walk_result result = properties_->validate(context, instance, instance_location, results, reporter, patch, allowed_properties);
-                if (result == walk_result::abort)
+                walk_state result = properties_->validate(context, instance, instance_location, results, reporter, patch, allowed_properties);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -2908,8 +2884,8 @@ namespace jsonschema {
 
             if (pattern_properties_)
             {
-                walk_result result = pattern_properties_->validate(context, instance, instance_location, results, reporter, patch, allowed_properties);
-                if (result == walk_result::abort)
+                walk_state result = pattern_properties_->validate(context, instance, instance_location, results, reporter, patch, allowed_properties);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -2917,22 +2893,25 @@ namespace jsonschema {
 
             if (additional_properties_)
             {
-                eval_context<Json> this_context(context, this->keyword_name());
+                eval_context<Json> this_context(context, this->keyword());
                 if (additional_properties_->always_fails())
                 {
                     for (const auto& prop : instance.object_range()) 
                     {
-                        eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
+                        eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                         jsonpointer::json_pointer prop_location = instance_location / prop.key();
                         // check if it is in "allowed properties"
-                        auto prop_it = allowed_properties.find(prop.key());
+                        auto prop_it = allowed_properties.find(std::string(prop.name()));
                         if (prop_it == allowed_properties.end()) 
                         {
-                            walk_result result = reporter.error(this->make_validation_message(
+                            std::string message{"Additional property '"};
+                            message.append(prop.key().c_str());
+                            message.append("' not allowed by schema.");
+                            walk_state result = reporter.error(this->make_validation_message(
                                 prop_context.eval_path(),
                                 prop_location, 
-                                "Additional property '" + prop.key() + "' not allowed by schema."));
-                            if (result == walk_result::abort)
+                                message), patch);
+                            if (result == walk_state::abort)
                             {
                                 return result;
                             }
@@ -2945,7 +2924,7 @@ namespace jsonschema {
                     {
                         for (const auto& prop : instance.object_range()) 
                         {
-                            results.evaluated_properties.insert(prop.key());
+                            results.evaluated_properties.insert(std::string(prop.name()));
                         }
                     }
                 }
@@ -2954,37 +2933,36 @@ namespace jsonschema {
                     for (const auto& prop : instance.object_range()) 
                     {
                         // check if it is in "allowed properties"
-                        auto prop_it = allowed_properties.find(prop.key());
+                        auto prop_it = allowed_properties.find(std::string(prop.name()));
                         if (prop_it == allowed_properties.end()) 
                         {
-                            eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
+                            eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                             jsonpointer::json_pointer prop_location = instance_location / prop.key();
 
-                            // finally, check "additionalProperties" 
-                            //std::cout << "additional_properties_validator a_prop_or_pattern_matched " << a_prop_or_pattern_matched << ", " << bool(additional_properties_);
-                            
-                            //std::cout << " !!!additionalProperties!!!";
-                            collecting_error_listener local_reporter;
+                            collecting_error_listener<Json> local_reporter;
 
-                            walk_result result = additional_properties_->validate(prop_context, prop.value() , prop_location, results, local_reporter, patch);
-                            if (result == walk_result::abort)
+                            walk_state result = additional_properties_->validate(prop_context, prop.value() , prop_location, results, local_reporter, patch);
+                            if (result == walk_state::abort)
                             {
                                 return result;
                             }
                             if (!local_reporter.errors.empty())
                             {
+                                std::string message{"Additional property '"};
+                                message.append(prop.key().c_str());
+                                message.append("' found but was invalid.");
                                 result = reporter.error(this->make_validation_message(
                                     this_context.eval_path(),
                                     instance_location, 
-                                    "Additional property '" + prop.key() + "' found but was invalid."));
-                                if (result == walk_result::abort)
+                                    message), patch);
+                                if (result == walk_state::abort)
                                 {
                                     return result;
                                 }
                             }
                             else if (context.require_evaluated_properties())
                             {
-                                results.evaluated_properties.insert(prop.key());
+                                results.evaluated_properties.insert(std::string(prop.name()));
                             }
                             
                         }
@@ -2992,18 +2970,19 @@ namespace jsonschema {
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, 
+            walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
@@ -3011,8 +2990,9 @@ namespace jsonschema {
             std::unordered_set<std::string> allowed_properties;
             if (properties_)
             {
-                result = properties_->walk(context, instance, instance_location, reporter, allowed_properties);
-                if (result == walk_result::abort)
+                result = properties_->walk(context, instance, instance_location, 
+                    reporter, patch, allowed_properties);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -3020,8 +3000,8 @@ namespace jsonschema {
 
             if (pattern_properties_)
             {
-                result = pattern_properties_->walk(context, instance, instance_location, reporter, allowed_properties);
-                if (result == walk_result::abort)
+                result = pattern_properties_->walk(context, instance, instance_location, reporter, patch, allowed_properties);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -3029,25 +3009,25 @@ namespace jsonschema {
 
             if (additional_properties_)
             {
-                eval_context<Json> this_context(context, this->keyword_name());
+                eval_context<Json> this_context(context, this->keyword());
                 for (const auto& prop : instance.object_range()) 
                 {
                     // check if it is in "allowed properties"
-                    auto prop_it = allowed_properties.find(prop.key());
+                    auto prop_it = allowed_properties.find(std::string(prop.name()));
                     if (prop_it == allowed_properties.end()) 
                     {
-                        eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
+                        eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                         jsonpointer::json_pointer prop_location = instance_location / prop.key();
 
-                        result = additional_properties_->walk(prop_context, prop.value() , prop_location, reporter);
-                        if (result == walk_result::abort)
+                        result = additional_properties_->walk(prop_context, prop.value() , prop_location, reporter, patch);
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -3055,14 +3035,13 @@ namespace jsonschema {
     class dependent_required_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::map<std::string, keyword_validator_ptr_type> dependent_required_;
+        std::map<std::string, keyword_validator_ptr_type,transparent_string_less<std::string>> dependent_required_;
 
     public:
         dependent_required_validator(const Json& schema, const uri& schema_location,
-            std::map<std::string, keyword_validator_ptr_type>&& dependent_required,
+            std::map<std::string, keyword_validator_ptr_type,transparent_string_less<std::string>>&& dependent_required,
             const std::string& custom_message = std::string{}
         )
             : keyword_validator<Json>("dependentRequired", schema, std::move(schema_location),
@@ -3073,18 +3052,18 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (const auto& dep : dependent_required_) 
             {
@@ -3092,32 +3071,32 @@ namespace jsonschema {
                 if (prop != instance.object_range().end()) 
                 {
                     // if dependency-prop is present in instance
-                    jsonpointer::json_pointer prop_location = instance_location / dep.first;
-                    walk_result result = dep.second->validate(this_context, instance, prop_location, results, reporter, patch); // validate
-                    if (result == walk_result::abort)
+                    eval_context<Json> prop_context{this_context, dep.first};
+                    walk_state result = dep.second->validate(prop_context, instance, instance_location, results, reporter, patch); // validate
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (const auto& dep : dependent_required_) 
             {
@@ -3125,14 +3104,15 @@ namespace jsonschema {
                 if (prop != instance.object_range().end()) 
                 {
                     // if dependency-prop is present in instance
-                    result = dep.second->walk(this_context, instance, instance_location / dep.first, reporter); 
-                    if (result == walk_result::abort)
+                    eval_context<Json> prop_context{this_context, dep.first};
+                    result = dep.second->walk(prop_context, instance, instance_location, reporter, patch); 
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -3140,15 +3120,14 @@ namespace jsonschema {
     class dependent_schemas_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::map<std::string, schema_validator_ptr_type> dependent_schemas_;
+        std::map<std::string, schema_ptr_type,transparent_string_less<std::string>> dependent_schemas_;
 
     public:
         dependent_schemas_validator(const Json& schema, const uri& schema_location,
             const std::string& custom_message,
-            std::map<std::string, schema_validator_ptr_type>&& dependent_schemas
+            std::map<std::string, schema_ptr_type,transparent_string_less<std::string>>&& dependent_schemas
         )
             : keyword_validator<Json>("dependentSchemas", schema, std::move(schema_location),
                 custom_message), 
@@ -3158,18 +3137,18 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (const auto& dep : dependent_schemas_) 
             {
@@ -3177,31 +3156,31 @@ namespace jsonschema {
                 if (prop != instance.object_range().end()) 
                 {
                     // if dependency-prop is present in instance
-                    jsonpointer::json_pointer prop_location = instance_location / dep.first;
-                    walk_result result = dep.second->validate(this_context, instance, prop_location, results, reporter, patch); // validate
-                    if (result == walk_result::abort)
+                    eval_context<Json> prop_context{this_context, dep.first};
+                    walk_state result = dep.second->validate(prop_context, instance, instance_location, results, reporter, patch); // validate
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (const auto& dep : dependent_schemas_) 
             {
@@ -3209,14 +3188,15 @@ namespace jsonschema {
                 if (prop != instance.object_range().end()) 
                 {
                     // if dependency-prop is present in instance
-                    result = dep.second->walk(this_context, instance, instance_location / dep.first, reporter);
-                    if (result == walk_result::abort)
+                    eval_context<Json> prop_context{this_context, dep.first};
+                    result = dep.second->walk(prop_context, instance, instance_location, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -3224,14 +3204,13 @@ namespace jsonschema {
     class property_names_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type schema_val_;
+        schema_ptr_type schema_val_;
 
     public:
         property_names_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-            schema_validator_ptr_type&& schema_val)
+            schema_ptr_type&& schema_val)
             : keyword_validator<Json>("propertyNames", schema, schema_location, custom_message), 
                 schema_val_{ std::move(schema_val) }
         {
@@ -3239,18 +3218,18 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.size() > 0 && schema_val_)
             {
@@ -3260,56 +3239,59 @@ namespace jsonschema {
                     return reporter.error(this->make_validation_message(
                         this_context.eval_path(),
                         instance_location, 
-                        "Instance has properties but the schema does not allow any property names."));
+                        "Instance has properties but the schema does not allow any property names."), patch);
                 }
                 else if (schema_val_->always_succeeds())
                 {
-                    return walk_result::advance;
+                    return walk_state::advance;
                 }
                 else
                 {
                     for (const auto& prop : instance.object_range()) 
                     {
+                        eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
                         jsonpointer::json_pointer prop_location = instance_location / prop.key();
 
-                        walk_result result = schema_val_->validate(this_context, prop.key() , instance_location, results, reporter, patch);
-                        if (result == walk_result::abort)
+                        walk_state result = schema_val_->validate(prop_context, prop.key() , prop_location, results, reporter, patch);
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (instance.size() > 0 && schema_val_)
             {
                 for (const auto& prop : instance.object_range()) 
                 {
-                    result = schema_val_->walk(this_context, prop.key(), instance_location / prop.key(), reporter);
-                    if (result == walk_result::abort)
+                    eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
+                    jsonpointer::json_pointer prop_location = instance_location / prop.key();
+                    result = schema_val_->walk(prop_context, prop.key(), prop_location, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -3317,16 +3299,15 @@ namespace jsonschema {
     class dependencies_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        std::map<std::string, keyword_validator_ptr_type> dependent_required_;
-        std::map<std::string, schema_validator_ptr_type> dependent_schemas_;
+        std::map<std::string, keyword_validator_ptr_type,transparent_string_less<std::string>> dependent_required_;
+        std::map<std::string, schema_ptr_type,transparent_string_less<std::string>> dependent_schemas_;
 
     public:
         dependencies_validator(const Json& schema, const uri& schema_location,
-            std::map<std::string, keyword_validator_ptr_type>&& dependent_required,
-            std::map<std::string, schema_validator_ptr_type>&& dependent_schemas,
+            std::map<std::string, keyword_validator_ptr_type,transparent_string_less<std::string>>&& dependent_required,
+            std::map<std::string, schema_ptr_type,transparent_string_less<std::string>>&& dependent_schemas,
             const std::string& custom_message = std::string{}
         )
             : keyword_validator<Json>("dependencies", schema, std::move(schema_location),
@@ -3338,18 +3319,18 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             for (const auto& dep : dependent_required_) 
             {
@@ -3357,9 +3338,9 @@ namespace jsonschema {
                 if (prop != instance.object_range().end()) 
                 {
                     // if dependency-prop is present in instance
-                    jsonpointer::json_pointer prop_location = instance_location / dep.first;
-                    walk_result result = dep.second->validate(this_context, instance, prop_location, results, reporter, patch); // validate
-                    if (result == walk_result::abort)
+                    eval_context<Json> prop_context{this_context, dep.first};
+                    walk_state result = dep.second->validate(prop_context, instance, instance_location, results, reporter, patch); // validate
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -3372,21 +3353,21 @@ namespace jsonschema {
                 if (prop != instance.object_range().end()) 
                 {
                     // if dependency-prop is present in instance
-                    jsonpointer::json_pointer prop_location = instance_location / dep.first;
-                    walk_result result = dep.second->validate(this_context, instance, prop_location, results, reporter, patch); // validate
-                    if (result == walk_result::abort)
+                    eval_context<Json> prop_context{this_context, dep.first};
+                    walk_state result = dep.second->validate(prop_context, instance, instance_location, results, reporter, patch); // validate
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -3394,7 +3375,6 @@ namespace jsonschema {
     class max_contains_keyword : public keyword_base<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t max_value_;
     public:
@@ -3403,34 +3383,35 @@ namespace jsonschema {
         {
         }
 
-        walk_result validate(const eval_context<Json>& context, 
+        walk_state validate(const eval_context<Json>& context, 
             const jsonpointer::json_pointer& instance_location,
             std::size_t count, 
-            error_reporter& reporter) const 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const 
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (count > max_value_)
             {
                 std::string message("A schema can match a contains constraint at most " + std::to_string(max_value_) + " times");
                 message.append(" but it matched " + std::to_string(count) + " times.");
                 
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::move(message)));
-                if (result == walk_result::abort)
+                    std::move(message)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const
+        walk_state walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -3440,7 +3421,6 @@ namespace jsonschema {
     class min_contains_keyword : public keyword_base<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
         std::size_t min_value_;
     public:
@@ -3450,33 +3430,34 @@ namespace jsonschema {
         {
         }
 
-        walk_result validate(const eval_context<Json>& context, 
+        walk_state validate(const eval_context<Json>& context, 
             const jsonpointer::json_pointer& instance_location,
             std::size_t count, 
-            error_reporter& reporter) const 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const 
         {
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             if (count < min_value_)
             {
                 std::string message("A schema must match a contains constraint at least " + std::to_string(min_value_) + " times");
                 message.append(" but it matched " + std::to_string(count) + " times.");
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(),
                     instance_location, 
-                    std::move(message)));
-                if (result == walk_result::abort)
+                    std::move(message)), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const 
+        walk_state walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const 
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -3484,20 +3465,19 @@ namespace jsonschema {
     class contains_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type schema_validator_;
+        schema_ptr_type schema_;
         std::unique_ptr<max_contains_keyword<Json>> max_contains_;
         std::unique_ptr<min_contains_keyword<Json>> min_contains_;
 
     public:
         contains_validator(const Json& schema, const uri& schema_location, const std::string& custom_message,
-            schema_validator_ptr_type&& schema_validator,
+            schema_ptr_type&& compiled_schema,
             std::unique_ptr<max_contains_keyword<Json>>&& max_contains,
             std::unique_ptr<min_contains_keyword<Json>>&& min_contains)
             : keyword_validator<Json>("contains", schema, std::move(schema_location), custom_message), 
-              schema_validator_(std::move(schema_validator)),
+              schema_(std::move(compiled_schema)),
               max_contains_(std::move(max_contains)),
               min_contains_(std::move(min_contains))
         {
@@ -3505,35 +3485,37 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            if (!schema_validator_) 
+            if (!schema_) 
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
 
             std::size_t contains_count = 0;
-            collecting_error_listener local_reporter;
+            collecting_error_listener<Json> local_reporter;
 
             std::size_t index = 0;
             std::size_t start = 0;
             std::size_t end = 0;
+
+            eval_results local_result;
             for (const auto& item : instance.array_range()) 
             {
                 std::size_t errors = local_reporter.errors.size();
-                walk_result result = schema_validator_->validate(this_context, item, instance_location / index, results, local_reporter, patch);
-                if (result == walk_result::abort)
+                walk_state result = schema_->validate(this_context, item, instance_location / index, local_result, local_reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -3553,15 +3535,15 @@ namespace jsonschema {
                 {
                     if (start < end)
                     {
-                        results.evaluated_items.insert(range{start, end});
-                        start = end;
+                        results.evaluated_items.insert(index_range{start, end});
                     }
+                    start = end = index;
                 }
                 ++index;
             }
             if (start < end)
             {
-                results.evaluated_items.insert(range{start, end});
+                results.evaluated_items.insert(index_range{start, end});
                 start = end;
             }
             
@@ -3569,16 +3551,16 @@ namespace jsonschema {
             {
                 if (max_contains_)
                 {
-                    walk_result result = max_contains_->validate(this_context, instance_location, contains_count, reporter);
-                    if (result == walk_result::abort)
+                    walk_state result = max_contains_->validate(this_context, instance_location, contains_count, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
                 if (min_contains_)
                 {
-                    walk_result result = min_contains_->validate(this_context, instance_location, contains_count, reporter);
-                    if (result == walk_result::abort)
+                    walk_state result = min_contains_->validate(this_context, instance_location, contains_count, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
@@ -3586,44 +3568,44 @@ namespace jsonschema {
             }
             else if (contains_count == 0)
             {
-                walk_result result = reporter.error(this->make_validation_message(
+                walk_state result = reporter.error(this->make_validation_message(
                     this_context.eval_path(), 
                     instance_location, 
                     "Expected at least one array item to match 'contains' schema.",
-                    local_reporter.errors));
-                if (result == walk_result::abort)
+                    local_reporter.errors), patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const override 
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const override 
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            if (!schema_validator_) 
+            if (!schema_) 
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
 
-            eval_context<Json> this_context(context, this->keyword_name());
+            eval_context<Json> this_context(context, this->keyword());
             
             for (std::size_t index = 0; index < instance.size(); ++index)
             {
-                result = schema_validator_->walk(this_context, instance.at(index), instance_location / index, reporter);
-                if (result == walk_result::abort)
+                result = schema_->walk(this_context, instance.at(index), instance_location / index, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -3631,21 +3613,21 @@ namespace jsonschema {
 
             if (max_contains_)
             {
-                result = max_contains_->walk(this_context, instance, instance_location, reporter);
-                if (result == walk_result::abort)
+                result = max_contains_->walk(this_context, instance, instance_location, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
             if (min_contains_)
             {
-                result = min_contains_->walk(this_context, instance, instance_location, reporter);
-                if (result == walk_result::abort)
+                result = min_contains_->walk(this_context, instance, instance_location, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -3653,47 +3635,46 @@ namespace jsonschema {
     class items_keyword : public keyword_base<Json>
     {
         using keyword_validator_ptr_type = std::unique_ptr<keyword_validator<Json>>;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type items_val_;
+        schema_ptr_type items_val_;
     public:
         items_keyword(const std::string& keyword_name, const Json& schema, 
             const uri& schema_location, const std::string& custom_message, 
-            schema_validator_ptr_type&& items_val)
+            schema_ptr_type&& items_val)
             : keyword_base<Json>(keyword_name, schema, schema_location, custom_message), items_val_(std::move(items_val))
         {
         }
 
-        walk_result validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter,
-            Json& patch,
+            eval_results& results, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch,
             std::size_t data_index) const 
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
             if (data_index < instance.size() && items_val_)
             {
-                eval_context<Json> items_context(context, this->keyword_name());
+                eval_context<Json> items_context(context, this->keyword());
                 if (items_val_->always_fails())
                 {
                     jsonpointer::json_pointer item_location = instance_location / data_index;
-                    walk_result result = reporter.error(this->make_validation_message(
+                    walk_state result = reporter.error(this->make_validation_message(
                         items_context.eval_path(), 
                         item_location,
-                        "Extra item at index '" + std::to_string(data_index) + "' but the schema does not allow extra items."));
-                    if (result == walk_result::abort)
+                        "Extra item at index '" + std::to_string(data_index) + "' but the schema does not allow extra items."), patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
                 else if (items_val_->always_succeeds())
                 {
-                    results.evaluated_items.insert(range{0,instance.size()});
+                    results.evaluated_items.insert(index_range{0,instance.size()});
                 }
                 else
                 {
@@ -3703,8 +3684,8 @@ namespace jsonschema {
                     {
                         jsonpointer::json_pointer item_location = instance_location / data_index;
                         std::size_t errors = reporter.error_count();
-                        walk_result result = items_val_->validate(items_context, instance[data_index], item_location, results, reporter, patch);
-                        if (result == walk_result::abort)
+                        walk_state result = items_val_->validate(items_context, instance[data_index], item_location, results, reporter, patch);
+                        if (result == walk_state::abort)
                         {
                             return result;
                         }
@@ -3723,7 +3704,7 @@ namespace jsonschema {
                         {
                             if (start < end)
                             {
-                                results.evaluated_items.insert(range{start, end});
+                                results.evaluated_items.insert(index_range{start, end});
                                 start = end;
                             }
                         }
@@ -3731,56 +3712,56 @@ namespace jsonschema {
                     
                     if (start < end)
                     {
-                        results.evaluated_items.insert(range{start, end});
+                        results.evaluated_items.insert(index_range{start, end});
                         start = end;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result walk(const eval_context<Json>& context, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter,
+        walk_state walk(const eval_context<Json>& context, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, 
+            walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch,
             std::size_t data_index) const
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
             if (data_index < instance.size() && items_val_)
             {
-                eval_context<Json> items_context(context, this->keyword_name());
+                eval_context<Json> items_context(context, this->keyword());
                 for (; data_index < instance.size(); ++data_index)
                 {
                     jsonpointer::json_pointer item_location = instance_location / data_index;
-                    result = items_val_->walk(items_context, instance[data_index], item_location, reporter);
-                    if (result == walk_result::abort)
+                    result = items_val_->walk(items_context, instance[data_index], item_location, reporter, patch);
+                    if (result == walk_state::abort)
                     {
                         return result;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
     template <typename Json>
     class prefix_items_validator : public keyword_validator<Json>
     {
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
 
-        std::vector<schema_validator_ptr_type> prefix_item_validators_;
+        std::vector<schema_ptr_type> prefix_item_validators_;
         std::unique_ptr<items_keyword<Json>> items_val_;
     public:
         prefix_items_validator(const std::string& keyword_name, const Json& schema, const uri& schema_location, const std::string& custom_message, 
-            std::vector<schema_validator_ptr_type>&& prefix_item_validators,
+            std::vector<schema_ptr_type>&& prefix_item_validators,
             std::unique_ptr<items_keyword<Json>>&& items_val)
             : keyword_validator<Json>(keyword_name, schema, schema_location, custom_message), 
               prefix_item_validators_(std::move(prefix_item_validators)), 
@@ -3790,20 +3771,20 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter,
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter,
+            jsoncons::optional<Json>& patch) const final
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
         
             std::size_t data_index = 0;
         
-            eval_context<Json> prefix_items_context(context, this->keyword_name());
+            eval_context<Json> prefix_items_context(context, this->keyword());
 
             std::size_t start = 0;
             std::size_t end = 0;
@@ -3815,8 +3796,8 @@ namespace jsonschema {
                 eval_context<Json> item_context{prefix_items_context, schema_index, evaluation_flags{}};
                 jsonpointer::json_pointer item_location = instance_location / data_index;
                 std::size_t errors = reporter.error_count();
-                walk_result result = val->validate(item_context, instance[data_index], item_location, results, reporter, patch);
-                if (result == walk_result::abort)
+                walk_state result = val->validate(item_context, instance[data_index], item_location, results, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -3835,7 +3816,7 @@ namespace jsonschema {
                 {
                     if (start < end)
                     {
-                        results.evaluated_items.insert(range{start, end});
+                        results.evaluated_items.insert(index_range{start, end});
                         start = end;
                     }
                 }
@@ -3843,37 +3824,37 @@ namespace jsonschema {
             }
             if (start < end)
             {
-                results.evaluated_items.insert(range{start, end});
+                results.evaluated_items.insert(index_range{start, end});
             }
             
             if (data_index < instance.size() && items_val_)
             {
-                walk_result result = items_val_->validate(context, instance, instance_location, results, reporter, patch, data_index);
-                if (result == walk_result::abort)
+                walk_state result = items_val_->validate(context, instance, instance_location, results, reporter, patch, data_index);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final 
+        walk_state do_walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final 
         {
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
-            walk_result result = reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
-            if (result == walk_result::abort)
+            walk_state result = reporter.walk(*this, instance, instance_location, patch);
+            if (result == walk_state::abort)
             {
                 return result;
             }
 
             std::size_t data_index = 0;
 
-            eval_context<Json> prefix_items_context(context, this->keyword_name());
+            eval_context<Json> prefix_items_context(context, this->keyword());
 
             for (std::size_t schema_index=0; 
                   schema_index < prefix_item_validators_.size() && data_index < instance.size(); 
@@ -3882,8 +3863,8 @@ namespace jsonschema {
                 auto& val = prefix_item_validators_[schema_index];
                 eval_context<Json> item_context{prefix_items_context, schema_index, evaluation_flags{}};
                 jsonpointer::json_pointer item_location = instance_location / data_index;
-                result = val->walk(item_context, instance[data_index], item_location, reporter);
-                if (result == walk_result::abort)
+                result = val->walk(item_context, instance[data_index], item_location, reporter, patch);
+                if (result == walk_state::abort)
                 {
                     return result;
                 }
@@ -3891,9 +3872,9 @@ namespace jsonschema {
 
             if (data_index < instance.size() && items_val_)
             {
-                items_val_->walk(context, instance, instance_location, reporter, data_index);
+                items_val_->walk(context, instance, instance_location, reporter, patch, data_index);
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
@@ -3901,16 +3882,15 @@ namespace jsonschema {
     class unevaluated_properties_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type schema_val_;
+        schema_ptr_type schema_val_;
 
     public:
         unevaluated_properties_validator(const Json& schema, 
             const uri& schema_location,
             const std::string& custom_message,
-            schema_validator_ptr_type&& schema_val)
+            schema_ptr_type&& schema_val)
             : keyword_validator<Json>("unevaluatedProperties", schema, std::move(schema_location),
                 custom_message), 
               schema_val_(std::move(schema_val))
@@ -3919,11 +3899,11 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
             //std::cout << "unevaluated_properties_validator [" << context.eval_path().string() << "," << this->schema_location().string() << "]";
             //std::cout << "results:\n";
@@ -3934,32 +3914,34 @@ namespace jsonschema {
             //std::cout << "\n";
             if (!instance.is_object())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
             if (schema_val_)
             {
-                eval_context<Json> this_context(context, this->keyword_name());
+                eval_context<Json> this_context(context, this->keyword());
                 if (schema_val_->always_fails())
                 {
                     for (const auto& prop : instance.object_range()) 
                     {
                         // check if it is in "evaluated_properties"
-                        auto prop_it = results.evaluated_properties.find(prop.key());
+                        auto prop_it = results.evaluated_properties.find(std::string(prop.name()));
                         if (prop_it == results.evaluated_properties.end()) 
                         {
-                            eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
-                            jsonpointer::json_pointer prop_location = instance_location / prop.key();
+                            eval_context<Json> prop_context{this_context, prop.name(), evaluation_flags{}};
+                            jsonpointer::json_pointer prop_location = instance_location / prop.name();
 
-                            walk_result result = reporter.error(this->make_validation_message(
+                            std::string message{"Unevaluated property '"};
+                            message.append(prop.key().c_str());
+                            message.append("' but the schema does not allow unevaluated properties.");
+                            walk_state result = reporter.error(this->make_validation_message(
                                 prop_context.eval_path(), 
                                 prop_location,
-                                "Unevaluated property '" + prop.key() + "' but the schema does not allow unevaluated properties."));
-                            if (result == walk_result::abort)
+                                message), patch);
+                            if (result == walk_state::abort)
                             {
                                 return result;
                             }
-                            break;
                         }
                     }
                 }
@@ -3969,7 +3951,7 @@ namespace jsonschema {
                     {
                         for (const auto& prop : instance.object_range()) 
                         {
-                            results.evaluated_properties.insert(prop.key());
+                            results.evaluated_properties.insert(std::string(prop.name()));
                         }
                     }
                 }
@@ -3978,13 +3960,15 @@ namespace jsonschema {
                     for (const auto& prop : instance.object_range()) 
                     {
                         // check if it is in "evaluated_properties"
-                        auto prop_it = results.evaluated_properties.find(prop.key());
+                        auto prop_it = results.evaluated_properties.find(std::string(prop.name()));
                         if (prop_it == results.evaluated_properties.end()) 
                         {
                             //std::cout << "Not in evaluated properties: " << prop.key() << "\n";
                             const std::size_t error_count = reporter.error_count();
-                            walk_result result = schema_val_->validate(this_context, prop.value() , instance_location, results, reporter, patch);
-                            if (result == walk_result::abort)
+                            eval_context<Json> prop_context{this_context, prop.key(), evaluation_flags{}};
+                            jsonpointer::json_pointer prop_location = instance_location / prop.key();
+                            walk_state result = schema_val_->validate(prop_context, prop.value() , prop_location, results, reporter, patch);
+                            if (result == walk_state::abort)
                             {
                                 return result;
                             }
@@ -3992,20 +3976,20 @@ namespace jsonschema {
                             {
                                 if (context.require_evaluated_properties())
                                 {
-                                    results.evaluated_properties.insert(prop.key());
+                                    results.evaluated_properties.insert(std::string(prop.name()));
                                 }
                             }
                         }
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 
@@ -4013,15 +3997,14 @@ namespace jsonschema {
     class unevaluated_items_validator : public keyword_validator<Json>
     {
         using keyword_validator_ptr_type = typename keyword_validator<Json>::keyword_validator_ptr_type;
-        using schema_validator_ptr_type = typename schema_validator<Json>::schema_validator_ptr_type;
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
+        using schema_ptr_type = typename compiled_schema<Json>::schema_ptr_type;
 
-        schema_validator_ptr_type schema_val_;
+        schema_ptr_type schema_val_;
 
     public:
         unevaluated_items_validator(const Json& schema, const uri& schema_location,
             const std::string& custom_message,
-            schema_validator_ptr_type&& schema_val)
+            schema_ptr_type&& schema_val)
             : keyword_validator<Json>("unevaluatedProperties", schema, std::move(schema_location),
                 custom_message), 
               schema_val_(std::move(schema_val))
@@ -4030,13 +4013,13 @@ namespace jsonschema {
 
     private:
 
-        walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const final
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const final
         {
-            //std::cout << this->keyword_name() << " [" << context.eval_path().string() << ", " << this->schema_location().string() << "]";
+            //std::cout << this->keyword() << " [" << context.eval_path().string() << ", " << this->schema_location().string() << "]";
             //std::cout << "results:\n";
             //for (const auto& s : results.evaluated_items)
             //{
@@ -4045,12 +4028,12 @@ namespace jsonschema {
             //std::cout << "\n";
             if (!instance.is_array())
             {
-                return walk_result::advance;
+                return walk_state::advance;
             }
 
             if (schema_val_)
             {
-                eval_context<Json> this_context(context, this->keyword_name());
+                eval_context<Json> this_context(context, this->keyword());
                 if (schema_val_->always_fails())
                 {
                     for (std::size_t index = 0; index < instance.size(); ++index) 
@@ -4061,11 +4044,11 @@ namespace jsonschema {
                             eval_context<Json> item_context{this_context, index, evaluation_flags{}};
                             jsonpointer::json_pointer item_location = instance_location / index;
                             //std::cout << "Not in evaluated properties: " << item.key() << "\n";
-                            walk_result result = reporter.error(this->make_validation_message(
+                            walk_state result = reporter.error(this->make_validation_message(
                                 item_context.eval_path(), 
                                 item_location,
-                                "Unevaluated item at index '" + std::to_string(index) + "' but the schema does not allow unevaluated items."));
-                            if (result == walk_result::abort)
+                                "Unevaluated item at index '" + std::to_string(index) + "' but the schema does not allow unevaluated items."), patch);
+                            if (result == walk_state::abort)
                             {
                                 return result;
                             }
@@ -4077,7 +4060,7 @@ namespace jsonschema {
                 {
                     if (context.require_evaluated_items())
                     {
-                        results.evaluated_items.insert(range{0,instance.size()});
+                        results.evaluated_items.insert(index_range{0,instance.size()});
                     }
                 }
                 else
@@ -4094,8 +4077,8 @@ namespace jsonschema {
                             jsonpointer::json_pointer item_location = instance_location / index;
                             //std::cout << "Not in evaluated properties: " << item.key() << "\n";
                             const std::size_t error_count = reporter.error_count();
-                            walk_result result = schema_val_->validate(item_context, item, item_location, results, reporter, patch);
-                            if (result == walk_result::abort)
+                            walk_state result = schema_val_->validate(item_context, item, item_location, results, reporter, patch);
+                            if (result == walk_state::abort)
                             {
                                 return result;
                             }
@@ -4114,7 +4097,7 @@ namespace jsonschema {
                             {
                                 if (start < end)
                                 {
-                                    results.evaluated_items.insert(range{start, end});
+                                    results.evaluated_items.insert(index_range{start, end});
                                     start = end;
                                 }
                             }
@@ -4123,18 +4106,18 @@ namespace jsonschema {
                     }
                     if (start < end)
                     {
-                        results.evaluated_items.insert(range{start, end});
+                        results.evaluated_items.insert(index_range{start, end});
                         start = end;
                     }
                 }
             }
-            return walk_result::advance;
+            return walk_state::advance;
         }
 
-        walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance,
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const final
+        walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance,
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const final
         {
-            return reporter(this->keyword_name(), this->schema(), this->schema_location(), instance, instance_location);
+            return reporter.walk(*this, instance, instance_location, patch);
         }
     };
 

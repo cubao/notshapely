@@ -17,7 +17,7 @@
 #include <type_traits>
 #include <utility>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/basic_json.hpp>
 #include <jsoncons/reflect/decode_traits.hpp>
 #include <jsoncons/json_exception.hpp>
@@ -53,7 +53,7 @@ namespace jsoncons {
             {
                 done_ = true;
             }
-            else if (cursor_ptr_->current().event_type() == staj_event_type::begin_array)
+            else if (cursor_ptr_->current().event_type() == staj_events::begin_array)
             {
                 next();
             }
@@ -70,7 +70,7 @@ namespace jsoncons {
             {
                 done_ = true;
             }
-            else if (cursor_ptr_->current().event_type() == staj_event_type::begin_array)
+            else if (cursor_ptr_->current().event_type() == staj_events::begin_array)
             {
                 next(ec);
             }
@@ -165,12 +165,12 @@ namespace jsoncons {
                 done_ = true;
                 return;
             }
-            if (JSONCONS_UNLIKELY(cursor_ptr_->current().event_type() == staj_event_type::end_array))
+            if (JSONCONS_UNLIKELY(cursor_ptr_->current().event_type() == staj_events::end_array))
             {
                 done_ = true;
                 return;
             }
-            auto result = reflect::decode_traits<T>::try_decode(make_alloc_set(), *cursor_ptr_);
+            auto result = reflect::decode_traits<T>::decode(make_alloc_set(), *cursor_ptr_);
             if (JSONCONS_UNLIKELY(!result))
             {
                 ec = result.error().code();
@@ -220,7 +220,7 @@ namespace jsoncons {
             {
                 done_ = true;
             }
-            else if (cursor_ptr_->current().event_type() == staj_event_type::begin_object)
+            else if (cursor_ptr_->current().event_type() == staj_events::begin_object)
             {
                 next();
             }
@@ -237,7 +237,7 @@ namespace jsoncons {
             {
                 done_ = true;
             }
-            else if (cursor_ptr_->current().event_type() == staj_event_type::begin_object)
+            else if (cursor_ptr_->current().event_type() == staj_events::begin_object)
             {
                 next(ec);
                 if (JSONCONS_UNLIKELY(ec)) {done_ = true;}
@@ -333,12 +333,12 @@ namespace jsoncons {
                 done_ = true;
                 return;
             }
-            if (JSONCONS_UNLIKELY(cursor_ptr_->current().event_type() == staj_event_type::end_object))
+            if (JSONCONS_UNLIKELY(cursor_ptr_->current().event_type() == staj_events::end_object))
             {
                 done_ = true;
                 return;
             }
-            JSONCONS_ASSERT(cursor_ptr_->current().event_type() == staj_event_type::key);
+            JSONCONS_ASSERT(cursor_ptr_->current().event_type() == staj_events::key);
             auto key = cursor_ptr_->current(). template get<key_type>();
             cursor_ptr_->next(ec);
             if (JSONCONS_UNLIKELY(ec))
@@ -346,7 +346,7 @@ namespace jsoncons {
                 done_ = true;
                 return;
             }
-            auto result = reflect::decode_traits<T>::try_decode(make_alloc_set(), *cursor_ptr_);
+            auto result = reflect::decode_traits<T>::decode(make_alloc_set(), *cursor_ptr_);
             if (JSONCONS_UNLIKELY(!result))
             {
                 ec = result.error().code();

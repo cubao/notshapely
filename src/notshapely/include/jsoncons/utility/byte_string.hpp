@@ -20,7 +20,7 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
 #include <jsoncons/conv_error.hpp>
 #include <jsoncons/utility/more_type_traits.hpp>
@@ -99,7 +99,7 @@ namespace detail {
     }
 
     template <typename InputIt,typename F,typename Container>
-    typename std::enable_if<ext_traits::is_back_insertable_byte_container<Container>::value,to_bytes_result<InputIt>>::type 
+    typename std::enable_if<ext_traits::is_byte_string_like<Container>::value,to_bytes_result<InputIt>>::type 
     base64_to_bytes_generic(InputIt first, InputIt last, 
                           const uint8_t reverse_alphabet[256],
                           F f,
@@ -214,7 +214,7 @@ namespace detail {
     // decode
 
     template <typename InputIt,typename Container>
-    typename std::enable_if<ext_traits::is_back_insertable_byte_container<Container>::value,to_bytes_result<InputIt>>::type 
+    typename std::enable_if<ext_traits::is_byte_string_like<Container>::value,to_bytes_result<InputIt>>::type 
     base64url_to_bytes(InputIt first, InputIt last, Container& result)
     {
         static constexpr uint8_t reverse_alphabet[256] = {
@@ -242,7 +242,7 @@ namespace detail {
     }
 
     template <typename InputIt,typename Container>
-    typename std::enable_if<ext_traits::is_back_insertable_byte_container<Container>::value,to_bytes_result<InputIt>>::type 
+    typename std::enable_if<ext_traits::is_byte_string_like<Container>::value,to_bytes_result<InputIt>>::type 
     base64_to_bytes(InputIt first, InputIt last, Container& result)
     {
         static constexpr uint8_t reverse_alphabet[256] = {
@@ -270,7 +270,7 @@ namespace detail {
     }
 
     template <typename InputIt,typename Container>
-    typename std::enable_if<ext_traits::is_back_insertable_byte_container<Container>::value,to_bytes_result<InputIt>>::type 
+    typename std::enable_if<ext_traits::is_byte_string_like<Container>::value,to_bytes_result<InputIt>>::type 
     base16_to_bytes(InputIt first, InputIt last, Container& result)
     {
         std::size_t len = std::distance(first,last);
@@ -363,9 +363,9 @@ namespace detail {
         {
         }
     
-        template <typename Container>
-        constexpr explicit byte_string_view(const Container& cont,
-                          typename std::enable_if<ext_traits::is_byte_sequence<Container>::value,int>::type = 0) 
+        template <typename BytesViewLike>
+        constexpr explicit byte_string_view(const BytesViewLike& cont,
+                          typename std::enable_if<ext_traits::is_bytes_view_like<BytesViewLike>::value,int>::type = 0) 
             : data_(reinterpret_cast<const uint8_t*>(cont.data())), size_(cont.size())
         {
         }
@@ -479,7 +479,7 @@ namespace detail {
                 }
                 else 
                 {
-                    ss << ',';
+                    ss << ' ';
                 }
                 ss << std::setw(2) << static_cast<int>(b);
             }
@@ -487,6 +487,30 @@ namespace detail {
             return os;
         }
     };
+
+    template <typename BytesViewLike, typename CharT>
+    typename std::enable_if<ext_traits::is_bytes_view_like<BytesViewLike>::value,void>::type
+    print_bytes(const BytesViewLike& bytes, std::basic_ostream<CharT>& os)
+    {
+        std::basic_ostringstream<CharT> ss;
+        ss.flags(std::ios::hex);
+        ss.fill('0');
+
+        bool first = true;
+        for (auto b : bytes)
+        {
+            if (first)
+            {
+                first = false;
+            }
+            else 
+            {
+                ss << ' ';
+            }
+            ss << std::setw(2) << static_cast<int>(b);
+        }
+        os << ss.str();
+    }
 
     // basic_byte_string
     template <typename Allocator = std::allocator<uint8_t>>

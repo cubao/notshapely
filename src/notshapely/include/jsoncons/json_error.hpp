@@ -23,6 +23,8 @@ namespace jsoncons {
         syntax_error,
         extra_character,
         max_nesting_depth_exceeded,
+        unmatched_end_array,
+        unmatched_end_object,
         single_quote,
         illegal_character_in_string,
         extra_comma,
@@ -42,7 +44,7 @@ namespace jsoncons {
         unexpected_rbracket,
         unexpected_rbrace,
         illegal_comment,
-        expected_continuation_byte,
+        bad_continuation_byte,
         over_long_utf8_sequence,
         illegal_codepoint,
         illegal_surrogate_value,
@@ -73,6 +75,10 @@ namespace jsoncons {
                     return "Unexpected non-whitespace character after JSON text";
                 case json_errc::max_nesting_depth_exceeded:
                     return "Data item nesting exceeds limit in options";
+                case json_errc::unmatched_end_object:
+                    return "Unmatched end object";
+                case json_errc::unmatched_end_array:
+                    return "Unmatched end array";
                 case json_errc::single_quote:
                     return "JSON strings cannot be quoted with single quotes";
                 case json_errc::illegal_character_in_string:
@@ -111,7 +117,7 @@ namespace jsoncons {
                     return "Unexpected right bracket ']'";
                 case json_errc::illegal_comment:
                     return "Illegal comment";
-                case json_errc::expected_continuation_byte:
+                case json_errc::bad_continuation_byte:
                     return "Expected continuation byte";
                 case json_errc::over_long_utf8_sequence:
                     return "Over long UTF-8 sequence";

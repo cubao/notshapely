@@ -13,12 +13,12 @@
 #include <system_error>
 #include <utility> // std::move
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/json_decoder.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_reader.hpp>
 #include <jsoncons/json_visitor.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/source.hpp>
 #include <jsoncons/source_adaptor.hpp>
 
@@ -69,7 +69,7 @@ namespace csv {
         template <typename Sourceable>
         basic_csv_reader(Sourceable&& source,
             basic_json_visitor<CharT>& visitor,
-            const Allocator& alloc = Allocator())
+            const Allocator& alloc)
             : basic_csv_reader(std::forward<Sourceable>(source), 
                                visitor, 
                                basic_csv_decode_options<CharT>(), 
@@ -151,7 +151,7 @@ namespace csv {
             {
                 if (parser_.source_exhausted())
                 {
-                    auto s = source_.read_buffer(ec);
+                    auto s = source_.read_chunk(ec);
                     if (JSONCONS_UNLIKELY(ec)) return;
                     if (s.size() > 0)
                     {
@@ -164,8 +164,8 @@ namespace csv {
         }
     };
 
-    using csv_string_reader = basic_csv_reader<char,string_source<char>>;
-    using wcsv_string_reader = basic_csv_reader<wchar_t,string_source<wchar_t>>;
+    using csv_string_reader = basic_csv_reader<char,chars_source<char>>;
+    using wcsv_string_reader = basic_csv_reader<wchar_t,chars_source<wchar_t>>;
     using csv_stream_reader = basic_csv_reader<char,stream_source<char>>;
     using wcsv_stream_reader = basic_csv_reader<wchar_t,stream_source<wchar_t>>;
 

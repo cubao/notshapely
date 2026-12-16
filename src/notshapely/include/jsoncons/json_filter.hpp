@@ -12,12 +12,12 @@
 #include <string>
 #include <system_error>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/utility/byte_string.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
 
@@ -112,11 +112,11 @@ private:
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
-        uint64_t ext_tag,
+        uint64_t raw_tag,
         const ser_context& context,
         std::error_code& ec) override
     {
-        destination_->byte_string_value(b, ext_tag, context, ec);
+        destination_->byte_string_value(b, raw_tag, context, ec);
         JSONCONS_VISITOR_RETURN;
     }
 
@@ -409,16 +409,16 @@ private:
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
-        uint64_t ext_tag,
+        uint64_t raw_tag,
         const ser_context& context,
         std::error_code& ec) override
     {
-        destination1_->byte_string_value(b, ext_tag, context, ec);
+        destination1_->byte_string_value(b, raw_tag, context, ec);
         if (JSONCONS_UNLIKELY(ec))
         {
             JSONCONS_VISITOR_RETURN;
         }
-        destination2_->byte_string_value(b, ext_tag, context, ec);
+        destination2_->byte_string_value(b, raw_tag, context, ec);
         JSONCONS_VISITOR_RETURN;
     }
 
@@ -795,11 +795,11 @@ private:
     }
 
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
-        uint64_t ext_tag,
+        uint64_t raw_tag,
         const ser_context& context,
         std::error_code& ec) override
     {
-        destination1_->byte_string_value(b, ext_tag, context, ec);
+        destination1_->byte_string_value(b, raw_tag, context, ec);
         JSONCONS_VISITOR_RETURN;
     }
 
@@ -963,8 +963,8 @@ class json_visitor_adaptor
 };
 
 template <typename From,typename To>
-class json_visitor_adaptor<From,To,typename std::enable_if<ext_traits::is_narrow_character<typename From::char_type>::value &&
-                                                           ext_traits::is_narrow_character<typename To::char_type>::value>::type> : public json_visitor_adaptor_base<From,To>
+class json_visitor_adaptor<From,To,typename std::enable_if<ext_traits::is_narrow_char<typename From::char_type>::value &&
+                                                           ext_traits::is_narrow_char<typename To::char_type>::value>::type> : public json_visitor_adaptor_base<From,To>
 {
     using supertype = json_visitor_adaptor_base<From,To>;
     using to_char_type = typename To::char_type;
@@ -1006,8 +1006,8 @@ private:
 };
 
 template <typename From,typename To>
-class json_visitor_adaptor<From,To,typename std::enable_if<!(ext_traits::is_narrow_character<typename From::char_type>::value &&
-                                                             ext_traits::is_narrow_character<typename To::char_type>::value)>::type> : public json_visitor_adaptor_base<From,To>
+class json_visitor_adaptor<From,To,typename std::enable_if<!(ext_traits::is_narrow_char<typename From::char_type>::value &&
+                                                             ext_traits::is_narrow_char<typename To::char_type>::value)>::type> : public json_visitor_adaptor_base<From,To>
 {
     using supertype = json_visitor_adaptor_base<From,To>;
 public:
@@ -1035,8 +1035,8 @@ private:
         std::error_code& ec) override
     {
         std::basic_string<typename To::char_type> target;
-        auto result = unicode_traits::convert(name.data(), name.size(), target, unicode_traits::conv_flags::strict);
-        if (result.ec != unicode_traits::conv_errc())
+        auto result = unicode_traits::convert(name.data(), name.size(), target, unicode_traits::strict_flag::strict);
+        if (result.ec != unicode_traits::unicode_errc())
         {
             ec = result.ec;
         }
@@ -1050,8 +1050,8 @@ private:
     {
         std::basic_string<typename To::char_type> target;
         auto result = unicode_traits::convert(value.data(), value.size(),
-                                              target,unicode_traits::conv_flags::strict);
-        if (result.ec != unicode_traits::conv_errc())
+                                              target,unicode_traits::strict_flag::strict);
+        if (result.ec != unicode_traits::unicode_errc())
         {
             JSONCONS_THROW(ser_error(result.ec));
         }

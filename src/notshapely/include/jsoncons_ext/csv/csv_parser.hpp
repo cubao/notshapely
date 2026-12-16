@@ -17,16 +17,16 @@
 #include <system_error>
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/utility/read_number.hpp>
+#include <jsoncons/utility/number_readers.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_filter.hpp>
 #include <jsoncons/json_reader.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/staj_event.hpp>
 
 #include <jsoncons_ext/csv/csv_error.hpp>
@@ -112,7 +112,7 @@ namespace detail {
         using string_type = std::basic_string<CharT,std::char_traits<CharT>,char_allocator_type>;
         using byte_string_type = basic_byte_string<byte_allocator_type>;
 
-        staj_event_type event_type;
+        staj_events event_type;
         string_type string_value;
         byte_string_type byte_string_value;
         union
@@ -124,7 +124,7 @@ namespace detail {
         };
         semantic_tag tag;
     public:
-        parse_event(staj_event_type event_type, semantic_tag tag, const TempAlloc& alloc)
+        parse_event(staj_events event_type, semantic_tag tag, const TempAlloc& alloc)
             : event_type(event_type), 
               string_value(alloc),
               byte_string_value(alloc),
@@ -133,7 +133,7 @@ namespace detail {
         }
 
         parse_event(const string_view_type& value, semantic_tag tag, const TempAlloc& alloc)
-            : event_type(staj_event_type::string_value), 
+            : event_type(staj_events::string_value), 
               string_value(value.data(),value.length(),alloc), 
               byte_string_value(alloc),
               tag(tag)
@@ -141,7 +141,7 @@ namespace detail {
         }
 
         parse_event(const byte_string_view& value, semantic_tag tag, const TempAlloc& alloc)
-            : event_type(staj_event_type::byte_string_value), 
+            : event_type(staj_events::byte_string_value), 
               string_value(alloc),
               byte_string_value(value.data(),value.size(),alloc), 
               tag(tag)
@@ -149,7 +149,7 @@ namespace detail {
         }
 
         parse_event(bool value, semantic_tag tag, const TempAlloc& alloc)
-            : event_type(staj_event_type::bool_value), 
+            : event_type(staj_events::bool_value), 
               string_value(alloc),
               byte_string_value(alloc),
               bool_value(value), 
@@ -158,7 +158,7 @@ namespace detail {
         }
 
         parse_event(int64_t value, semantic_tag tag, const TempAlloc& alloc)
-            : event_type(staj_event_type::int64_value), 
+            : event_type(staj_events::int64_value), 
               string_value(alloc),
               byte_string_value(alloc),
               int64_value(value), 
@@ -167,7 +167,7 @@ namespace detail {
         }
 
         parse_event(uint64_t value, semantic_tag tag, const TempAlloc& alloc)
-            : event_type(staj_event_type::uint64_value), 
+            : event_type(staj_events::uint64_value), 
               string_value(alloc),
               byte_string_value(alloc),
               uint64_value(value), 
@@ -176,7 +176,7 @@ namespace detail {
         }
 
         parse_event(double value, semantic_tag tag, const TempAlloc& alloc)
-            : event_type(staj_event_type::double_value), 
+            : event_type(staj_events::double_value), 
               string_value(alloc),
               byte_string_value(alloc),
               double_value(value), 
@@ -193,31 +193,31 @@ namespace detail {
         {
             switch (event_type)
             {
-                case staj_event_type::begin_array:
+                case staj_events::begin_array:
                     visitor.begin_array(tag, ser_context());
                     break;
-                case staj_event_type::end_array:
+                case staj_events::end_array:
                     visitor.end_array(ser_context());
                     break;
-                case staj_event_type::string_value:
+                case staj_events::string_value:
                     visitor.string_value(string_value, tag, ser_context());
                     break;
-                case staj_event_type::byte_string_value:
+                case staj_events::byte_string_value:
                     visitor.byte_string_value(byte_string_value, tag, ser_context());
                     break;
-                case staj_event_type::null_value:
+                case staj_events::null_value:
                     visitor.null_value(tag, ser_context());
                     break;
-                case staj_event_type::bool_value:
+                case staj_events::bool_value:
                     visitor.bool_value(bool_value, tag, ser_context());
                     break;
-                case staj_event_type::int64_value:
+                case staj_events::int64_value:
                     visitor.int64_value(int64_value, tag, ser_context());
                     break;
-                case staj_event_type::uint64_value:
+                case staj_events::uint64_value:
                     visitor.uint64_value(uint64_value, tag, ser_context());
                     break;
-                case staj_event_type::double_value:
+                case staj_events::double_value:
                     visitor.double_value(double_value, tag, ser_context());
                     break;
                 default:
@@ -295,7 +295,10 @@ namespace detail {
 
         void skip_column()
         {
-            ++name_index_;
+            if (level2_ == 0)
+            {
+                ++name_index_;
+            }
         }
         
         int level() const
@@ -377,38 +380,38 @@ namespace detail {
             return more;
         }
 
-        void visit_flush() override
+        void visit_flush() final
         {
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) override
-        {
-            ec = csv_errc::invalid_parse_state;
-            JSONCONS_VISITOR_RETURN;
-        }
-
-        JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) final
         {
             ec = csv_errc::invalid_parse_state;
             JSONCONS_VISITOR_RETURN;
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag tag, const ser_context&, std::error_code&) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) final
+        {
+            ec = csv_errc::invalid_parse_state;
+            JSONCONS_VISITOR_RETURN;
+        }
+
+        JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag tag, const ser_context&, std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
-                cached_events_[name_index_].emplace_back(staj_event_type::begin_array, tag, alloc_);
+                cached_events_[name_index_].emplace_back(staj_events::begin_array, tag, alloc_);
                 
                 ++level2_;
             }
             JSONCONS_VISITOR_RETURN;
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code&) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code&) final
         {
             if (level2_ > 0)
             {
-                cached_events_[name_index_].emplace_back(staj_event_type::end_array, semantic_tag::none, alloc_);
+                cached_events_[name_index_].emplace_back(staj_events::end_array, semantic_tag::none, alloc_);
                 ++name_index_;
                 --level2_;
             }
@@ -419,17 +422,17 @@ namespace detail {
             JSONCONS_VISITOR_RETURN;
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type&, const ser_context&, std::error_code& ec) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type&, const ser_context&, std::error_code& ec) final
         {
             ec = csv_errc::invalid_parse_state;
             JSONCONS_VISITOR_RETURN;
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag tag, const ser_context&, std::error_code&) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag tag, const ser_context&, std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
-                cached_events_[name_index_].emplace_back(staj_event_type::null_value, tag, alloc_);
+                cached_events_[name_index_].emplace_back(staj_events::null_value, tag, alloc_);
                 if (level2_ == 0)
                 {
                     ++name_index_;
@@ -438,7 +441,7 @@ namespace detail {
             JSONCONS_VISITOR_RETURN;
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& value, semantic_tag tag, const ser_context&, std::error_code&) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& value, semantic_tag tag, const ser_context&, std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
@@ -455,7 +458,7 @@ namespace detail {
         JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& value,
                                   semantic_tag tag,
                                   const ser_context&,
-                                  std::error_code&) override
+                                  std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
@@ -471,7 +474,7 @@ namespace detail {
         JSONCONS_VISITOR_RETURN_TYPE visit_double(double value,
                              semantic_tag tag, 
                              const ser_context&,
-                             std::error_code&) override
+                             std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
@@ -487,7 +490,7 @@ namespace detail {
         JSONCONS_VISITOR_RETURN_TYPE visit_int64(int64_t value,
                             semantic_tag tag,
                             const ser_context&,
-                            std::error_code&) override
+                            std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
@@ -503,7 +506,7 @@ namespace detail {
         JSONCONS_VISITOR_RETURN_TYPE visit_uint64(uint64_t value,
                              semantic_tag tag,
                              const ser_context&,
-                             std::error_code&) override
+                             std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
@@ -516,7 +519,7 @@ namespace detail {
             JSONCONS_VISITOR_RETURN;
         }
 
-        JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool value, semantic_tag tag, const ser_context&, std::error_code&) override
+        JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool value, semantic_tag tag, const ser_context&, std::error_code&) final
         {
             if (name_index_ < column_names_.size())
             {
@@ -584,6 +587,12 @@ private:
     bool trim_trailing_;
     bool trim_trailing_inside_quotes_;
     bool unquoted_empty_value_is_null_;
+    bool enable_str_to_inf_;   
+    bool enable_str_to_neginf_;   
+    bool enable_str_to_nan_;   
+    std::basic_string<char_type> inf_to_str_;
+    std::basic_string<char_type> neginf_to_str_;
+    std::basic_string<char_type> nan_to_str_;
     std::size_t min_column_names_{0};
     std::size_t column_index_{0};
     int level_{0};
@@ -606,7 +615,6 @@ private:
     std::vector<string_type,string_allocator_type> column_defaults_;
     std::vector<csv_parse_state,csv_parse_state_allocator_type> state_stack_;
     string_type buffer_;
-    std::vector<std::pair<std::basic_string<char_type>,double>> string_double_map_;
 
 public:
     basic_csv_parser()
@@ -649,6 +657,12 @@ public:
          trim_trailing_(options.trim_trailing()),
          trim_trailing_inside_quotes_(options.trim_trailing_inside_quotes()),
          unquoted_empty_value_is_null_(options.unquoted_empty_value_is_null()),
+         enable_str_to_inf_(options.enable_str_to_inf()),
+         enable_str_to_neginf_(options.enable_str_to_neginf()),
+         enable_str_to_nan_(options.enable_str_to_nan()),
+         inf_to_str_(options.inf_to_str()),
+         neginf_to_str_(options.neginf_to_str()),
+         nan_to_str_(options.nan_to_str()),
          m_columns_filter_(alloc),
          stack_(alloc),
          column_names_(alloc),
@@ -657,19 +671,6 @@ public:
          state_stack_(alloc),
          buffer_(alloc)
     {
-        if (options.enable_str_to_nan())
-        {
-            string_double_map_.emplace_back(options.nan_to_str(),std::nan(""));
-        }
-        if (options.enable_str_to_inf())
-        {
-            string_double_map_.emplace_back(options.inf_to_str(),std::numeric_limits<double>::infinity());
-        }
-        if (options.enable_str_to_neginf())
-        {
-            string_double_map_.emplace_back(options.neginf_to_str(),-std::numeric_limits<double>::infinity());
-        }
-
         jsoncons::csv::detail::parse_column_types(options.column_types(), column_types_);
         jsoncons::csv::detail::parse_column_names(options.column_defaults(), column_defaults_);
         jsoncons::csv::detail::parse_column_names(options.column_names(), column_names_);
@@ -710,6 +711,12 @@ public:
          trim_trailing_(options.trim_trailing()),
          trim_trailing_inside_quotes_(options.trim_trailing_inside_quotes()),
          unquoted_empty_value_is_null_(options.unquoted_empty_value_is_null()),
+         enable_str_to_inf_(options.enable_str_to_inf()),
+         enable_str_to_neginf_(options.enable_str_to_neginf()),
+         enable_str_to_nan_(options.enable_str_to_nan()),
+         inf_to_str_(options.inf_to_str()),
+         neginf_to_str_(options.neginf_to_str()),
+         nan_to_str_(options.nan_to_str()),
          m_columns_filter_(alloc),
          stack_(alloc),
          column_names_(alloc),
@@ -718,19 +725,6 @@ public:
          state_stack_(alloc),
          buffer_(alloc)
     {
-        if (options.enable_str_to_nan())
-        {
-            string_double_map_.emplace_back(options.nan_to_str(),std::nan(""));
-        }
-        if (options.enable_str_to_inf())
-        {
-            string_double_map_.emplace_back(options.inf_to_str(),std::numeric_limits<double>::infinity());
-        }
-        if (options.enable_str_to_neginf())
-        {
-            string_double_map_.emplace_back(options.neginf_to_str(),-std::numeric_limits<double>::infinity());
-        }
-
         jsoncons::csv::detail::parse_column_types(options.column_types(), column_types_);
         jsoncons::csv::detail::parse_column_names(options.column_defaults(), column_defaults_);
         jsoncons::csv::detail::parse_column_names(options.column_names(), column_names_);
@@ -1501,12 +1495,12 @@ public:
         input_ptr_ = begin_input_;
     }
 
-    std::size_t line() const override
+    std::size_t line() const final
     {
         return line_;
     }
 
-    std::size_t column() const override
+    std::size_t column() const final
     {
         return column_;
     }
@@ -1882,10 +1876,19 @@ private:
     void end_value(basic_json_visitor<CharT>& visitor, 
         bool infer_types, std::error_code&  ec)
     {
-        auto it = std::find_if(string_double_map_.begin(), string_double_map_.end(), string_maps_to_double{ buffer_ });
-        if (it != string_double_map_.end())
+        if (enable_str_to_inf_ && buffer_ == inf_to_str_)
         {
-            visitor.double_value((*it).second, semantic_tag::none, *this, ec);
+            visitor.double_value(std::numeric_limits<double>::infinity(), semantic_tag::none, *this, ec);
+            more_ = !cursor_mode_;
+        }
+        else if (enable_str_to_neginf_ && buffer_ == neginf_to_str_)
+        {
+            visitor.double_value(-std::numeric_limits<double>::infinity(), semantic_tag::none, *this, ec);
+            more_ = !cursor_mode_;
+        }
+        else if (enable_str_to_nan_ && buffer_ == nan_to_str_)
+        {
+            visitor.double_value(std::numeric_limits<double>::quiet_NaN(), semantic_tag::none, *this, ec);
             more_ = !cursor_mode_;
         }
         else if (column_index_ < column_types_.size() + offset_)
@@ -2362,7 +2365,7 @@ private:
                 else
                 {
                     double d{0};
-                    auto result = jsoncons::decstr_to_double(buffer.c_str(), buffer.length(), d);
+                    auto result = jsoncons::decstr_to_double(buffer.data(), buffer.length(), d);
                     if (result.ec == std::errc::result_out_of_range)
                     {
                         d = buffer.front() == '-' ? -HUGE_VAL : HUGE_VAL;

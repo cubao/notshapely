@@ -16,10 +16,10 @@
 #include <type_traits>
 #include <utility>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/utility/read_number.hpp>
-#include <jsoncons/utility/write_number.hpp>
+#include <jsoncons/utility/number_readers.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 #include <jsoncons/json_exception.hpp>
 
 namespace jsoncons { 
@@ -200,9 +200,18 @@ namespace jsoncons {
 
                 if (!host.empty()) 
                 {
+                    const bool bracketed = is_ip_literal(host);
+                    if (bracketed)
+                    {
+                        uri_string_.push_back('[');
+                    }
                     host_part_.first = uri_string_.length();
                     uri_string_.append(host.data(), host.size());
                     host_part_.second = uri_string_.length();
+                    if (bracketed)
+                    {
+                        uri_string_.push_back(']');
+                    }
                 } 
                 else 
                 {
@@ -321,9 +330,18 @@ namespace jsoncons {
 
                 if (!host.empty()) 
                 {
+                    const bool bracketed = is_ip_literal(host);
+                    if (bracketed)
+                    {
+                        uri_string_.push_back('[');
+                    }
                     host_part_.first = uri_string_.length();
                     uri_string_.append(host.data(), host.size());
                     host_part_.second = uri_string_.length();
+                    if (bracketed)
+                    {
+                        uri_string_.push_back(']');
+                    }
                 } 
                 else 
                 {
@@ -1211,7 +1229,7 @@ namespace jsoncons {
                         output.erase(rslash);
                     }
                 }
-                else if (length >= 3 && data[0] == '/' && data[1] == '.' && data[2] == '.')
+                else if (length == 3 && data[0] == '/' && data[1] == '.' && data[2] == '.')
                 { 
                     rel += 2;
                     data[2] = '/';
@@ -1419,7 +1437,7 @@ namespace jsoncons {
                             {
                                 encoded.push_back('0');
                             }
-                            jsoncons::integer_to_hex((uint8_t)ch, encoded);
+                            jsoncons::append_to_string_hex((uint8_t)ch, encoded);
                         }
                         else if (escaped)
                         {
@@ -1452,7 +1470,11 @@ namespace jsoncons {
                         if (!is_unreserved(ch) && !is_punct(ch))
                         {
                             encoded.push_back('%');
-                            jsoncons::integer_to_hex((uint8_t)ch, encoded);
+                            if (uint8_t(ch) <= 15)
+                            {
+                                encoded.push_back('0');
+                            }
+                            jsoncons::append_to_string_hex((uint8_t)ch, encoded);
                         }
                         else
                         {
@@ -1484,7 +1506,7 @@ namespace jsoncons {
                     {
                         encoded.push_back('0');
                     }
-                    jsoncons::integer_to_hex((uint8_t)ch, encoded);
+                    jsoncons::append_to_string_hex((uint8_t)ch, encoded);
                 }
                 else if (escaped)
                 {
@@ -1506,7 +1528,11 @@ namespace jsoncons {
                 if (!is_unreserved(ch) && !is_punct(ch))
                 {
                     encoded.push_back('%');
-                    jsoncons::integer_to_hex((uint8_t)ch, encoded);
+                    if (uint8_t(ch) <= 15)
+                    {
+                        encoded.push_back('0');
+                    }
+                    jsoncons::append_to_string_hex((uint8_t)ch, encoded);
                 }
                 else
                 {
@@ -1534,7 +1560,7 @@ namespace jsoncons {
                     {
                         encoded.push_back('0');
                     }
-                    jsoncons::integer_to_hex((uint8_t)ch, encoded);
+                    jsoncons::append_to_string_hex((uint8_t)ch, encoded);
                 }
                 else if (escaped)
                 {
@@ -1556,7 +1582,11 @@ namespace jsoncons {
                 if (!is_unreserved(ch) && !is_reserved(ch))
                 {
                     encoded.push_back('%');
-                    jsoncons::integer_to_hex((uint8_t)ch, encoded);
+                    if (uint8_t(ch) <= 15)
+                    {
+                        encoded.push_back('0');
+                    }
+                    jsoncons::append_to_string_hex((uint8_t)ch, encoded);
                 }
                 else
                 {
@@ -1671,6 +1701,13 @@ namespace jsoncons {
             return static_cast<bool>(result);
         }
         
+        // RFC 3986 3.2.2: an IP-literal host is enclosed in brackets. A reg-name
+        // can't contain a ':', so a host that does is an IP-literal.
+        static bool is_ip_literal(string_view host)
+        {
+            return !host.empty() && host.front() != '[' && host.find(':') != string_view::npos;
+        }
+
         static bool validate_host(string_view userinfo)
         {
             if (userinfo.length() == 0)

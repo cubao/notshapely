@@ -22,13 +22,14 @@
 #include <vector>
 #include <map>
 
-#include <jsoncons/config/compiler_support.hpp>
-#include <jsoncons/utility/read_number.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
+#include <jsoncons/utility/number_readers.hpp>
 #include <jsoncons/json_decoder.hpp>
 #include <jsoncons/json_reader.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/semantic_tag.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
+#include <jsoncons/utility/string_utils.hpp>
 
 #include <jsoncons_ext/jmespath/jmespath_error.hpp>
 
@@ -57,10 +58,6 @@ namespace jmespath {
         {
             switch (oper)
             {
-                case operator_kind::projection_op:
-                    return 11;
-                case operator_kind::flatten_projection_op:
-                    return 11;
                 case operator_kind::or_op:
                     return 9;
                 case operator_kind::and_op:
@@ -73,6 +70,9 @@ namespace jmespath {
                 case operator_kind::gt_op:
                 case operator_kind::gte_op:
                     return 5;
+                case operator_kind::projection_op:
+                case operator_kind::flatten_projection_op:
+                    return 3;
                 case operator_kind::not_op:
                     return 1;
                 default:
@@ -85,11 +85,9 @@ namespace jmespath {
             switch (oper)
             {
                 case operator_kind::not_op:
-                    return true;
                 case operator_kind::projection_op:
                     return true;
                 case operator_kind::flatten_projection_op:
-                    return false;
                 case operator_kind::or_op:
                 case operator_kind::and_op:
                 case operator_kind::eq_op:
@@ -119,7 +117,7 @@ namespace jmespath {
         using pointer = typename Json::pointer;
     public:
         std::vector<std::unique_ptr<Json>>& temp_storage_;
-        std::map<string_type,const Json*> variables_;
+        std::map<string_type, const Json*> variables_;
 
     public:
         eval_context(std::vector<std::unique_ptr<Json>>& temp_storage)
@@ -128,13 +126,13 @@ namespace jmespath {
         }
 
         eval_context(std::vector<std::unique_ptr<Json>>& temp_storage, 
-            const std::map<string_type,const Json*>& variables)
+            const std::map<string_type, const Json*>& variables)
             : temp_storage_(temp_storage), variables_(variables)
         {
         }
-        
+
         ~eval_context() noexcept = default;
-        
+
         void set_variable(const string_type& key, const Json& value)
         {
             variables_[key] = std::addressof(value);
@@ -146,47 +144,47 @@ namespace jmespath {
             if (it == variables_.end())
             {
                 ec = jmespath_errc::undefined_variable;
-                return Json::null();
+                return null_value();
             }
             return *it->second;
         }
 
-        reference number_type_name() 
+        reference number_type_name() const
         {
             static Json number_type_name(JSONCONS_STRING_CONSTANT(char_type, "number"));
 
             return number_type_name;
         }
 
-        reference boolean_type_name()
+        reference boolean_type_name() const
         {
             static Json boolean_type_name(JSONCONS_STRING_CONSTANT(char_type, "boolean"));
 
             return boolean_type_name;
         }
 
-        reference string_type_name()
+        reference string_type_name() const
         {
             static Json string_type_name(JSONCONS_STRING_CONSTANT(char_type, "string"));
 
             return string_type_name;
         }
 
-        reference object_type_name()
+        reference object_type_name() const
         {
             static Json object_type_name(JSONCONS_STRING_CONSTANT(char_type, "object"));
 
             return object_type_name;
         }
 
-        reference array_type_name()
+        reference array_type_name() const
         {
             static Json array_type_name(JSONCONS_STRING_CONSTANT(char_type, "array"));
 
             return array_type_name;
         }
 
-        reference null_type_name()
+        reference null_type_name() const
         {
             static Json null_type_name(JSONCONS_STRING_CONSTANT(char_type, "null"));
 
@@ -232,7 +230,7 @@ namespace jmespath {
         virtual ~expr_base() = default;
 
         virtual reference evaluate(reference val, eval_context<Json>& context, std::error_code& ec) const = 0;
-    };  
+    };
 
     template <typename Json>
     class expr_wrapper : public expr_base<Json>
@@ -262,7 +260,7 @@ namespace jmespath {
 
         reference evaluate(reference val, eval_context<Json>& context, std::error_code& ec) const final
         {
-            return *context.create_json(deep_copy(expr_->evaluate(val, context, ec)));
+            return *context.create_json(Json(expr_->evaluate(val, context, ec)));
         }
     };
 
@@ -447,7 +445,7 @@ namespace jmespath {
     };
 
     // function_base
-    
+
     template <typename Json>
     class function_base
     {
@@ -476,7 +474,7 @@ namespace jmespath {
         {
             return false;
         }
-    };  
+    };
 
     template <typename Json>
     class function_wrapper : public function_base<Json>
@@ -546,63 +544,102 @@ namespace jmespath {
 namespace detail {
 
     template <typename Json>
-    class unary_operator
+    class operator_base
     {
     public:
-        using reference = typename Json::const_reference;
-    private:
+        using reference = const Json&;
+        using expression_type = expr_base_impl<Json>;
+    protected:
         std::size_t precedence_level_;
         bool is_right_associative_;
 
     protected:
-        virtual ~unary_operator() = default; 
+        virtual ~operator_base() = default;
     public:
-        unary_operator(operator_kind oper)
-            : precedence_level_(operator_table::precedence_level(oper)), 
-              is_right_associative_(operator_table::is_right_associative(oper))
+        operator_base(operator_kind oper)
+            : precedence_level_(operator_table::precedence_level(oper)),
+            is_right_associative_(operator_table::is_right_associative(oper))
         {
         }
 
-        std::size_t precedence_level() const 
+        std::size_t precedence_level() const
         {
             return precedence_level_;
         }
         bool is_right_associative() const
         {
             return is_right_associative_;
+        }
+
+        virtual reference evaluate(reference val, const std::vector<expression_type*>& exprs, eval_context<Json>&, std::error_code& ec) const = 0;
+    };
+
+    template <typename Json>
+    class unary_operator : public operator_base<Json>
+    {
+    public:
+        using reference = const Json&;
+        using expression_type = expr_base_impl<Json>;
+    public:
+        unary_operator(operator_kind oper)
+            : operator_base<Json>(oper)
+        {
+        }
+
+        reference evaluate(reference val, const std::vector<expression_type*>& expressions, eval_context<Json>& context, std::error_code& ec) const override final
+        {
+            JSONCONS_ASSERT(expressions.size() == 1);
+            reference op_val = expressions[0]->evaluate(val, context, ec);
+            return evaluate(op_val, context, ec);
         }
 
         virtual reference evaluate(reference val, eval_context<Json>&, std::error_code& ec) const = 0;
     };
 
     template <typename Json>
-    class binary_operator
+    class binary_operator : public operator_base<Json>
     {
-    public:  
-        using reference = typename Json::const_reference;
-    private:
-        std::size_t precedence_level_;
-        bool is_right_associative_;
-    protected:
-        virtual ~binary_operator() = default; 
+    public:
+        using reference = const Json&;
+        using expression_type = expr_base_impl<Json>;
     public:
         binary_operator(operator_kind oper)
-            : precedence_level_(operator_table::precedence_level(oper)), 
-              is_right_associative_(operator_table::is_right_associative(oper))
+            : operator_base<Json>(oper)
         {
         }
 
-
-        std::size_t precedence_level() const 
+        reference evaluate(reference val, const std::vector<expression_type*>& expressions, eval_context<Json>& context, std::error_code& ec) const override final
         {
-            return precedence_level_;
-        }
-        bool is_right_associative() const
-        {
-            return is_right_associative_;
+            JSONCONS_ASSERT(expressions.size() == 2);
+            reference lhs = expressions[0]->evaluate(val, context, ec);
+            reference rhs = expressions[1]->evaluate(val, context, ec);
+            return evaluate(lhs, rhs, context, ec);
         }
 
         virtual reference evaluate(reference lhs, reference rhs, eval_context<Json>&, std::error_code& ec) const = 0;
+    };
+
+    template <typename Json>
+    class logical_operator : public operator_base<Json>
+    {
+    public:
+        using reference = const Json&;
+        using expression_type = expr_base_impl<Json>;
+    public:
+        logical_operator(operator_kind oper)
+            : operator_base<Json>(oper)
+        {
+        }
+
+        reference evaluate(reference val, const std::vector<expression_type*>& expressions, eval_context<Json>& context, std::error_code& ec) const override final
+        {
+            JSONCONS_ASSERT(expressions.size() == 2);
+            reference lhs = expressions[0]->evaluate(val, context, ec);
+            const expression_type* rhs = expressions[1];
+            return evaluate(lhs, val, rhs, context, ec);
+        }
+
+        virtual reference evaluate(reference lhs, reference val, const expression_type* rhs, eval_context<Json>& context, std::error_code& ec) const = 0;
     };
 
     enum class token_kind 
@@ -621,8 +658,7 @@ namespace detail {
         key,
         literal,
         expression,
-        binary_operator,
-        unary_operator,
+        operation,
         function,
         end_function,
         argument,
@@ -630,7 +666,41 @@ namespace detail {
         end_expression_type,
         end_of_expression,
         variable,
-        variable_binding
+        variable_ref,
+        begin_let,
+        begin_in,
+        end_in
+    };
+
+    struct token_table final
+    {
+        static int precedence_level(token_kind tok)
+        {
+            switch (tok)
+            {
+            case token_kind::begin_filter:
+            case token_kind::begin_multi_select_list:
+            case token_kind::begin_multi_select_hash:
+            case token_kind::begin_expression_type:
+            case token_kind::begin_let:
+            case token_kind::begin_in:
+            case token_kind::variable:
+            case token_kind::key:
+            case token_kind::function:
+            case token_kind::argument:
+            case token_kind::separator:
+            case token_kind::current_node:
+                return 15;
+            case token_kind::pipe:
+                return 13;
+            case token_kind::operation:
+                //   return 10..1 see operator_table
+                JSONCONS_ASSERT(false);
+                break;
+            default:
+                return 0;
+            }
+        }
     };
 
     struct literal_arg_t
@@ -741,11 +811,41 @@ namespace detail {
     };
     JSONCONS_INLINE_CONSTEXPR argument_arg_t argument_arg{};
 
-    struct variable_binding_arg_t
+    struct variable_arg_t
     {
-        explicit variable_binding_arg_t() = default;
+        explicit variable_arg_t() = default;
     };
-    JSONCONS_INLINE_CONSTEXPR variable_binding_arg_t variable_binding_arg{};
+    JSONCONS_INLINE_CONSTEXPR variable_arg_t variable_arg{};
+
+    struct variable_ref_arg_t
+    {
+        explicit variable_ref_arg_t() = default;
+    };
+    JSONCONS_INLINE_CONSTEXPR variable_ref_arg_t variable_ref_arg{};
+
+    struct begin_let_arg_t
+    {
+        explicit begin_let_arg_t() = default;
+    };
+    JSONCONS_INLINE_CONSTEXPR begin_let_arg_t begin_let_arg{};
+
+    struct begin_in_arg_t
+    {
+        explicit begin_in_arg_t() = default;
+    };
+    JSONCONS_INLINE_CONSTEXPR begin_in_arg_t begin_in_arg{};
+
+    struct end_in_arg_t
+    {
+        explicit end_in_arg_t() = default;
+    };
+    JSONCONS_INLINE_CONSTEXPR end_in_arg_t end_in_arg{};
+
+    struct operation_arg_t
+    {
+        explicit operation_arg_t() = default;
+    };
+    JSONCONS_INLINE_CONSTEXPR operation_arg_t operation_arg{};
 
     struct slice
     {
@@ -826,8 +926,6 @@ namespace detail {
         union
         {
             expr_base_impl<Json>* expression_;
-            const unary_operator<Json>* unary_operator_;
-            const binary_operator<Json>* binary_operator_;
             const function_base<Json>* function_;
             Json value_;
         };
@@ -910,15 +1008,9 @@ namespace detail {
         {
         }
 
-        token(const unary_operator<Json>* expression) noexcept
-            : type_(token_kind::unary_operator),
-              unary_operator_(expression)
-        {
-        }
-
-        token(const binary_operator<Json>* expression) noexcept
-            : type_(token_kind::binary_operator),
-              binary_operator_(expression)
+        token(operation_arg_t, expr_base_impl<Json>* expression) noexcept
+            : type_(token_kind::operation),
+              expression_(expression)
         {
         }
 
@@ -958,17 +1050,28 @@ namespace detail {
             construct(other);
         }
 
-        token(const string_type& variable_ref, expr_base_impl<Json>* expression) noexcept
-            : type_(token_kind::variable), 
-              key_(variable_ref), 
-              expression_(expression)
+        token(variable_arg_t, const string_type& variable_ref)
+            : type_(token_kind::variable)
+            , key_(variable_ref)
         {
         }
 
-        token(variable_binding_arg_t, const string_type& variable_ref)
-            : type_(token_kind::variable_binding), key_(variable_ref)
+        token(variable_ref_arg_t, const string_type& variable_ref)
+            : type_(token_kind::variable_ref), key_(variable_ref)
         {
         }
+
+        token(begin_let_arg_t) noexcept
+            : type_(token_kind::begin_let)
+        {}
+
+        token(begin_in_arg_t) noexcept
+            : type_(token_kind::begin_in)
+        {}
+        
+        token(end_in_arg_t) noexcept
+            : type_(token_kind::end_in)
+        {}
 
         ~token() noexcept
         {
@@ -1042,25 +1145,24 @@ namespace detail {
 
         bool is_operator() const
         {
-            return type_ == token_kind::unary_operator || 
-                   type_ == token_kind::binary_operator; 
+            return type_ == token_kind::operation; 
+        }
+
+        bool is_variable() const
+        {
+            return type_ == token_kind::variable;
         }
 
         std::size_t precedence_level() const
         {
             switch(type_)
             {
-                case token_kind::unary_operator:
-                    JSONCONS_ASSERT(unary_operator_ != nullptr);
-                    return unary_operator_->precedence_level();
-                case token_kind::binary_operator:
-                    JSONCONS_ASSERT(binary_operator_ != nullptr);
-                    return binary_operator_->precedence_level();
+                case token_kind::operation:
                 case token_kind::expression:
                     JSONCONS_ASSERT(expression_ != nullptr);
                     return expression_->precedence_level();
                 default:
-                    return 0;
+                    return token_table::precedence_level(type_);
             }
         }
 
@@ -1073,12 +1175,7 @@ namespace detail {
         {
             switch(type_)
             {
-                case token_kind::unary_operator:
-                    JSONCONS_ASSERT(unary_operator_ != nullptr);
-                    return unary_operator_->is_right_associative();
-                case token_kind::binary_operator:
-                    JSONCONS_ASSERT(binary_operator_ != nullptr);
-                    return binary_operator_->is_right_associative();
+                case token_kind::operation:
                 case token_kind::expression:
                     JSONCONS_ASSERT(expression_ != nullptr);
                     return expression_->is_right_associative();
@@ -1093,24 +1190,16 @@ namespace detail {
             switch (type_)
             {
                 case token_kind::variable:
-                    key_ = std::move(other.key_);
-                    expression_ = other.expression_;
-                    break;
-                case token_kind::variable_binding:
+                case token_kind::variable_ref:
                 case token_kind::key:
                     key_ = std::move(other.key_);
                     break;
                 case token_kind::literal:
                     new (&value_) Json(std::move(other.value_));
                     break;
+                case token_kind::operation:
                 case token_kind::expression:
                     expression_ = other.expression_;
-                    break;
-                case token_kind::unary_operator:
-                    unary_operator_ = other.unary_operator_;
-                    break;
-                case token_kind::binary_operator:
-                    binary_operator_ = other.binary_operator_;
                     break;
                 case token_kind::function:
                     function_ = other.function_;
@@ -1126,24 +1215,16 @@ namespace detail {
             switch (type_)
             {
                 case token_kind::variable:
-                    key_ = other.key_;
-                    expression_ = other.expression_;
-                    break;
-                case token_kind::variable_binding:
+                case token_kind::variable_ref:
                 case token_kind::key:
                     key_ = other.key_;
                     break;
                 case token_kind::literal:
                     new (&value_) Json(other.value_);
                     break;
+                case token_kind::operation:
                 case token_kind::expression:
                     expression_ = other.expression_;
-                    break;
-                case token_kind::unary_operator:
-                    unary_operator_ = other.unary_operator_;
-                    break;
-                case token_kind::binary_operator:
-                    binary_operator_ = other.binary_operator_;
                     break;
                 case token_kind::function:
                     function_ = other.function_;
@@ -1223,23 +1304,16 @@ namespace detail {
         variable_ref,
         expect_assign,
         expect_in_or_comma,
-        substitute_variable
+        substitute_variable,
+        lexical_scoped_expression
     };
     
     template <typename Json>
-    struct expression_context
-    {
-        using string_type = std::basic_string<typename Json::char_type>;
-
-        std::size_t end_index{0};
-        string_type variable_ref;
-        
-        expression_context() = default;
-    };
-
-    template <typename Json>
     class jmespath_evaluator 
     {
+        static constexpr double max_double_to_int64 = static_cast<double>(uint64_t(1u) << std::numeric_limits<double>::digits); // 2^53
+        static constexpr double min_double_to_int64 = -static_cast<double>(uint64_t(1u) << std::numeric_limits<double>::digits); // -2^53
+
     public:
         typedef typename Json::char_type char_type;
         typedef typename Json::char_traits_type char_traits_type;
@@ -1387,11 +1461,22 @@ namespace detail {
                     case json_type::uint64:
                     case json_type::int64:
                     {
-                        return *context.create_json(arg0.template as<double>());
+                        return arg0;
                     }
                     case json_type::float64:
                     {
-                        return *context.create_json(std::ceil(arg0.template as<double>()));
+                        auto dbl0 = arg0.template as<double>();
+                        if (!std::isfinite(dbl0)) {
+                            ec = jmespath_errc::invalid_type;
+                            return context.null_value();
+                        }
+                        dbl0 = std::ceil(dbl0);
+                        if (dbl0 >= min_double_to_int64 && dbl0 <= max_double_to_int64) {
+                            return *context.create_json(static_cast<int64_t>(dbl0));
+                        }
+                        else {
+                            return *context.create_json(dbl0);
+                        }
                     }
                     default:
                         ec = jmespath_errc::invalid_type;
@@ -1523,11 +1608,22 @@ namespace detail {
                     case json_type::uint64:
                     case json_type::int64:
                     {
-                        return *context.create_json(arg0.template as<double>());
+                        return *context.create_json(arg0);
                     }
                     case json_type::float64:
                     {
-                        return *context.create_json(std::floor(arg0.template as<double>()));
+                        auto dbl0 = arg0.template as<double>();
+                        if (!std::isfinite(dbl0)) {
+                            ec = jmespath_errc::invalid_type;
+                            return context.null_value();
+                        }
+                        dbl0 = std::floor(dbl0);
+                        if (dbl0 >= min_double_to_int64 && dbl0 <= max_double_to_int64) {
+                            return *context.create_json(static_cast<int64_t>(dbl0));
+                        }
+                        else {
+                            return *context.create_json(dbl0);
+                        }
                     }
                     default:
                         ec = jmespath_errc::invalid_type;
@@ -1788,7 +1884,7 @@ namespace detail {
                         ec = jmespath_errc::invalid_type;
                         return context.null_value();
                     }
-                    result->emplace_back(json_const_pointer_arg, std::addressof(j));
+                    result->emplace_back(const_json_ptr_arg, &j);
                 }
 
                 return *result;
@@ -1948,8 +2044,9 @@ namespace detail {
                     return arg0;
                 }
 
-                auto result = context.create_json(arg0);
-                for (std::size_t i = 1; i < args.size(); ++i)
+                auto result = context.create_json(json_object_arg);
+                result->reserve(arg0.size());
+                for (std::size_t i = 0; i < args.size(); ++i)
                 {
                     reference argi = args[i].value();
                     if (!argi.is_object())
@@ -1959,7 +2056,14 @@ namespace detail {
                     }
                     for (auto& item : argi.object_range())
                     {
-                        result->insert_or_assign(item.key(),item.value());
+                        if (is_primitive_storage(item.value().storage_kind()))
+                        {
+                            result->insert_or_assign(item.key(), item.value());
+                        }
+                        else // shallow copy of non-primitive elements avoids allocations
+                        {
+                            result->insert_or_assign(item.key(), Json(const_json_ptr_arg, &item.value()));
+                        }
                     }
                 }
 
@@ -2038,26 +2142,40 @@ namespace detail {
                     return arg0;
                 }
 
-                bool is_number = arg0.at(0).is_number();
-                bool is_string = arg0.at(0).is_string();
-                if (!is_number && !is_string)
+                bool is_number_element = arg0.at(0).is_number();
+                bool is_string_element = arg0.at(0).is_string();
+                if (!is_number_element && !is_string_element)
                 {
                     ec = jmespath_errc::invalid_type;
                     return context.null_value();
                 }
-
-                for (std::size_t i = 1; i < arg0.size(); ++i)
+                for (const auto& item : arg0.array_range())
                 {
-                    if (arg0.at(i).is_number() != is_number || arg0.at(i).is_string() != is_string)
+                    if (item.is_number() != is_number_element || item.is_string() != is_string_element)
                     {
                         ec = jmespath_errc::invalid_type;
                         return context.null_value();
                     }
                 }
 
-                auto v = context.create_json(arg0);
-                std::stable_sort((v->array_range()).begin(), (v->array_range()).end());
-                return *v;
+                if (is_number_element) // shallow copy has no advantage if ints or doubles
+                {
+                    auto result = context.create_json(arg0);
+                    std::stable_sort((result->array_range()).begin(), (result->array_range()).end());
+                    return *result;
+                }
+                else // shallow copy of string elements avoids allocations
+                {
+                    auto result = context.create_json(json_array_arg);
+                    result->reserve(arg0.size());
+                    result->push_back(arg0.at(0));
+                    for (std::size_t i = 1; i < arg0.size(); ++i)
+                    {
+                        result->emplace_back(const_json_ptr_arg, &arg0.at(i));
+                    }
+                    std::stable_sort((result->array_range()).begin(), (result->array_range()).end());
+                    return *result;
+                }
             }
         };
 
@@ -2092,8 +2210,14 @@ namespace detail {
 
                 const auto& expr = args[1].expression();
 
-                auto v = context.create_json(arg0);
-                std::stable_sort((v->array_range()).begin(), (v->array_range()).end(),
+                auto result = context.create_json(json_array_arg);
+                result->reserve(arg0.size());
+                for (std::size_t i = 0; i < arg0.size(); ++i)
+                {
+                    result->emplace_back(const_json_ptr_arg, &arg0.at(i));
+                }
+
+                std::stable_sort((result->array_range()).begin(), (result->array_range()).end(),
                     [&expr,&context,&ec](reference lhs, reference rhs) -> bool
                 {
                     std::error_code ec2;
@@ -2113,7 +2237,7 @@ namespace detail {
                     
                     return key1 < key2;
                 });
-                return ec ? context.null_value() : *v;
+                return ec ? context.null_value() : *result;
             }
         };
 
@@ -2392,7 +2516,7 @@ namespace detail {
                         }
                         auto s = arg0.as_string();
                         double d{0};
-                        auto result3 = jsoncons::decstr_to_double(s.c_str(), s.length(), d);
+                        auto result3 = jsoncons::decstr_to_double(s.data(), s.length(), d);
                         if (result3)
                         {
                             return *context.create_json(d);
@@ -2452,9 +2576,9 @@ namespace detail {
             }
         };
 
-        static pointer evaluate_tokens(reference doc, 
-            const std::vector<token<Json>>& output_stack, 
-            eval_context<Json>& context, 
+        static reference evaluate_tokens(reference doc,
+            const std::vector<token<Json>>& output_stack,
+            eval_context<Json>& context,
             std::error_code& ec)
         {
             pointer root_ptr = std::addressof(doc);
@@ -2467,7 +2591,17 @@ namespace detail {
                 {
                     case token_kind::literal:
                     {
-                        stack.emplace_back(t.value_);
+                        // A literal right after a pipe ignores the left side's
+                        // result, so it replaces that result on the stack.
+                        if (i > 0 && output_stack[i-1].type() == token_kind::pipe)
+                        {
+                            JSONCONS_ASSERT(!stack.empty());
+                            stack.back() = parameter_type(t.value_);
+                        }
+                        else
+                        {
+                            stack.emplace_back(t.value_);
+                        }
                         break;
                     }
                     case token_kind::begin_expression_type:
@@ -2495,45 +2629,35 @@ namespace detail {
                         pointer ptr = std::addressof(stack.back().value());
                         stack.pop_back();
                         auto& ref = t.expression_->evaluate(*ptr, context, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return context.null_value();
+                        }
                         stack.emplace_back(ref);
                         break;
                     }
-                    case token_kind::variable:
-                    {
-                        auto& ref = t.expression_->evaluate(doc, context, ec);
-                        context.set_variable(t.key_, ref);
-                        break;
-                    }
-                    case token_kind::variable_binding:
+                    case token_kind::variable_ref:
                     {
                         JSONCONS_ASSERT(!stack.empty());
                         stack.pop_back();
                         const auto& j = context.get_variable(t.key_, ec);
                         if (JSONCONS_UNLIKELY(ec))
                         {
-                            ec = jmespath_errc::undefined_variable;
-                            return std::addressof(context.null_value());
+                            return context.null_value();
                         }
                         stack.push_back(j);
                         break;
                     }
-                    case token_kind::unary_operator:
+                    case token_kind::operation:
                     {
                         JSONCONS_ASSERT(!stack.empty());
                         pointer ptr = std::addressof(stack.back().value());
                         stack.pop_back();
-                        reference r = t.unary_operator_->evaluate(*ptr, context, ec);
-                        stack.emplace_back(r);
-                        break;
-                    }
-                    case token_kind::binary_operator:
-                    {
-                        JSONCONS_ASSERT(stack.size() >= 2);
-                        pointer rhs = std::addressof(stack.back().value());
-                        stack.pop_back();
-                        pointer lhs = std::addressof(stack.back().value());
-                        stack.pop_back();
-                        reference r = t.binary_operator_->evaluate(*lhs,*rhs, context, ec);
+                        reference r = t.expression_->evaluate(*ptr, context, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return context.null_value();
+                        }
                         stack.emplace_back(r);
                         break;
                     }
@@ -2549,7 +2673,7 @@ namespace detail {
                         if (t.function_->arity() && *(t.function_->arity()) != arg_stack.size())
                         {
                             ec = jmespath_errc::invalid_arity;
-                            return std::addressof(context.null_value());
+                            return context.null_value();
                         }
                         
                         std::vector<expr_wrapper<Json>> expr_wrappers;
@@ -2572,7 +2696,7 @@ namespace detail {
                         reference r = t.function_->evaluate(arg_stack, context, ec);
                         if (JSONCONS_UNLIKELY(ec))
                         {
-                            return std::addressof(context.null_value());
+                            return context.null_value();
                         }
                         arg_stack.clear();
                         stack.emplace_back(r);
@@ -2583,49 +2707,43 @@ namespace detail {
                 }
             }
             JSONCONS_ASSERT(stack.size() == 1);
-            return std::addressof(stack.back().value());
+            return stack.back().value();
         }
 
         // Implementations
 
-        class or_operator final : public binary_operator<Json>
+        class or_operator final : public logical_operator<Json>
         {
         public:
             or_operator()
-                : binary_operator<Json>(operator_kind::or_op)
+                : logical_operator<Json>(operator_kind::or_op)
             {
             }
 
-            reference evaluate(reference lhs, reference rhs, eval_context<Json>& context, std::error_code&) const override
+            reference evaluate(reference lhs, reference val, const expression_type* rhs, eval_context<Json>& context, std::error_code& ec) const override
             {
-                if (lhs.is_null() && rhs.is_null())
-                {
-                    return context.null_value();
-                }
                 if (!is_false(lhs))
                 {
                     return lhs;
                 }
-                else
-                {
-                    return rhs;
-                }
+
+                return rhs->evaluate(val, context, ec);
             }
         };
 
-        class and_operator final : public binary_operator<Json>
+        class and_operator final : public logical_operator<Json>
         {
         public:
             and_operator()
-                : binary_operator<Json>(operator_kind::and_op)
+                : logical_operator<Json>(operator_kind::and_op)
             {
             }
 
-            reference evaluate(reference lhs, reference rhs, eval_context<Json>&, std::error_code&) const override
+            reference evaluate(reference lhs, reference val, const expression_type* rhs, eval_context<Json>& context, std::error_code& ec) const override
             {
                 if (is_true(lhs))
                 {
-                    return rhs;
+                    return rhs->evaluate(val, context, ec);
                 }
                 else
                 {
@@ -2877,7 +2995,7 @@ namespace detail {
                         reference j = this->apply_expressions(item.value(), context, ec);
                         if (!j.is_null())
                         {
-                            result->emplace_back(json_const_pointer_arg, std::addressof(j));
+                            result->emplace_back(const_json_ptr_arg, &j);
                         }
                     }
                 }
@@ -2908,7 +3026,7 @@ namespace detail {
                         reference j = this->apply_expressions(item, context, ec);
                         if (!j.is_null())
                         {
-                            result->emplace_back(json_const_pointer_arg, std::addressof(j));
+                            result->emplace_back(const_json_ptr_arg, &j);
                         }
                     }
                 }
@@ -2953,12 +3071,12 @@ namespace detail {
                     {
                         end = val.size();
                     }
-                    for (int64_t i = start; i < end; i += step)
+                    for (int64_t i = start; i < end; i = (end - i > step) ? i + step : end)
                     {
                         reference j = this->apply_expressions(val.at(static_cast<std::size_t>(i)), context, ec);
                         if (!j.is_null())
                         {
-                            result->emplace_back(json_const_pointer_arg, std::addressof(j));
+                            result->emplace_back(const_json_ptr_arg, &j);
                         }
                     }
                 }
@@ -2977,7 +3095,7 @@ namespace detail {
                         reference j = this->apply_expressions(val.at(static_cast<std::size_t>(i)), context, ec);
                         if (!j.is_null())
                         {
-                            result->emplace_back(json_const_pointer_arg, std::addressof(j));
+                            result->emplace_back(const_json_ptr_arg, &j);
                         }
                     }
                 }
@@ -2999,8 +3117,7 @@ namespace detail {
             {
                 if (!val.is_array())
                 {
-                    eval_context<Json> new_context{ context.temp_storage_, context.variables_ };
-                    Json j(json_const_pointer_arg, evaluate_tokens(val, token_list_, new_context, ec));
+                    Json j(const_json_ptr_arg, &evaluate_tokens(val, token_list_, context, ec));
                     if (is_true(j))
                     {
                         reference jj = this->apply_expressions(val, context, ec);
@@ -3015,14 +3132,13 @@ namespace detail {
 
                 for (auto& item : val.array_range())
                 {
-                    eval_context<Json> new_context{ context.temp_storage_, context.variables_ };
-                    Json j(json_const_pointer_arg, evaluate_tokens(item, token_list_, new_context, ec));
+                    Json j(const_json_ptr_arg, &evaluate_tokens(item, token_list_, context, ec));
                     if (is_true(j))
                     {
                         reference jj = this->apply_expressions(item, context, ec);
                         if (!jj.is_null())
                         {
-                            result->emplace_back(json_const_pointer_arg, std::addressof(jj));
+                            result->emplace_back(const_json_ptr_arg, &jj);
                         }
                     }
                 }
@@ -3057,7 +3173,7 @@ namespace detail {
                                 reference j = this->apply_expressions(elem, context, ec);
                                 if (!j.is_null())
                                 {
-                                    result->emplace_back(json_const_pointer_arg, std::addressof(j));
+                                    result->emplace_back(const_json_ptr_arg, &j);
                                 }
                             }
                         }
@@ -3069,7 +3185,7 @@ namespace detail {
                             reference j = this->apply_expressions(current_elem, context, ec);
                             if (!j.is_null())
                             {
-                                result->emplace_back(json_const_pointer_arg, std::addressof(j));
+                                result->emplace_back(const_json_ptr_arg, &j);
                             }
                         }
                     }
@@ -3098,27 +3214,14 @@ namespace detail {
 
                 for (auto& list : token_lists_)
                 {
-                    eval_context<Json> new_context{ context.temp_storage_, context.variables_ };
-                    result->emplace_back(json_const_pointer_arg, evaluate_tokens(val, list, new_context, ec));
+                    pointer ptr = std::addressof(evaluate_tokens(val, list, context, ec));
+                    if (JSONCONS_UNLIKELY(ec))
+                    {
+                        return context.null_value();
+                    }
+                    result->emplace_back(const_json_ptr_arg, ptr);
                 }
                 return *result;
-            }
-        };
-
-        class variable_expression final : public basic_expression
-        {
-            std::vector<token<Json>> tokens_;
-        public:
-            variable_expression(std::vector<token<Json>>&& tokens)
-                : tokens_(std::move(tokens))
-            {
-            }
-
-            reference evaluate(reference val, eval_context<Json>& context, std::error_code& ec) const override
-            {
-                eval_context<Json> new_context{ context.temp_storage_, context.variables_ };
-                auto ptr = evaluate_tokens(val, tokens_, new_context, ec);
-                return *ptr;
             }
         };
 
@@ -3130,6 +3233,34 @@ namespace detail {
             key_tokens(string_type&& Key, std::vector<token<Json>>&& Tokens) noexcept
                 : key(std::move(Key)), tokens(std::move(Tokens))
             {
+            }
+        };
+
+        class variable_bindings final : public basic_expression
+        {
+            std::vector<key_tokens> key_toks_;
+        public:
+            variable_bindings(std::vector<key_tokens>&& key_toks)
+                : key_toks_(std::move(key_toks))
+            {
+            }
+
+            reference evaluate(reference val, eval_context<Json>& context, std::error_code& ec) const override
+            {
+                pointer root_ptr = std::addressof(val);
+
+                eval_context<Json> old_context{ context.temp_storage_, context.variables_ };
+                for (auto& item : key_toks_)
+                {
+                    reference ref = evaluate_tokens(val, item.tokens, old_context, ec);
+                    if (JSONCONS_UNLIKELY(ec))
+                    {
+                        return context.null_value();
+                    }
+                    context.set_variable(item.key, ref);
+                }
+
+                return *root_ptr;
             }
         };
 
@@ -3153,11 +3284,31 @@ namespace detail {
                 resultp->reserve(key_toks_.size());
                 for (auto& item : key_toks_)
                 {
-                    eval_context<Json> new_context{ context.temp_storage_, context.variables_ };
-                    resultp->try_emplace(item.key, json_const_pointer_arg, evaluate_tokens(val, item.tokens, new_context, ec));
+                    resultp->try_emplace(item.key, const_json_ptr_arg, &evaluate_tokens(val, item.tokens, context, ec));
                 }
 
                 return *resultp;
+            }
+        };
+
+        class lexical_scoped_expression : public basic_expression
+        {
+        public:
+            expression_type* bindings_;
+            std::vector<token<Json>> toks_;
+
+            lexical_scoped_expression(expression_type* bindings, std::vector<token<Json>>&& toks)
+                : basic_expression(), bindings_(bindings), toks_(std::move(toks))
+            {}
+
+            reference evaluate(reference val, eval_context<Json>& context, std::error_code& ec) const override
+            {
+                JSONCONS_ASSERT(bindings_);
+
+                eval_context<Json> new_context{ context.temp_storage_, context.variables_ };
+                bindings_->evaluate(val, new_context, ec);
+                reference rhs = evaluate_tokens(val, toks_, new_context, ec);
+                return rhs;
             }
         };
 
@@ -3173,8 +3324,30 @@ namespace detail {
 
             reference evaluate(reference val, eval_context<Json>& context, std::error_code& ec) const override
             {
-                eval_context<Json> new_context{ context.temp_storage_, context.variables_ };
-                return *evaluate_tokens(val, toks_, new_context, ec);
+                return evaluate_tokens(val, toks_, context, ec);
+            }
+        };
+
+        class operation_expression final : public expression_type
+        {
+        private:
+            const operator_base<Json>* operator_;
+            std::vector<expression_type*> expressions_;
+        public:
+            operation_expression(operator_kind oper, const operator_base<Json>* operation)
+                : expression_type(oper, false), operator_(operation)
+            {
+            }
+
+            void add_expression(expression_type* expr) override
+            {
+                expressions_.emplace_back(expr);
+            }
+
+            reference evaluate(reference val, eval_context<Json>& context, std::error_code& ec) const override
+            {
+                JSONCONS_ASSERT(operator_);
+                return operator_->evaluate(val, expressions_, context, ec);
             }
         };
 
@@ -3198,7 +3371,7 @@ namespace detail {
 
             std::unordered_map<string_type,std::unique_ptr<function_base<Json>>,MyHash> custom_functions_;
             std::vector<std::unique_ptr<expr_base<Json>>> expr_storage_;
-            
+
         public:
 
             static_resources() = default;
@@ -3300,61 +3473,106 @@ namespace detail {
                 return it2->second.get();
             }
 
-            const unary_operator<Json>* get_not_operator() const
+            const operator_base<Json>* get_not_operator() const
             {
                 static const not_expression not_oper;
 
                 return &not_oper;
             }
 
-            const binary_operator<Json>* get_or_operator() const
+            const operator_base<Json>* get_or_operator() const
             {
                 static const or_operator or_oper;
 
                 return &or_oper;
             }
 
-            const binary_operator<Json>* get_and_operator() const
+            const operator_base<Json>* get_and_operator() const
             {
                 static const and_operator and_oper;
 
                 return &and_oper;
             }
 
-            const binary_operator<Json>* get_eq_operator() const
+            const operator_base<Json>* get_eq_operator() const
             {
                 static const eq_operator eq_oper;
                 return &eq_oper;
             }
 
-            const binary_operator<Json>* get_ne_operator() const
+            const operator_base<Json>* get_ne_operator() const
             {
                 static const ne_operator ne_oper;
                 return &ne_oper;
             }
 
-            const binary_operator<Json>* get_lt_operator() const
+            const operator_base<Json>* get_lt_operator() const
             {
                 static const lt_operator lt_oper;
                 return &lt_oper;
             }
 
-            const binary_operator<Json>* get_lte_operator() const
+            const operator_base<Json>* get_lte_operator() const
             {
                 static const lte_operator lte_oper;
                 return &lte_oper;
             }
 
-            const binary_operator<Json>* get_gt_operator() const
+            const operator_base<Json>* get_gt_operator() const
             {
                 static const gt_operator gt_oper;
                 return &gt_oper;
             }
 
-            const binary_operator<Json>* get_gte_operator() const
+            const operator_base<Json>* get_gte_operator() const
             {
                 static const gte_operator gte_oper;
                 return &gte_oper;
+            }
+
+            expression_type* create_not_operation()
+            {
+                return create_expression(operation_expression(operator_kind::not_op, get_not_operator()));
+            }
+
+            expression_type* create_or_operation()
+            {
+                return create_expression(operation_expression(operator_kind::or_op, get_or_operator()));
+            }
+
+            expression_type* create_and_operation()
+            {
+                return create_expression(operation_expression(operator_kind::and_op, get_and_operator()));
+            }
+
+            expression_type* create_eq_operation()
+            {
+                return create_expression(operation_expression(operator_kind::eq_op, get_eq_operator()));
+            }
+
+            expression_type* create_ne_operation()
+            {
+                return create_expression(operation_expression(operator_kind::ne_op, get_ne_operator()));
+            }
+
+            expression_type* create_lt_operation()
+            {
+                return create_expression(operation_expression(operator_kind::lt_op, get_lt_operator()));
+            }
+
+            expression_type* create_lte_operation()
+            {
+                return create_expression(operation_expression(operator_kind::lte_op, get_lte_operator()));
+            }
+
+            expression_type* create_gt_operation()
+            {
+                return create_expression(operation_expression(operator_kind::gt_op, get_gt_operator()));
+            }
+
+            expression_type* create_gte_operation()
+            {
+                return create_expression(operation_expression(operator_kind::gte_op, get_gte_operator()));
             }
         };
 
@@ -3420,7 +3638,7 @@ namespace detail {
                 }
                 std::vector<std::unique_ptr<Json>> temp_storage;
                 eval_context<Json> context{temp_storage};
-                return deep_copy(*evaluate_tokens(doc, output_stack_, context, ec));
+                return Json(evaluate_tokens(doc, output_stack_, context, ec));
             }
 
             Json evaluate(reference doc, 
@@ -3438,7 +3656,7 @@ namespace detail {
                     context.set_variable(param.first, param.second);
                 }
 
-                return deep_copy(*evaluate_tokens(doc, output_stack_, context, ec));
+                return Json(evaluate_tokens(doc, output_stack_, context, ec));
             }
         };
     public:
@@ -3448,6 +3666,7 @@ namespace detail {
         const char_type* input_end_{nullptr};
         const char_type* p_{nullptr};
         std::vector<token<Json>> operator_stack_;
+        std::vector<std::size_t> paren_starts_;
 
     public:
         jmespath_evaluator()
@@ -3471,7 +3690,6 @@ namespace detail {
             std::error_code& ec)
         {
             static_resources resources{funcs};
-            std::vector<expression_context<Json>> context_stack;
             std::vector<expr_state> state_stack;
             std::vector<token<Json>> output_stack;
             string_type key_buffer;
@@ -3481,7 +3699,7 @@ namespace detail {
             string_type buffer;
             uint32_t cp = 0;
             uint32_t cp2 = 0;
-     
+
             begin_input_ = path;
             input_end_ = path + length;
             p_ = begin_input_;
@@ -3489,7 +3707,7 @@ namespace detail {
             slice slic{};
 
             bool done = false;
-            while (p_ < input_end_ && !done)
+            while (p_ < input_end_ && !done && !state_stack.empty())
             {
                 switch (state_stack.back())
                 {
@@ -3497,7 +3715,6 @@ namespace detail {
                     {
                         state_stack.back() = expr_state::rhs_expression;
                         state_stack.push_back(expr_state::lhs_expression);
-                        context_stack.push_back(expression_context<Json>{});
                         break;
                     }
                     case expr_state::rhs_expression:
@@ -3546,17 +3763,21 @@ namespace detail {
                                 break;
                             case ')':
                             {
-                                state_stack.pop_back();
-                                JSONCONS_ASSERT(!context_stack.empty());
-                                context_stack.pop_back();
+                                if (state_stack.size() > 1)
+                                {
+                                    state_stack.pop_back();
+                                }
+                                else
+                                {
+                                    ec = jmespath_errc::unbalanced_parentheses;
+                                    return jmespath_expression{};
+                                }
                                 break;
                             }
                             default:
                                 if (state_stack.size() > 1) 
                                 {
                                     state_stack.pop_back();
-                                    JSONCONS_ASSERT(!context_stack.empty());
-                                    context_stack.pop_back();
                                 }
                                 else
                                 {
@@ -3604,7 +3825,7 @@ namespace detail {
                         break;
                     case expr_state::substitute_variable:
                     {
-                        push_token(token<Json>{variable_binding_arg, buffer},
+                        push_token(token<Json>{variable_ref_arg, buffer},
                             resources, output_stack, ec);
                         if (JSONCONS_UNLIKELY(ec))
                         {
@@ -3656,19 +3877,19 @@ namespace detail {
                             {
                                 ++p_;
                                 ++column_;
+                                paren_starts_.push_back(output_stack.size());
                                 push_token(lparen_arg, resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.back() = expr_state::expect_rparen;
                                 state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
-                                context_stack.push_back(expression_context<Json>{});
                                 break;
                             }
                             case '!':
                             {
                                 ++p_;
                                 ++column_;
-                                push_token(token<Json>(resources.get_not_operator()), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_not_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 break;
                             }
@@ -3787,7 +4008,6 @@ namespace detail {
                                 state_stack.push_back(expr_state::expression_type);
                                 state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
-                                context_stack.push_back(expression_context<Json>{});
                                 ++p_;
                                 ++column_;
                                 break;
@@ -3796,64 +4016,34 @@ namespace detail {
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
-                                context_stack.push_back(expression_context<Json>{});
                                 break;
                         }
                         break;
+                    case expr_state::lexical_scoped_expression:
+                        push_token(end_in_arg, resources, output_stack, ec);
+                        if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
+                        state_stack.pop_back();
+                        break;
                     case expr_state::expect_in_or_comma:
                     {
-                        //std::cout << "expr_state::expect_in_or_comma\n";
                         advance_past_space_character();
                         if (*p_ == ',')
                         {
-                            std::vector<token<Json>> toks;
-                            for (std::size_t i = context_stack.back().end_index; i < output_stack.size(); ++i)
-                            {
-                                toks.push_back(std::move(output_stack[i]));
-                            }
-                            output_stack.erase(output_stack.begin() + context_stack.back().end_index, output_stack.end());
-                            JSONCONS_ASSERT(!toks.empty());
-                            if (toks.front().type() != token_kind::literal)
-                            {
-                                toks.emplace(toks.begin(), current_node_arg);
-                            }
-                            push_token(token<Json>{ context_stack.back().variable_ref, 
-                                resources.create_expression(variable_expression(std::move(toks))) },
-                                resources, output_stack, ec);
-                            if (JSONCONS_UNLIKELY(ec))
-                            {
-                                return jmespath_expression{};
-                            }
-
+                            push_token(token<Json>(separator_arg), resources, output_stack, ec);
+                            if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
                             state_stack.back() = expr_state::variable_binding;
                             ++p_;
                             ++column_;
                         }
                         else if (*p_ == 'i' && (p_ + 1) < input_end_ && *(p_ + 1) == 'n')
                         {
+                            push_token(begin_in_arg, resources, output_stack, ec);
+                            if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
+                            state_stack.back() = expr_state::lexical_scoped_expression;
+                            state_stack.push_back(expr_state::rhs_expression);
+                            state_stack.push_back(expr_state::lhs_expression);
                             p_ += 2;
                             column_ += 2;
-
-                            std::vector<token<Json>> toks;
-                            for (std::size_t i = context_stack.back().end_index; i < output_stack.size(); ++i)
-                            {
-                                toks.push_back(std::move(output_stack[i]));
-                            }
-                            output_stack.erase(output_stack.begin() + context_stack.back().end_index, output_stack.end());
-                            JSONCONS_ASSERT(!toks.empty());
-                            if (toks.front().type() != token_kind::literal)
-                            {
-                                toks.emplace(toks.begin(), current_node_arg);
-                            }
-                            push_token(token<Json>{ context_stack.back().variable_ref, 
-                                resources.create_expression(variable_expression(std::move(toks))) },
-                                resources, output_stack, ec);
-                            if (JSONCONS_UNLIKELY(ec))
-                            {
-                                return jmespath_expression{};
-                            }
-
-                            state_stack.pop_back(); // pop expect_in_or_comma
                         }
                         else
                         {
@@ -3872,14 +4062,14 @@ namespace detail {
                             {
                                 ++p_;
                                 ++column_;
-                                
-                                context_stack.back().end_index = output_stack.size();
-                                context_stack.back().variable_ref = buffer;
+
+                                push_token(token<Json>(variable_arg, buffer), resources, output_stack, ec);
+                                if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
+                                buffer.clear();
+
                                 state_stack.back() = expr_state::expect_in_or_comma;
                                 state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
-                                context_stack.push_back(expression_context<Json>{});
-                                buffer.clear();
                                 break;
                             }
                             default:
@@ -3894,7 +4084,6 @@ namespace detail {
                         break;
                     case expr_state::variable_binding:
                     {
-                        //std::cout << "expr_state::variable_binding\n";
                         switch (*p_)
                         {
                             case ' ':case '\t':case '\r':case '\n':
@@ -3964,8 +4153,8 @@ namespace detail {
                             {
                                 if (buffer.size() == 3 && buffer[0] == 'l' && buffer[1] == 'e' && buffer[2] == 't')
                                 {
-                                    state_stack.back() = expr_state::lhs_expression;
-                                    state_stack.push_back(expr_state::variable_binding);
+                                    push_token(begin_let_arg, resources, output_stack, ec);
+                                    state_stack.back() = expr_state::variable_binding;
                                     buffer.clear();
                                 }
                                 else
@@ -3994,7 +4183,6 @@ namespace detail {
                                 break;
                             case ',':
                                 push_token(lparen_arg, resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.push_back(expr_state::expression_or_expression_type);
                                 ++p_;
@@ -4010,7 +4198,8 @@ namespace detail {
                                 break;
                             }
                             default:
-                                break;
+                                ec = jmespath_errc::syntax_error;
+                                return jmespath_expression{};
                         }
                         break;
 
@@ -4189,6 +4378,11 @@ namespace detail {
                             ++column_;
                             state_stack.back() = expr_state::escape_expect_surrogate_pair1;
                         }
+                        else if (JSONCONS_UNLIKELY(unicode_traits::is_low_surrogate(cp)))
+                        {
+                            ec = jmespath_errc::invalid_codepoint;
+                            return jmespath_expression{};
+                        }
                         else
                         {
                             unicode_traits::convert(&cp, 1, buffer);
@@ -4260,6 +4454,11 @@ namespace detail {
                         {
                             return jmespath_expression{};
                         }
+                        if (JSONCONS_UNLIKELY(!unicode_traits::is_low_surrogate(cp2)))
+                        {
+                            ec = jmespath_errc::invalid_codepoint;
+                            return jmespath_expression{};
+                        }
                         uint32_t codepoint = 0x10000 + ((cp & 0x3FF) << 10) + (cp2 & 0x3FF);
                         unicode_traits::convert(&codepoint, 1, buffer);
                         state_stack.pop_back();
@@ -4298,7 +4497,7 @@ namespace detail {
                             case '`':
                             {
                                 json_decoder<Json> decoder;
-                                basic_json_reader<char_type,string_source<char_type>> reader(buffer, decoder);
+                                basic_json_reader<char_type,chars_source<char_type>> reader(buffer, decoder);
                                 std::error_code parse_ec;
                                 reader.read(parse_ec);
                                 if (parse_ec)
@@ -4393,7 +4592,6 @@ namespace detail {
                                 state_stack.back() = expr_state::filter;
                                 state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
-                                context_stack.push_back(expression_context<Json>{});
                                 ++p_;
                                 ++column_;
                                 break;
@@ -4431,9 +4629,8 @@ namespace detail {
                                     push_token(token<Json>(begin_multi_select_list_arg), resources, output_stack, ec);
                                     if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                     state_stack.back() = expr_state::multi_select_list;
-                                    state_stack.push_back(expr_state::rhs_expression);                                
-                                    state_stack.push_back(expr_state::lhs_expression);                                
-                                    context_stack.push_back(expression_context<Json>{});
+                                    state_stack.push_back(expr_state::rhs_expression);
+                                    state_stack.push_back(expr_state::lhs_expression);
                                 }
                                 break;
                             case ']': // []
@@ -4448,7 +4645,6 @@ namespace detail {
                                 state_stack.back() = expr_state::multi_select_list;
                                 state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
-                                context_stack.push_back(expression_context<Json>{});
                                 break;
                         }
                         break;
@@ -4475,24 +4671,13 @@ namespace detail {
                                 state_stack.back() = expr_state::multi_select_list;
                                 state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
-                                context_stack.push_back(expression_context<Json>{});
                                 break;
                         }
                         break;
 
                     case expr_state::multi_select_hash:
-                        switch(*p_)
-                        {
-                            case '*':
-                            case ']':
-                            case '?':
-                            case ':':
-                            case '-':case '0':case '1':case '2':case '3':case '4':case '5':case '6':case '7':case '8':case '9':
-                                break;
-                            default:
-                                state_stack.back() = expr_state::key_val_expr;
-                                break;
-                        }
+                        state_stack.back() = expr_state::expect_rbrace;
+                        state_stack.push_back(expr_state::key_val_expr);
                         break;
 
                     case expr_state::index_or_slice_expression:
@@ -4698,16 +4883,14 @@ namespace detail {
                         switch(*p_)
                         {
                             case '=':
-                                push_token(token<Json>(resources.get_lte_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_lte_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back();
                                 ++p_;
                                 ++column_;
                                 break;
                             default:
-                                push_token(token<Json>(resources.get_lt_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_lt_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back();
                                 break;
@@ -4719,16 +4902,14 @@ namespace detail {
                         switch(*p_)
                         {
                             case '=':
-                                push_token(token<Json>(resources.get_gte_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_gte_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back(); 
                                 ++p_;
                                 ++column_;
                                 break;
                             default:
-                                push_token(token<Json>(resources.get_gt_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_gt_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back(); 
                                 break;
@@ -4740,8 +4921,7 @@ namespace detail {
                         switch(*p_)
                         {
                             case '=':
-                                push_token(token<Json>(resources.get_eq_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_eq_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back(); 
                                 ++p_;
@@ -4758,8 +4938,7 @@ namespace detail {
                         switch(*p_)
                         {
                             case '=':
-                                push_token(token<Json>(resources.get_ne_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_ne_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back(); 
                                 ++p_;
@@ -4794,8 +4973,7 @@ namespace detail {
                         switch(*p_)
                         {
                             case '|':
-                                push_token(token<Json>(resources.get_or_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_or_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back(); 
                                 ++p_;
@@ -4814,8 +4992,7 @@ namespace detail {
                         switch(*p_)
                         {
                             case '&':
-                                push_token(token<Json>(resources.get_and_operator()), resources, output_stack, ec);
-                                push_token(token<Json>(current_node_arg), resources, output_stack, ec);
+                                push_token(token<Json>(operation_arg, resources.create_and_operation()), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
                                 state_stack.pop_back(); // expect_and
                                 ++p_;
@@ -4835,9 +5012,9 @@ namespace detail {
                                 advance_past_space_character();
                                 break;
                             case ',':
-                                JSONCONS_ASSERT(!context_stack.empty());
                                 push_token(token<Json>(separator_arg), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
+                                state_stack.push_back(expr_state::rhs_expression);
                                 state_stack.push_back(expr_state::lhs_expression);
                                 ++p_;
                                 ++column_;
@@ -4906,16 +5083,7 @@ namespace detail {
                             case ',':
                                 push_token(token<Json>(separator_arg), resources, output_stack, ec);
                                 if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
-                                state_stack.back() = expr_state::key_val_expr; 
-                                ++p_;
-                                ++column_;
-                                break;
-                            case '[':
-                            case '{':
-                                state_stack.push_back(expr_state::lhs_expression);
-                                break;
-                            case '.':
-                                state_stack.push_back(expr_state::sub_expression);
+                                state_stack.push_back(expr_state::key_val_expr); 
                                 ++p_;
                                 ++column_;
                                 break;
@@ -4942,7 +5110,7 @@ namespace detail {
                                 advance_past_space_character();
                                 break;
                             case ':':
-                                state_stack.back() = expr_state::expect_rbrace;
+                                state_stack.back() = expr_state::rhs_expression;
                                 state_stack.push_back(expr_state::lhs_expression);
                                 ++p_;
                                 ++column_;
@@ -4968,33 +5136,32 @@ namespace detail {
                 {
                     case expr_state::rhs_expression:
                         state_stack.pop_back();
-                        JSONCONS_ASSERT(!context_stack.empty());
-                        context_stack.pop_back();
                         break;
                     case expr_state::substitute_variable:
                     {
-                        push_token(token<Json>{variable_binding_arg, buffer},
-                            resources, output_stack, ec);
-                        if (JSONCONS_UNLIKELY(ec))
-                        {
-                            return jmespath_expression{};
-                        }
+                        push_token(token<Json>{variable_ref_arg, buffer}, resources, output_stack, ec);
+                        if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
                         buffer.clear();
                         state_stack.pop_back();
                         break;
                     }
                     case expr_state::val_expr:
                         push_token(resources.create_expression(identifier_selector(buffer)), resources, output_stack, ec);
-                        if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
+                        if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
                         state_stack.pop_back(); 
                         break;
                     case expr_state::identifier_or_function_expr:
                         push_token(resources.create_expression(identifier_selector(buffer)), resources, output_stack, ec);
-                        if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
+                        if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
                         state_stack.pop_back(); 
                         break;
                     case expr_state::unquoted_string: 
                         state_stack.pop_back(); 
+                        break;
+                    case expr_state::lexical_scoped_expression:
+                        push_token(end_in_arg, resources, output_stack, ec);
+                        if (JSONCONS_UNLIKELY(ec)) { return jmespath_expression{}; }
+                        state_stack.pop_back();
                         break;
                     default:
                         ec = jmespath_errc::syntax_error;
@@ -5010,14 +5177,10 @@ namespace detail {
             }
 
             state_stack.pop_back();
-            JSONCONS_ASSERT(!context_stack.empty());
-            context_stack.pop_back();
             
             push_token(end_of_expression_arg, resources, output_stack, ec);
             if (JSONCONS_UNLIKELY(ec)) {return jmespath_expression{};}
 
-            JSONCONS_ASSERT(context_stack.empty());
-            
             if (output_stack.front().type() != token_kind::literal)
             {
                 output_stack.insert(output_stack.begin(), token<Json>{current_node_arg});
@@ -5054,11 +5217,41 @@ namespace detail {
             }
         }
 
-        void unwind_rparen(std::vector<token<Json>>& output_stack, std::error_code& ec)
+        std::vector<token<Json>> unwind_roperator(std::vector<token<Json>>& output_stack, const token<Json>& op)
+        {
+            std::vector<token<Json>> toks;
+            auto it = output_stack.rbegin();
+            while (it != output_stack.rend() && ((*it).is_operator()
+                || op.precedence_level() > (*it).precedence_level()
+                || (op.precedence_level() == (*it).precedence_level() && op.is_right_associative())))
+            {
+                toks.emplace_back(std::move(*it));
+                ++it;
+            }
+
+            if (toks.empty()) {
+                return toks;
+            }
+
+            if (toks.back().type() != token_kind::literal)
+            {
+                toks.emplace_back(current_node_arg);
+            }
+            std::reverse(toks.begin(), toks.end());
+            output_stack.erase(it.base(), output_stack.end());
+            return toks;
+        }
+
+        void unwind_rparen(static_resources& resources, std::vector<token<Json>>& output_stack, std::error_code& ec)
         {
             auto it = operator_stack_.rbegin();
             while (it != operator_stack_.rend() && !(*it).is_lparen())
             {
+                if ((*it).is_operator()) {
+                    auto rhs = unwind_roperator(output_stack, *it);
+                    JSONCONS_ASSERT(!rhs.empty());
+                    (*it).expression_->add_expression(resources.create_expression(function_expression(std::move(rhs))));
+                }
                 output_stack.push_back(std::move(*it));
                 ++it;
             }
@@ -5082,7 +5275,7 @@ namespace detail {
             {
                 case token_kind::end_filter:
                 {
-                    unwind_rparen(output_stack, ec);
+                    unwind_rparen(resources, output_stack, ec);
                     std::vector<token<Json>> toks;
                     auto it = output_stack.rbegin();
                     while (it != output_stack.rend() && (*it).type() != token_kind::begin_filter)
@@ -5117,7 +5310,7 @@ namespace detail {
                 }
                 case token_kind::end_multi_select_list:
                 {
-                    unwind_rparen(output_stack, ec);
+                    unwind_rparen(resources, output_stack, ec);
                     std::vector<std::vector<token<Json>>> vals;
                     auto it = output_stack.rbegin();
                     while (it != output_stack.rend() && (*it).type() != token_kind::begin_multi_select_list)
@@ -5161,7 +5354,7 @@ namespace detail {
                 }
                 case token_kind::end_multi_select_hash:
                 {
-                    unwind_rparen(output_stack, ec);
+                    unwind_rparen(resources, output_stack, ec);
                     std::vector<key_tokens> key_toks;
                     auto it = output_stack.rbegin();
                     while (it != output_stack.rend() && (*it).type() != token_kind::begin_multi_select_hash)
@@ -5209,6 +5402,7 @@ namespace detail {
                 }
                 case token_kind::end_expression_type:
                 {
+                    unwind_rparen(resources, output_stack, ec);
                     std::vector<token<Json>> toks;
                     auto it = output_stack.rbegin();
                     while (it != output_stack.rend() && (*it).type() != token_kind::begin_expression_type)
@@ -5232,9 +5426,66 @@ namespace detail {
                 case token_kind::variable:
                     output_stack.push_back(std::move(tok));
                     break;
-                case token_kind::variable_binding:
+                case token_kind::begin_in:
+                {
+                    unwind_rparen(resources, output_stack, ec);
+                    std::vector<key_tokens> key_toks;
+                    auto it = output_stack.rbegin();
+                    while (it != output_stack.rend() && (*it).type() != token_kind::begin_let)
+                    {
+                        std::vector<token<Json>> toks;
+                        do
+                        {
+                            toks.emplace_back(std::move(*it));
+                            ++it;
+                        } while (it != output_stack.rend() && (*it).type() != token_kind::variable);
+                        JSONCONS_ASSERT((*it).is_variable());
+                        auto key = std::move((*it).key_);
+                        ++it;
+                        if ((*it).type() == token_kind::separator)
+                        {
+                            ++it;
+                        }
+                        if (toks.back().type() != token_kind::literal)
+                        {
+                            toks.emplace_back(current_node_arg);
+                        }
+                        std::reverse(toks.begin(), toks.end());
+                        key_toks.emplace_back(std::move(key), std::move(toks));
+                    }
+                    JSONCONS_ASSERT(it != output_stack.rend());
+                    std::reverse(key_toks.begin(), key_toks.end());
+                    ++it;
+                    output_stack.erase(it.base(), output_stack.end());
+
+                    output_stack.push_back(resources.create_expression(variable_bindings(std::move(key_toks))));
                     output_stack.push_back(std::move(tok));
+                    operator_stack_.emplace_back(token<Json>(lparen_arg));
                     break;
+                }
+                case token_kind::end_in:
+                {
+                    unwind_rparen(resources, output_stack, ec);
+                    std::vector<token<Json>> toks;
+                    auto it = output_stack.rbegin();
+                    while (it != output_stack.rend() && (*it).type() != token_kind::begin_in)
+                    {
+                        toks.emplace_back(std::move(*it));
+                        ++it;
+                    }
+                    JSONCONS_ASSERT(it != output_stack.rend());
+                    if (toks.back().type() != token_kind::literal)
+                    {
+                        toks.emplace_back(current_node_arg);
+                    }
+                    std::reverse(toks.begin(), toks.end());
+                    ++it;
+                    auto bindings = std::move(*it);
+                    ++it;
+                    output_stack.erase(it.base(), output_stack.end());
+                    output_stack.push_back(resources.create_expression(lexical_scoped_expression(bindings.expression_, std::move(toks))));
+                    break;
+                }
                 case token_kind::literal:
                     if (!output_stack.empty() && output_stack.back().type() == token_kind::current_node)
                     {
@@ -5259,12 +5510,31 @@ namespace detail {
                     break;
                 case token_kind::rparen:
                     {
-                        unwind_rparen(output_stack, ec);
+                        JSONCONS_ASSERT(!paren_starts_.empty());
+                        std::size_t start = paren_starts_.back();
+                        paren_starts_.pop_back();
+                        JSONCONS_ASSERT(start <= output_stack.size());
+                        // A pipe sets the current node for every token after it, so a
+                        // parenthesized expression holding one is wrapped up on its own.
+                        bool has_pipe = std::any_of(output_stack.begin() + start, output_stack.end(),
+                            [](const token<Json>& t) { return t.type() == token_kind::pipe; });
+                        unwind_rparen(resources, output_stack, ec);
+                        if (has_pipe && !ec)
+                        {
+                            std::vector<token<Json>> toks(std::make_move_iterator(output_stack.begin() + start),
+                                std::make_move_iterator(output_stack.end()));
+                            output_stack.erase(output_stack.begin() + start, output_stack.end());
+                            if (toks.front().type() != token_kind::literal)
+                            {
+                                toks.insert(toks.begin(), token<Json>(current_node_arg));
+                            }
+                            output_stack.push_back(resources.create_expression(function_expression(std::move(toks))));
+                        }
                         break;
                     }
                 case token_kind::end_function:
                     {
-                        unwind_rparen(output_stack, ec);
+                        unwind_rparen(resources, output_stack, ec);
                         std::vector<token<Json>> toks;
                         auto it = output_stack.rbegin();
                         std::size_t arg_count = 0;
@@ -5273,6 +5543,10 @@ namespace detail {
                             if ((*it).type() == token_kind::argument)
                             {
                                 ++arg_count;
+                                if (!toks.empty() && toks.back().type() != token_kind::literal)
+                                {
+                                    toks.emplace_back(current_node_arg);
+                                }
                             }
                             toks.emplace_back(std::move(*it));
                             ++it;
@@ -5321,56 +5595,73 @@ namespace detail {
                         auto it = operator_stack_.rbegin();
                         while (it != operator_stack_.rend())
                         {
+                            if (it->is_operator()) {
+                                auto rhs = unwind_roperator(output_stack, *it);
+                                JSONCONS_ASSERT(!rhs.empty());
+                                it->expression_->add_expression(resources.create_expression(function_expression(std::move(rhs))));
+                            }
                             output_stack.push_back(std::move(*it));
                             ++it;
                         }
                         operator_stack_.clear();
                         break;
                     }
-                case token_kind::unary_operator:
-                case token_kind::binary_operator:
+                case token_kind::operation:
                 {
-                    if (operator_stack_.empty() || operator_stack_.back().is_lparen())
-                    {
-                        operator_stack_.emplace_back(std::move(tok));
-                    }
-                    else if (tok.precedence_level() < operator_stack_.back().precedence_level()
-                             || (tok.precedence_level() == operator_stack_.back().precedence_level() && tok.is_right_associative()))
-                    {
-                        operator_stack_.emplace_back(std::move(tok));
-                    }
-                    else
+                    if (!operator_stack_.empty())
                     {
                         auto it = operator_stack_.rbegin();
                         while (it != operator_stack_.rend() && (*it).is_operator()
                                && (tok.precedence_level() > (*it).precedence_level()
-                             || (tok.precedence_level() == (*it).precedence_level() && tok.is_right_associative())))
+                                   || (tok.precedence_level() == (*it).precedence_level() && !tok.is_right_associative())))
                         {
+                            auto rhs = unwind_roperator(output_stack, *it);
+                            JSONCONS_ASSERT(!rhs.empty());
+                            it->expression_->add_expression(resources.create_expression(function_expression(std::move(rhs))));
                             output_stack.push_back(std::move(*it));
                             ++it;
                         }
 
-                        operator_stack_.erase(it.base(),operator_stack_.end());
-                        operator_stack_.emplace_back(std::move(tok));
+                        operator_stack_.erase(it.base(), operator_stack_.end());
                     }
+                    std::vector<token<Json>> lhs;
+                    auto it = output_stack.rbegin();
+                    while (it != output_stack.rend() && ((*it).is_operator()
+                        || tok.precedence_level() > (*it).precedence_level()
+                        || (tok.precedence_level() == (*it).precedence_level() && !tok.is_right_associative())))
+                    {
+                        lhs.emplace_back(std::move(*it));
+                        ++it;
+                    }
+                    if (lhs.empty()) {
+                        operator_stack_.emplace_back(std::move(tok));
+                        break;
+                    }
+                    if (lhs.back().type() != token_kind::literal)
+                    {
+                        lhs.emplace_back(current_node_arg);
+                    }
+                    std::reverse(lhs.begin(), lhs.end());
+                    output_stack.erase(it.base(), output_stack.end());
+
+                    JSONCONS_ASSERT(tok.expression_);
+                    tok.expression_->add_expression(resources.create_expression(function_expression(std::move(lhs))));
+
+                    operator_stack_.emplace_back(std::move(tok));
                     break;
                 }
                 case token_kind::separator:
                 {
-                    unwind_rparen(output_stack, ec);
+                    unwind_rparen(resources, output_stack, ec);
                     output_stack.push_back(std::move(tok));
                     operator_stack_.emplace_back(token<Json>(lparen_arg));
                     break;
                 }
                 case token_kind::begin_filter:
-                    output_stack.push_back(std::move(tok));
-                    operator_stack_.emplace_back(token<Json>(lparen_arg));
-                    break;
                 case token_kind::begin_multi_select_list:
-                    output_stack.push_back(std::move(tok));
-                    operator_stack_.emplace_back(token<Json>(lparen_arg));
-                    break;
                 case token_kind::begin_multi_select_hash:
+                case token_kind::begin_expression_type:
+                case token_kind::begin_let:
                     output_stack.push_back(std::move(tok));
                     operator_stack_.emplace_back(token<Json>(lparen_arg));
                     break;
@@ -5378,16 +5669,33 @@ namespace detail {
                     output_stack.push_back(std::move(tok));
                     operator_stack_.emplace_back(token<Json>(lparen_arg));
                     break;
-                case token_kind::current_node:
+                case token_kind::pipe:
+                {
+                    // A pipe binds more loosely than every operator, so the operators
+                    // waiting for their right side end here.
+                    auto it = operator_stack_.rbegin();
+                    while (it != operator_stack_.rend() && (*it).is_operator())
+                    {
+                        auto rhs = unwind_roperator(output_stack, *it);
+                        if (rhs.empty())
+                        {
+                            break;
+                        }
+                        it->expression_->add_expression(resources.create_expression(function_expression(std::move(rhs))));
+                        output_stack.push_back(std::move(*it));
+                        ++it;
+                    }
+                    operator_stack_.erase(it.base(), operator_stack_.end());
                     output_stack.push_back(std::move(tok));
                     break;
+                }
+                case token_kind::current_node:
+                case token_kind::variable_ref:
                 case token_kind::key:
-                case token_kind::pipe:
-                case token_kind::begin_expression_type:
                     output_stack.push_back(std::move(tok));
                     break;
                 case token_kind::argument:
-                    unwind_rparen(output_stack, ec);
+                    unwind_rparen(resources, output_stack, ec);
                     output_stack.push_back(std::move(tok));
                     break;
                 case token_kind::lparen:

@@ -15,7 +15,7 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/utility/write_number.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 #include <jsoncons/json_encoder.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_visitor.hpp>
@@ -252,12 +252,12 @@ private:
         }
     }
 
-    void visit_flush() override
+    void visit_flush() final
     {
         sink_.flush();
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_object(semantic_tag, const ser_context&, std::error_code& ec) final
     {
         if (stack_.empty())
         {
@@ -336,7 +336,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_object(const ser_context&, std::error_code& ec) final
     {
         JSONCONS_ASSERT(!stack_.empty());
 
@@ -362,7 +362,7 @@ private:
                                 {
                                     first = false;
                                 }
-                                sink_.append(it->second.data(), it->second.length());
+                                write_column_name(it->second);
                             }
                         }
                         sink_.append(line_delimiter_.data(), line_delimiter_.length());
@@ -397,7 +397,7 @@ private:
                             {
                                 sink_.push_back(field_delimiter_);
                             }
-                            sink_.append(it->second.data(), it->second.length());
+                            write_column_name(it->second);
                             first = false;
                         }
                     }
@@ -487,7 +487,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_begin_array(semantic_tag, const ser_context&, std::error_code& ec) final
     {
         if (stack_.empty())
         {
@@ -516,7 +516,7 @@ private:
                 {
                     string_type str{alloc_};
                     str.push_back('/');
-                    jsoncons::from_integer(index, str);
+                    jsoncons::append_to_string(index, str);
                     column_paths_.emplace_back(str);
                     column_path_value_map_.emplace(str, string_type{alloc_});
                     column_path_name_map_.emplace(std::move(str), item);
@@ -618,7 +618,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_end_array(const ser_context&, std::error_code& ec) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         
@@ -642,7 +642,7 @@ private:
                                 {
                                     sink_.push_back(field_delimiter_);
                                 }
-                                sink_.append(it->second.data(), it->second.length());
+                                write_column_name(it->second);
                                 ++col;
                             }
                         }
@@ -704,7 +704,7 @@ private:
                                 {
                                     sink_.push_back(field_delimiter_);
                                 }
-                                sink_.append(it->second.data(), it->second.length());
+                                write_column_name(it->second);
                                 ++col;
                             }
                         }
@@ -750,7 +750,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_key(const string_view_type& name, const ser_context&, std::error_code&) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         switch (stack_.back().item_kind_)
@@ -802,7 +802,7 @@ private:
     {
         stack_.back().column_path_ = parent(stack_).column_path_;
         stack_.back().column_path_.push_back('/');
-        jsoncons::from_integer(stack_.back().count_, stack_.back().column_path_);
+        jsoncons::append_to_string(stack_.back().count_, stack_.back().column_path_);
         if (stack_[0].count_ == 0)
         {
             if (!has_column_mapping_)
@@ -818,7 +818,7 @@ private:
         }
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_null(semantic_tag, const ser_context&, std::error_code&) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         switch (stack_.back().item_kind_)
@@ -888,7 +888,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_string(const string_view_type& sv, semantic_tag, const ser_context&, std::error_code&) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         switch (stack_.back().item_kind_)
@@ -962,7 +962,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_byte_string(const byte_string_view& b, 
                               semantic_tag tag, 
                               const ser_context& context,
-                              std::error_code& ec) override
+                              std::error_code& ec) final
     {
         JSONCONS_ASSERT(!stack_.empty());
 
@@ -1017,7 +1017,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_double(double val, 
                          semantic_tag, 
                          const ser_context& context,
-                         std::error_code& ec) override
+                         std::error_code& ec) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         switch (stack_.back().item_kind_)
@@ -1094,7 +1094,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_int64(int64_t val, 
                         semantic_tag, 
                         const ser_context&,
-                        std::error_code&) override
+                        std::error_code&) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         switch (stack_.back().item_kind_)
@@ -1167,7 +1167,7 @@ private:
     JSONCONS_VISITOR_RETURN_TYPE visit_uint64(uint64_t val, 
                       semantic_tag, 
                       const ser_context&,
-                      std::error_code&) override
+                      std::error_code&) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         switch (stack_.back().item_kind_)
@@ -1237,7 +1237,7 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
-    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool val, semantic_tag, const ser_context&, std::error_code&) override
+    JSONCONS_VISITOR_RETURN_TYPE visit_bool(bool val, semantic_tag, const ser_context&, std::error_code&) final
     {
         JSONCONS_ASSERT(!stack_.empty());
         switch (stack_.back().item_kind_)
@@ -1307,6 +1307,24 @@ private:
         JSONCONS_VISITOR_RETURN;
     }
 
+    void write_column_name(const string_type& name)
+    {
+        // Column names come from object keys, so they need the same minimal quoting as values
+        bool quote = quote_style_ != quote_style_kind::none &&
+            (name.find(field_delimiter_) != string_type::npos || name.find(quote_char_) != string_type::npos ||
+             name.find('\n') != string_type::npos || name.find('\r') != string_type::npos);
+        if (!quote)
+        {
+            sink_.append(name.data(), name.length());
+            return;
+        }
+        string_type buf{alloc_};
+        buf.push_back(quote_char_);
+        escape_string(name.data(), name.length(), quote_char_, quote_escape_char_, buf);
+        buf.push_back(quote_char_);
+        sink_.append(buf.data(), buf.length());
+    }
+
     void write_string_value(const string_view_type& value, string_type& str)
     {
         const char* s = value.data();
@@ -1315,7 +1333,8 @@ private:
         bool quote = false;
         if (quote_style_ == quote_style_kind::all || quote_style_ == quote_style_kind::nonnumeric ||
             (quote_style_ == quote_style_kind::minimal &&
-            (std::char_traits<CharT>::find(s, length, field_delimiter_) != nullptr || std::char_traits<CharT>::find(s, length, quote_char_) != nullptr)))
+            (std::char_traits<CharT>::find(s, length, field_delimiter_) != nullptr || std::char_traits<CharT>::find(s, length, quote_char_) != nullptr ||
+             std::char_traits<CharT>::find(s, length, '\n') != nullptr || std::char_traits<CharT>::find(s, length, '\r') != nullptr)))
         {
             quote = true;
             str.push_back(quote_char_);
@@ -1385,12 +1404,12 @@ private:
 
     void write_int64_value(int64_t val, string_type& str)
     {
-        jsoncons::from_integer(val,str);
+        jsoncons::append_to_string(val,str);
     }
 
     void write_uint64_value(uint64_t val, string_type& str)
     {
-        jsoncons::from_integer(val,str);
+        jsoncons::append_to_string(val,str);
     }
 
     void write_bool_value(bool val, string_type& str) 

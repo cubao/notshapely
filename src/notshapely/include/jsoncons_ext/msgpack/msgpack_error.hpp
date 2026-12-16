@@ -19,12 +19,14 @@ enum class msgpack_errc
     success = 0,
     unexpected_eof = 1,
     source_error,
-    invalid_utf8_text_string,
+    invalid_utf8,
     array_length_required,
     object_length_required,
     too_many_items,
     too_few_items,
     max_nesting_depth_exceeded,
+    unmatched_end_array,
+    unmatched_end_object,
     length_is_negative,
     invalid_timestamp,
     unknown_type
@@ -46,7 +48,7 @@ public:
                 return "Unexpected end of file";
             case msgpack_errc::source_error:
                 return "Source error";
-            case msgpack_errc::invalid_utf8_text_string:
+            case msgpack_errc::invalid_utf8:
                 return "Illegal UTF-8 encoding in text string";
             case msgpack_errc::array_length_required:
                 return "MessagePack encoder requires array length";
@@ -58,12 +60,16 @@ public:
                 return "Too few items were added to a MessagePack object or array";
             case msgpack_errc::max_nesting_depth_exceeded:
                 return "Data item nesting exceeds limit in options";
+            case msgpack_errc::unmatched_end_object:
+                return "Unmatched end object";
+            case msgpack_errc::unmatched_end_array:
+                return "Unmatched end array";
             case msgpack_errc::length_is_negative:
                 return "Request for the length of an array, map or string returned a negative result";
             case msgpack_errc::invalid_timestamp:
                 return "Invalid timestamp";
             case msgpack_errc::unknown_type:
-                return "An unknown type was found in the stream";
+                return "Unknown type in input";
             default:
                 return "Unknown MessagePack parser error";
         }

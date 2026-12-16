@@ -17,16 +17,18 @@
 #include <utility> // std::move
 #include <vector>
 #include <map>
+#include <set>
 
-#include <jsoncons/utility/write_number.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/utility/more_type_traits.hpp>
+#include <jsoncons/utility/string_utils.hpp>
 
 #include <jsoncons_ext/jsonpointer/jsonpointer_error.hpp>
 
 namespace jsoncons { 
 namespace jsonpointer {
-
+                         
     namespace detail {
 
     enum class pointer_state 
@@ -222,15 +224,10 @@ namespace jsonpointer {
             {
                 tokens.push_back(buffer);
             }
-            return basic_json_pointer(tokens);
+            return basic_json_pointer(std::move(tokens));
         }
 
         const std::vector<string_type>& tokens() const
-        {
-            return tokens_;
-        }
-
-        std::vector<string_type>& tokens() 
         {
             return tokens_;
         }
@@ -252,9 +249,17 @@ namespace jsonpointer {
             tokens_.clear();
         }
 
-        basic_json_pointer& append(const string_type& s) 
+        basic_json_pointer& append(const char_type* s) 
         {
             tokens_.push_back(s);
+            return *this;
+        }
+
+        template <typename StringViewLike>
+        typename std::enable_if<ext_traits::is_string_view_of<StringViewLike,char_type>::value,basic_json_pointer&>::type
+        append(const StringViewLike& s) 
+        {
+            tokens_.emplace_back(s.data(), s.size());
             return *this;
         }
 
@@ -263,16 +268,22 @@ namespace jsonpointer {
         append(IntegerType val)
         {
             string_type s;
-            jsoncons::from_integer(val, s);
+            jsoncons::append_to_string(val, s);
             tokens_.push_back(s);
 
             return *this;
         }
 
-        basic_json_pointer& operator/=(const string_type& s) 
+        basic_json_pointer& operator/=(const char_type* s) 
         {
-            tokens_.push_back(s);
-            return *this;
+            return append(s);
+        }
+
+        template <typename StringViewLike>
+        typename std::enable_if<ext_traits::is_string_view_like<StringViewLike>::value,basic_json_pointer&>::type
+        operator/=(const StringViewLike& s) 
+        {
+            return append(s);
         }
 
         template <typename IntegerType>
@@ -280,7 +291,7 @@ namespace jsonpointer {
         operator/=(IntegerType val)
         {
             string_type s;
-            jsoncons::from_integer(val, s);
+            jsoncons::append_to_string(val, s);
             tokens_.push_back(s);
 
             return *this;
@@ -353,7 +364,18 @@ namespace jsonpointer {
         }
 
         // Non-member functions
-        friend basic_json_pointer<CharT> operator/(const basic_json_pointer<CharT>& lhs, const string_type& rhs)
+        friend 
+        basic_json_pointer<CharT> operator/(const basic_json_pointer<CharT>& lhs, const char_type* rhs)
+        {
+            basic_json_pointer<CharT> p(lhs);
+            p /= rhs;
+            return p;
+        }
+
+        // Non-member functions
+        template <typename StringViewLike>
+        friend typename std::enable_if<ext_traits::is_string_view_like<StringViewLike>::value,basic_json_pointer>::type
+        operator/(const basic_json_pointer<CharT>& lhs, const StringViewLike& rhs)
         {
             basic_json_pointer<CharT> p(lhs);
             p /= rhs;
@@ -431,6 +453,18 @@ namespace jsonpointer {
 
     namespace detail {
 
+    // RFC 6901: an array index is "0" or digits without a leading zero
+    template <typename CharT>
+    bool to_array_index(const CharT* data, std::size_t length, std::size_t& index)
+    {
+        if (length > 1 && data[0] == '0')
+        {
+            return false;
+        }
+        auto result = jsoncons::dec_to_integer(data, length, index);
+        return static_cast<bool>(result);
+    }
+
     template <typename Json>
     const Json* resolve(const Json* current, const typename Json::string_view_type& buffer, std::error_code& ec)
     {
@@ -442,8 +476,7 @@ namespace jsonpointer {
                 return current;
             }
             std::size_t index{0};
-            auto result = jsoncons::dec_to_integer(buffer.data(), buffer.length(), index);
-            if (!result)
+            if (!to_array_index(buffer.data(), buffer.length(), index))
             {
                 ec = jsonpointer_errc::invalid_index;
                 return current;
@@ -483,8 +516,7 @@ namespace jsonpointer {
                 return current;
             }
             std::size_t index{0};
-            auto result = jsoncons::dec_to_integer(buffer.data(), buffer.length(), index);
-            if (!result)
+            if (!to_array_index(buffer.data(), buffer.length(), index))
             {
                 ec = jsonpointer_errc::invalid_index;
                 return current;
@@ -733,8 +765,7 @@ namespace jsonpointer {
             else
             {
                 std::size_t index{0};
-                auto result = jsoncons::dec_to_integer(buffer.data(), buffer.length(), index);
-                if (!result)
+                if (!detail::to_array_index(buffer.data(), buffer.length(), index))
                 {
                     ec = jsonpointer_errc::invalid_index;
                     return;
@@ -874,8 +905,7 @@ namespace jsonpointer {
             else
             {
                 std::size_t index{0};
-                auto result = jsoncons::dec_to_integer(buffer.data(), buffer.length(), index);
-                if (!result)
+                if (!detail::to_array_index(buffer.data(), buffer.length(), index))
                 {
                     ec = jsonpointer_errc::invalid_index;
                     return;
@@ -1019,8 +1049,7 @@ namespace jsonpointer {
             else
             {
                 std::size_t index{0};
-                auto result = jsoncons::dec_to_integer(buffer.data(), buffer.length(), index);
-                if (!result)
+                if (!detail::to_array_index(buffer.data(), buffer.length(), index))
                 {
                     ec = jsonpointer_errc::invalid_index;
                     return;
@@ -1128,8 +1157,7 @@ namespace jsonpointer {
             else
             {
                 std::size_t index{};
-                auto result = jsoncons::dec_to_integer(buffer.data(), buffer.length(), index);
-                if (!result)
+                if (!detail::to_array_index(buffer.data(), buffer.length(), index))
                 {
                     ec = jsonpointer_errc::invalid_index;
                     return;
@@ -1283,7 +1311,7 @@ namespace jsonpointer {
                     {
                         string_type key(parent_key);
                         key.push_back('/');
-                        jsoncons::from_integer(i,key);
+                        jsoncons::append_to_string(i,key);
                         flatten_(key, parent_value.at(i), result);
                     }
                 }
@@ -1409,6 +1437,30 @@ namespace jsonpointer {
     template <typename Json, typename Iterator>
     jsoncons::optional<Json> try_unflatten_array(Iterator first, Iterator last, std::size_t offset)
     {
+        // Decide whether this level is an array before unflattening any of it,
+        // otherwise a level that turns out to be an object is unflattened twice,
+        // and nested levels of numeric keys take exponential time.
+        std::set<std::size_t> indices;
+        for (auto it = first; it != last; ++it)
+        {
+            if (offset >= it->first.tokens().size())
+            {
+                return unflatten_object<Json,Iterator>(first, last, offset, unflatten_options{});
+            }
+            const auto& s = *(it->first.tokens().begin() + offset);
+            std::size_t n;
+            auto r = jsoncons::dec_to_integer(s.data(), s.size(), n);
+            if (r.ec != std::errc{})
+            {
+                return unflatten_object<Json,Iterator>(first, last, offset, unflatten_options{});
+            }
+            indices.insert(n);
+        }
+        if (!indices.empty() && *indices.rbegin() != indices.size() - 1)
+        {
+            return unflatten_object<Json,Iterator>(first, last, offset, unflatten_options{});
+        }
+
         std::map<std::size_t,Json> m;
 
         auto it = first;

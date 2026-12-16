@@ -11,9 +11,9 @@
 #include <memory>
 #include <string>
 
-#include <jsoncons/config/compiler_support.hpp>
-#include <jsoncons/utility/read_number.hpp>
-#include <jsoncons/utility/write_number.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
+#include <jsoncons/utility/number_readers.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/semantic_tag.hpp>
 
@@ -45,7 +45,7 @@ namespace jsonpath {
                     {
                         string_type key(parent_key);
                         key.push_back('[');
-                        jsoncons::from_integer(i,key);
+                        jsoncons::append_to_string(i,key);
                         key.push_back(']');
                         flatten_(key, parent_value.at(i), result);
                     }
@@ -278,31 +278,31 @@ namespace jsonpath {
                                 break;
                             case '\\': 
                                 buffer.push_back('\\');
-                                state = unflatten_state::double_quoted_name_state;
+                                state = unflatten_state::single_quoted_name_state;
                                 break;
                             case '/':
                                 buffer.push_back('/');
-                                state = unflatten_state::double_quoted_name_state;
+                                state = unflatten_state::single_quoted_name_state;
                                 break;
                             case 'b':
                                 buffer.push_back('\b');
-                                state = unflatten_state::double_quoted_name_state;
+                                state = unflatten_state::single_quoted_name_state;
                                 break;
                             case 'f':
                                 buffer.push_back('\f');
-                                state = unflatten_state::double_quoted_name_state;
+                                state = unflatten_state::single_quoted_name_state;
                                 break;
                             case 'n':
                                 buffer.push_back('\n');
-                                state = unflatten_state::double_quoted_name_state;
+                                state = unflatten_state::single_quoted_name_state;
                                 break;
                             case 'r':
                                 buffer.push_back('\r');
-                                state = unflatten_state::double_quoted_name_state;
+                                state = unflatten_state::single_quoted_name_state;
                                 break;
                             case 't':
                                 buffer.push_back('\t');
-                                state = unflatten_state::double_quoted_name_state;
+                                state = unflatten_state::single_quoted_name_state;
                                 break;
                             default:
                                 break;

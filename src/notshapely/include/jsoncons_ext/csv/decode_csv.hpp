@@ -12,10 +12,10 @@
 
 #include <jsoncons/allocator_set.hpp>
 #include <jsoncons/basic_json.hpp>
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/reflect/decode_traits.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/source.hpp>
 
 #include <jsoncons_ext/csv/csv_cursor.hpp>
@@ -26,12 +26,12 @@
 namespace jsoncons { 
 namespace csv {
 
-template <typename T,typename CharsLike>
+template <typename T,typename StringViewLike>
 typename std::enable_if<ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_sequence_of<CharsLike,typename T::char_type>::value,read_result<T>>::type 
-try_decode_csv(const CharsLike& s, const basic_csv_decode_options<typename CharsLike::value_type>& options = basic_csv_decode_options<typename CharsLike::value_type>())
+                        ext_traits::is_sequence_of<StringViewLike,typename T::char_type>::value,read_result<T>>::type 
+try_decode_csv(const StringViewLike& s, const basic_csv_decode_options<typename StringViewLike::value_type>& options = basic_csv_decode_options<typename StringViewLike::value_type>())
 {
-    using char_type = typename CharsLike::value_type;
+    using char_type = typename StringViewLike::value_type;
     using value_type = T;
     using result_type = read_result<value_type>;
 
@@ -39,7 +39,7 @@ try_decode_csv(const CharsLike& s, const basic_csv_decode_options<typename Chars
 
     json_decoder<T> decoder;
 
-    basic_csv_reader<char_type,jsoncons::string_source<char_type>> reader(s,decoder,options);
+    basic_csv_reader<char_type,jsoncons::chars_source<char_type>> reader(s,decoder,options);
     reader.read(ec);
     if (JSONCONS_UNLIKELY(ec))
     {
@@ -52,12 +52,12 @@ try_decode_csv(const CharsLike& s, const basic_csv_decode_options<typename Chars
     return result_type{decoder.get_result()};
 }
 
-template <typename T,typename CharsLike>
+template <typename T,typename StringViewLike>
 typename std::enable_if<!ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_char_sequence<CharsLike>::value,read_result<T>>::type 
-try_decode_csv(const CharsLike& s, const basic_csv_decode_options<typename CharsLike::value_type>& options = basic_csv_decode_options<typename CharsLike::value_type>())
+                        ext_traits::is_string_view_like<StringViewLike>::value,read_result<T>>::type 
+try_decode_csv(const StringViewLike& s, const basic_csv_decode_options<typename StringViewLike::value_type>& options = basic_csv_decode_options<typename StringViewLike::value_type>())
 {
-    using char_type = typename CharsLike::value_type;
+    using char_type = typename StringViewLike::value_type;
     using value_type = T;
     using result_type = read_result<value_type>;
 
@@ -69,7 +69,7 @@ try_decode_csv(const CharsLike& s, const basic_csv_decode_options<typename Chars
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(make_alloc_set(), cursor);
+    return reflect::decode_traits<T>::decode(make_alloc_set(), cursor);
 }
 
 template <typename T,typename CharT>
@@ -111,7 +111,7 @@ try_decode_csv(std::basic_istream<CharT>& is, const basic_csv_decode_options<Cha
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(make_alloc_set(), cursor);
+    return reflect::decode_traits<T>::decode(make_alloc_set(), cursor);
 }
 
 template <typename T,typename InputIt>
@@ -158,19 +158,19 @@ try_decode_csv(InputIt first, InputIt last,
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(make_alloc_set(), cursor);
+    return reflect::decode_traits<T>::decode(make_alloc_set(), cursor);
 }
 
 // With leading allocator_set parameter
 
-template <typename T,typename CharsLike,typename Alloc,typename TempAlloc >
+template <typename T,typename StringViewLike,typename Alloc,typename TempAlloc >
 typename std::enable_if<ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_sequence_of<CharsLike,typename T::char_type>::value,read_result<T>>::type 
+                        ext_traits::is_sequence_of<StringViewLike,typename T::char_type>::value,read_result<T>>::type 
 try_decode_csv(const allocator_set<Alloc,TempAlloc>& aset,
-           const CharsLike& s, 
-           const basic_csv_decode_options<typename CharsLike::value_type>& options = basic_csv_decode_options<typename CharsLike::value_type>())
+           const StringViewLike& s, 
+           const basic_csv_decode_options<typename StringViewLike::value_type>& options = basic_csv_decode_options<typename StringViewLike::value_type>())
 {
-    using char_type = typename CharsLike::value_type;
+    using char_type = typename StringViewLike::value_type;
     using value_type = T;
     using result_type = read_result<value_type>;
 
@@ -178,7 +178,7 @@ try_decode_csv(const allocator_set<Alloc,TempAlloc>& aset,
 
     json_decoder<T,TempAlloc> decoder(aset.get_allocator(), aset.get_temp_allocator());
 
-    basic_csv_reader<char_type,jsoncons::string_source<char_type>,TempAlloc> reader(s,decoder,options,aset.get_temp_allocator());
+    basic_csv_reader<char_type,jsoncons::chars_source<char_type>,TempAlloc> reader(s,decoder,options,aset.get_temp_allocator());
     reader.read(ec);
     if (JSONCONS_UNLIKELY(ec))
     {
@@ -191,27 +191,27 @@ try_decode_csv(const allocator_set<Alloc,TempAlloc>& aset,
     return result_type{decoder.get_result()};
 }
 
-template <typename T,typename CharsLike,typename Alloc,typename TempAlloc >
+template <typename T,typename StringViewLike,typename Alloc,typename TempAlloc >
 typename std::enable_if<!ext_traits::is_basic_json<T>::value &&
-                        ext_traits::is_char_sequence<CharsLike>::value,read_result<T>>::type 
+                        ext_traits::is_string_view_like<StringViewLike>::value,read_result<T>>::type 
 try_decode_csv(const allocator_set<Alloc,TempAlloc>& aset,
-           const CharsLike& s, 
-           const basic_csv_decode_options<typename CharsLike::value_type>& options = basic_csv_decode_options<typename CharsLike::value_type>())
+           const StringViewLike& s, 
+           const basic_csv_decode_options<typename StringViewLike::value_type>& options = basic_csv_decode_options<typename StringViewLike::value_type>())
 {
-    using char_type = typename CharsLike::value_type;
+    using char_type = typename StringViewLike::value_type;
     using value_type = T;
     using result_type = read_result<value_type>;
 
     std::error_code ec;   
 
-    basic_csv_cursor<char_type,string_source<char_type>,TempAlloc> cursor(
+    basic_csv_cursor<char_type,chars_source<char_type>,TempAlloc> cursor(
         std::allocator_arg, aset.get_temp_allocator(), s, options, ec);
     if (JSONCONS_UNLIKELY(ec))
     {
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(aset, cursor);
+    return reflect::decode_traits<T>::decode(aset, cursor);
 }
 
 template <typename T,typename CharT,typename Alloc,typename TempAlloc >
@@ -261,7 +261,7 @@ try_decode_csv(const allocator_set<Alloc,TempAlloc>& aset,
         return result_type{jsoncons::unexpect, ec, cursor.line(), cursor.column()};
     }
 
-    return reflect::decode_traits<T>::try_decode(aset, cursor);
+    return reflect::decode_traits<T>::decode(aset, cursor);
 }
 
 template <typename T, typename... Args>

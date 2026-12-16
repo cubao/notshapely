@@ -16,7 +16,7 @@
 #include <utility> // std::move
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
 #include <jsoncons/utility/more_type_traits.hpp>
 
@@ -879,7 +879,7 @@ namespace jsonpath {
             else
             {
                 buffer.push_back('[');
-                jsoncons::from_integer(element.index(), buffer);
+                jsoncons::append_to_string(element.index(), buffer);
                 buffer.push_back(']');
             }
         }

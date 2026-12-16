@@ -23,31 +23,25 @@
 namespace jsoncons {
 namespace jsonschema {
     
-    enum class walk_result {advance, abort};
+    enum class walk_state {advance, abort};
 
-    template <typename Json>
-    struct json_schema_traits    
-    {
-        using walk_reporter_type = std::function<walk_result(const std::string& keyword,
-            const Json& schema, const uri& schema_location,
-            const Json& instance, const jsonpointer::json_pointer& instance_location)>;      
-    };
+    // For backwards compatibility
+    using walk_result = walk_state;
 
     // Interface for validation error handlers
+    template <typename Json>
     class error_reporter
     {
         std::size_t error_count_{0};
     public:
-        error_reporter()
-        {
-        }
+        error_reporter() = default;
 
         virtual ~error_reporter() = default;
 
-        walk_result error(const validation_message& msg)
+        walk_state error(const validation_message& msg, jsoncons::optional<Json>& patch)
         {
             ++error_count_;
-            return do_error(msg);
+            return do_error(msg, patch);
         }
 
         std::size_t error_count() const
@@ -56,31 +50,66 @@ namespace jsonschema {
         }
 
     private:
-        virtual walk_result do_error(const validation_message& /* e */) = 0;
+        virtual walk_state do_error(const validation_message& /* msg */, 
+            jsoncons::optional<Json>& /*patch*/) = 0;
     };
 
-    struct collecting_error_listener : public error_reporter
+    template <typename Json>
+    struct collecting_error_listener : public error_reporter<Json>
     {
         std::vector<validation_message> errors;
 
     private:
-        walk_result do_error(const validation_message& msg) final
+        walk_state do_error(const validation_message& msg, 
+            jsoncons::optional<Json>& /*patch*/) final
         {
             errors.push_back(msg);
-            return walk_result::advance;
+            return walk_state::advance;
         }
     };
 
-    class range
+    template <typename Json>
+    class schema_property 
+    {
+    public:
+        virtual ~schema_property() = default;
+        virtual const std::string& keyword() const = 0; 
+        virtual const Json& subschemas() const = 0;
+        virtual const uri& schema_location() const = 0; 
+    };
+
+    // Interface for validation error handlers
+    template <typename Json>
+    class walk_reporter
+    {
+    public:
+        walk_reporter() = default;
+
+        virtual ~walk_reporter() = default;
+
+        walk_state walk(const schema_property<Json>& property,
+            const Json& instance, const jsonpointer::json_pointer& instance_location,
+            jsoncons::optional<Json>& patch) 
+        {
+            return do_walk(property, instance, instance_location, patch);
+        }
+
+    private:
+        virtual walk_state do_walk(const schema_property<Json>& property,
+            const Json& instance, const jsonpointer::json_pointer& instance_location,
+            jsoncons::optional<Json>& patch) = 0;
+    };
+
+    class index_range
     {
         std::size_t start_{0};
         std::size_t end_{0};
     public:
-        range()
+        index_range()
         {
         }
     
-        range(std::size_t start, std::size_t end)
+        index_range(std::size_t start, std::size_t end)
             : start_(start), end_(end)
         {
         }
@@ -103,10 +132,10 @@ namespace jsonschema {
     
     class range_collection
     {
-        std::vector<range> ranges_;
+        std::vector<index_range> ranges_;
     public:    
-        using const_iterator = std::vector<range>::const_iterator;
-        using value_type = range;
+        using const_iterator = std::vector<index_range>::const_iterator;
+        using value_type = index_range;
         
         range_collection()
         {
@@ -122,7 +151,7 @@ namespace jsonschema {
             return ranges_.size();
         }
     
-        range operator[](std::size_t index) const
+        index_range operator[](std::size_t index) const
         {
             return ranges_[index];
         }
@@ -137,9 +166,9 @@ namespace jsonschema {
             return ranges_.cend();
         }
         
-        void insert(range index_range)
+        void insert(index_range range)
         {
-            ranges_.push_back(index_range);
+            ranges_.push_back(range);
         }
     
         bool contains(std::size_t index) const
@@ -157,63 +186,84 @@ namespace jsonschema {
         }
     };
     
-    struct evaluation_results
+    struct eval_results
     {
         std::unordered_set<std::string> evaluated_properties;
         range_collection evaluated_items;
 
-        void merge(const evaluation_results& results)
+        void merge(const eval_results& results)
         {
-            for (auto&& name : results.evaluated_properties)
+            if (this != &results)
             {
-                evaluated_properties.insert(name);
-            }
-            for (auto index_range : results.evaluated_items)
-            {
-                evaluated_items.insert(index_range);
+                merge(results.evaluated_properties);
+                merge(results.evaluated_items);
             }
         }
+
+        void merge(eval_results&& results)
+        {
+            if (this != &results)
+            {
+                merge(std::move(results.evaluated_properties));
+                merge(results.evaluated_items);
+            }
+        }
+
+        void merge(const std::unordered_set<std::string>& properties)
+        {
+            if (&evaluated_properties != &properties)
+            {
+                evaluated_properties.insert(
+                    properties.begin(), properties.end());
+            }
+        }
+
         void merge(std::unordered_set<std::string>&& properties)
         {
-            auto end = std::make_move_iterator(properties.end());
-            for (auto it = std::make_move_iterator(properties.begin()); it != end; ++it)
+            if (evaluated_properties.empty())
             {
-                evaluated_properties.insert(*it);
+                evaluated_properties.swap(properties);
+            }
+            else
+            {
+                merge(properties);
             }
         }
+
         void merge(const range_collection& ranges)
         {
-            for (auto index_range : ranges)
+            if (&evaluated_items != &ranges)
             {
-                evaluated_items.insert(index_range);
+                for (const auto& range : ranges)
+                {
+                    evaluated_items.insert(range);
+                }
             }
         }
     };
 
     template <typename Json>
-    class validator_base 
+    class validator 
     {
     public:
-        using walk_reporter_type = typename json_schema_traits<Json>::walk_reporter_type;
-
-        virtual ~validator_base() = default;
+        virtual ~validator() = default;
 
         virtual const uri& schema_location() const = 0;
 
-        walk_result validate(const eval_context<Json>& context,
+        walk_state validate(const eval_context<Json>& context,
             const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const 
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const 
         {
             return do_validate(context, instance, instance_location, results, reporter, patch);
         }
 
-        walk_result walk(const eval_context<Json>& context, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const 
+        walk_state walk(const eval_context<Json>& context, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, jsoncons::optional<Json>& patch) const
         {
-            return do_walk(context, instance, instance_location, reporter);
+            return do_walk(context, instance, instance_location, reporter, patch);
         }
         
         virtual bool always_fails() const = 0;
@@ -222,14 +272,15 @@ namespace jsonschema {
 
 
     private:
-        virtual walk_result do_validate(const eval_context<Json>& context, const Json& instance, 
+        virtual walk_state do_validate(const eval_context<Json>& context, const Json& instance, 
             const jsonpointer::json_pointer& instance_location,
-            evaluation_results& results, 
-            error_reporter& reporter, 
-            Json& patch) const = 0;
+            eval_results& results, 
+            error_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const = 0;
 
-        virtual walk_result do_walk(const eval_context<Json>& /*context*/, const Json& instance, 
-            const jsonpointer::json_pointer& instance_location, const walk_reporter_type& reporter) const = 0;
+        virtual walk_state do_walk(const eval_context<Json>& /*context*/, const Json& instance, 
+            const jsonpointer::json_pointer& instance_location, walk_reporter<Json>& reporter, 
+            jsoncons::optional<Json>& patch) const = 0;
    };
 
     class validation_message_factory

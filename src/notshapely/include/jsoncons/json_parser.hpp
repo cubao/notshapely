@@ -18,8 +18,8 @@
 #include <utility>
 #include <vector>
 
-#include <jsoncons/config/compiler_support.hpp>
-#include <jsoncons/utility/read_number.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
+#include <jsoncons/utility/number_readers.hpp>
 #include <jsoncons/json_error.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_filter.hpp>
@@ -27,8 +27,9 @@
 #include <jsoncons/json_type.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
+#include <jsoncons/utility/small_stack.hpp>
 
 #define JSONCONS_ILLEGAL_CONTROL_CHARACTER \
         case 0x00:case 0x01:case 0x02:case 0x03:case 0x04:case 0x05:case 0x06:case 0x07:case 0x08:case 0x0b: \
@@ -131,8 +132,14 @@ private:
     bool allow_trailing_comma_;
     bool allow_comments_;    
     bool lossless_number_;    
-    bool lossless_bignum_;    
-
+    bool lossless_bignum_; 
+    bool enable_str_to_inf_;   
+    bool enable_str_to_neginf_;   
+    bool enable_str_to_nan_;   
+    std::basic_string<char_type> inf_to_str_;
+    std::basic_string<char_type> neginf_to_str_;
+    std::basic_string<char_type> nan_to_str_;
+    
     std::function<bool(json_errc,const ser_context&)> err_handler_;
     int level_{0};
     uint32_t cp_{0};
@@ -154,8 +161,7 @@ private:
     semantic_tag escape_tag_;
     std::basic_string<char_type,std::char_traits<char_type>,char_allocator_type> buffer_;
 
-    std::vector<parse_state,parse_state_allocator_type> state_stack_;
-    std::vector<std::pair<std::basic_string<char_type>,double>> string_double_map_;
+    small_stack<parse_state,32,parse_state_allocator_type> state_stack_;
 
     // Noncopyable and nonmoveable
     basic_json_parser(const basic_json_parser&) = delete;
@@ -180,6 +186,12 @@ public:
          allow_comments_(options.allow_comments()),
          lossless_number_(options.lossless_number()),
          lossless_bignum_(options.lossless_bignum()),
+         enable_str_to_inf_(options.enable_str_to_inf()),
+         enable_str_to_neginf_(options.enable_str_to_neginf()),
+         enable_str_to_nan_(options.enable_str_to_nan()),
+         inf_to_str_(options.inf_to_str()),
+         neginf_to_str_(options.neginf_to_str()),
+         nan_to_str_(options.nan_to_str()),
 #if !defined(JSONCONS_NO_DEPRECATED)
          err_handler_(options.err_handler()),
 #else
@@ -190,22 +202,7 @@ public:
     {
         buffer_.reserve(initial_buffer_capacity);
 
-        std::size_t initial_stack_capacity = options.max_nesting_depth() <= (default_initial_stack_capacity-2) ? (options.max_nesting_depth()+2) : default_initial_stack_capacity;
-        state_stack_.reserve(initial_stack_capacity );
         push_state(parse_state::root);
-
-        if (options.enable_str_to_nan())
-        {
-            string_double_map_.emplace_back(options.nan_to_str(),std::nan(""));
-        }
-        if (options.enable_str_to_inf())
-        {
-            string_double_map_.emplace_back(options.inf_to_str(),std::numeric_limits<double>::infinity());
-        }
-        if (options.enable_str_to_neginf())
-        {
-            string_double_map_.emplace_back(options.neginf_to_str(),-std::numeric_limits<double>::infinity());
-        }
     }
 #if !defined(JSONCONS_NO_DEPRECATED)
 
@@ -222,28 +219,19 @@ public:
          allow_comments_(options.allow_comments()),
          lossless_number_(options.lossless_number()),
          lossless_bignum_(options.lossless_bignum()),
+         enable_str_to_inf_(options.enable_str_to_inf()),
+         enable_str_to_neginf_(options.enable_str_to_neginf()),
+         enable_str_to_nan_(options.enable_str_to_nan()),
+         inf_to_str_(options.inf_to_str()),
+         neginf_to_str_(options.neginf_to_str()),
+         nan_to_str_(options.nan_to_str()),
          err_handler_(err_handler),
          buffer_(temp_alloc),
          state_stack_(temp_alloc)
     {
         buffer_.reserve(initial_buffer_capacity);
 
-        std::size_t initial_stack_capacity = options.max_nesting_depth() <= (default_initial_stack_capacity-2) ? (options.max_nesting_depth()+2) : default_initial_stack_capacity;
-        state_stack_.reserve(initial_stack_capacity );
         push_state(parse_state::root);
-
-        if (options.enable_str_to_nan())
-        {
-            string_double_map_.emplace_back(options.nan_to_str(),std::nan(""));
-        }
-        if (options.enable_str_to_inf())
-        {
-            string_double_map_.emplace_back(options.inf_to_str(),std::numeric_limits<double>::infinity());
-        }
-        if (options.enable_str_to_neginf())
-        {
-            string_double_map_.emplace_back(options.neginf_to_str(),-std::numeric_limits<double>::infinity());
-        }
     }
 #endif
     
@@ -284,7 +272,7 @@ public:
     parse_state parent() const
     {
         JSONCONS_ASSERT(state_stack_.size() >= 1);
-        return state_stack_.back();
+        return state_stack_.top();
     }
 
     bool done() const
@@ -388,6 +376,7 @@ public:
         if (state_ == parse_state::object)
         {
             visitor.end_object(*this, ec);
+            if (JSONCONS_UNLIKELY(ec)){return;};
         }
         else if (state_ == parse_state::array)
         {
@@ -435,6 +424,7 @@ public:
         push_state(parse_state::array);
         state_ = parse_state::expect_value_or_end;
         visitor.begin_array(semantic_tag::none, *this, ec);
+        if (JSONCONS_UNLIKELY(ec)){return;};
 
         more_ = !cursor_mode_;
     }
@@ -452,6 +442,7 @@ public:
         if (state_ == parse_state::array)
         {
             visitor.end_array(*this, ec);
+            if (JSONCONS_UNLIKELY(ec)){return;};
         }
         else if (state_ == parse_state::object)
         {
@@ -589,6 +580,7 @@ public:
         while (!finished())
         {
             parse_some(visitor, ec);
+            if (JSONCONS_UNLIKELY(ec)){return;};
         }
     }
 
@@ -635,7 +627,7 @@ public:
                 case parse_state::start:
                     more_ = false;
                     ec = json_errc::unexpected_eof;
-                    break;                
+                    return;                
                 case parse_state::done:
                     more_ = false;
                     break;
@@ -1358,6 +1350,7 @@ public:
                             ++input_ptr_;
                             ++position_;
                             visitor.bool_value(true,  semantic_tag::none, *this, ec);
+                            if (JSONCONS_UNLIKELY(ec)){return;}
                             if (level_ == 0)
                             {
                                 state_ = parse_state::accept;
@@ -1427,6 +1420,7 @@ public:
                             ++input_ptr_;
                             ++position_;
                             visitor.bool_value(false, semantic_tag::none, *this, ec);
+                            if (JSONCONS_UNLIKELY(ec)){return;}
                             if (level_ == 0)
                             {
                                 state_ = parse_state::accept;
@@ -1480,6 +1474,7 @@ public:
                     {
                         case 'l':
                             visitor.null_value(semantic_tag::none, *this, ec);
+                            if (JSONCONS_UNLIKELY(ec)){return;}
                             if (level_ == 0)
                             {
                                 state_ = parse_state::accept;
@@ -1617,6 +1612,7 @@ public:
                 cur += 4;
                 position_ += 4;
                 visitor.bool_value(true, semantic_tag::none, *this, ec);
+                if (JSONCONS_UNLIKELY(ec)){return cur;}
                 if (level_ == 0)
                 {
                     state_ = parse_state::accept;
@@ -1654,6 +1650,7 @@ public:
                 input_ptr_ += 4;
                 position_ += 4;
                 visitor.null_value(semantic_tag::none, *this, ec);
+                if (JSONCONS_UNLIKELY(ec)){return;}
                 more_ = !cursor_mode_;
                 if (level_ == 0)
                 {
@@ -1690,6 +1687,7 @@ public:
                 cur += 5;
                 position_ += 5;
                 visitor.bool_value(false, semantic_tag::none, *this, ec);
+                if (JSONCONS_UNLIKELY(ec)){return cur;}
                 more_ = !cursor_mode_;
                 if (level_ == 0)
                 {
@@ -1751,7 +1749,7 @@ minus_sign:
             position_ += (cur - hdr);
             return cur;
         }
-        if (jsoncons::is_nonzero_digit(*cur))
+        if (jsoncons::is_char_nonzero_digit(*cur))
         {
             ++cur;
             goto integer;
@@ -1779,12 +1777,12 @@ zero:
             ++cur;
             goto fraction1;
         }
-        if (jsoncons::is_exp(*cur))
+        if (jsoncons::is_char_exp(*cur))
         {
             ++cur;
             goto exp1;
         }
-        if (jsoncons::is_digit(*cur))
+        if (jsoncons::is_char_digit(*cur))
         {
             err_handler_(json_errc::leading_zero, *this);
             ec = json_errc::leading_zero;
@@ -1808,7 +1806,7 @@ integer:
                 position_ += (cur - hdr);
                 return cur;
             }
-            if (JSONCONS_UNLIKELY(!jsoncons::is_digit(*cur)))
+            if (JSONCONS_UNLIKELY(!jsoncons::is_char_digit(*cur)))
             {
                 break;
             }
@@ -1819,7 +1817,7 @@ integer:
             ++cur;
             goto fraction1;
         }
-        if (jsoncons::is_exp(*cur))
+        if (jsoncons::is_char_exp(*cur))
         {
             ++cur;
             goto exp1;
@@ -1836,7 +1834,7 @@ fraction1:
             position_ += (cur - hdr);
             return cur;
         }
-        if (jsoncons::is_digit(*cur))
+        if (jsoncons::is_char_digit(*cur))
         {
             ++cur;
             goto fraction2;
@@ -1857,13 +1855,13 @@ fraction2:
                 position_ += (cur - hdr);
                 return cur;
             }
-            if (JSONCONS_UNLIKELY(!jsoncons::is_digit(*cur)))
+            if (JSONCONS_UNLIKELY(!jsoncons::is_char_digit(*cur)))
             {
                 break;
             }
             ++cur;
         }
-        if (jsoncons::is_exp(*cur))
+        if (jsoncons::is_char_exp(*cur))
         {
             ++cur;
             goto exp1;
@@ -1885,7 +1883,7 @@ exp1:
             ++cur;
             goto exp2;
         }
-        if (jsoncons::is_digit(*cur))
+        if (jsoncons::is_char_digit(*cur))
         {
             ++cur;
             goto exp3;
@@ -1908,7 +1906,7 @@ exp2:
             position_ += (cur - hdr);
             return cur;
         }
-        if (jsoncons::is_digit(*cur))
+        if (jsoncons::is_char_digit(*cur))
         {
             ++cur;
             goto exp3;
@@ -1929,7 +1927,7 @@ exp3:
                 position_ += (cur - hdr);
                 return cur;
             }
-            if (JSONCONS_UNLIKELY(!jsoncons::is_digit(*cur)))
+            if (JSONCONS_UNLIKELY(!jsoncons::is_char_digit(*cur)))
             {
                 break;
             }
@@ -2186,6 +2184,14 @@ escape_u4:
                 ++position_;
                 goto escape_expect_surrogate_pair1;
             }
+            else if (JSONCONS_UNLIKELY(unicode_traits::is_low_surrogate(cp_)))
+            {
+                err_handler_(json_errc::illegal_surrogate_value, *this);
+                ec = json_errc::illegal_surrogate_value;
+                more_ = false;
+                string_state_ = parse_string_state::escape_u4;
+                return cur;
+            }
             else
             {
                 unicode_traits::convert(&cp_, 1, buffer_);
@@ -2308,6 +2314,14 @@ escape_u8:
                 string_state_ = parse_string_state::escape_u8;
                 return cur;
             }
+            if (JSONCONS_UNLIKELY(!unicode_traits::is_low_surrogate(cp2_)))
+            {
+                err_handler_(json_errc::unpaired_high_surrogate, *this);
+                ec = json_errc::unpaired_high_surrogate;
+                more_ = false;
+                string_state_ = parse_string_state::escape_u8;
+                return cur;
+            }
             uint32_t cp = 0x10000 + ((cp_ & 0x3FF) << 10) + (cp2_ & 0x3FF);
             unicode_traits::convert(&cp, 1, buffer_);
             sb = ++cur;
@@ -2318,13 +2332,13 @@ escape_u8:
         JSONCONS_UNREACHABLE();               
     }
 
-    void translate_conv_errc(unicode_traits::conv_errc result, std::error_code& ec)
+    void translate_conv_errc(unicode_traits::unicode_errc result, std::error_code& ec)
     {
         switch (result)
         {
-        case unicode_traits::conv_errc():
+        case unicode_traits::unicode_errc():
             break;
-        case unicode_traits::conv_errc::over_long_utf8_sequence:
+        case unicode_traits::unicode_errc::over_long_utf8_sequence:
             more_ = err_handler_(json_errc::over_long_utf8_sequence, *this);
             if (!more_)
             {
@@ -2332,7 +2346,7 @@ escape_u8:
                 return;
             }
             break;
-        case unicode_traits::conv_errc::unpaired_high_surrogate:
+        case unicode_traits::unicode_errc::unpaired_high_surrogate:
             more_ = err_handler_(json_errc::unpaired_high_surrogate, *this);
             if (!more_)
             {
@@ -2340,15 +2354,15 @@ escape_u8:
                 return;
             }
             break;
-        case unicode_traits::conv_errc::expected_continuation_byte:
-            more_ = err_handler_(json_errc::expected_continuation_byte, *this);
+        case unicode_traits::unicode_errc::bad_continuation_byte:
+            more_ = err_handler_(json_errc::bad_continuation_byte, *this);
             if (!more_)
             {
-                ec = json_errc::expected_continuation_byte;
+                ec = json_errc::bad_continuation_byte;
                 return;
             }
             break;
-        case unicode_traits::conv_errc::illegal_surrogate_value:
+        case unicode_traits::unicode_errc::illegal_surrogate_value:
             more_ = err_handler_(json_errc::illegal_surrogate_value, *this);
             if (!more_)
             {
@@ -2367,27 +2381,27 @@ escape_u8:
         }
     }
 
-    std::size_t line() const override
+    std::size_t line() const final
     {
         return line_;
     }
 
-    std::size_t column() const override
+    std::size_t column() const final
     {
         return (position_ - mark_position_) + 1;
     }
 
-    std::size_t begin_position() const override
+    std::size_t begin_position() const final
     {
         return begin_position_;
     }
 
-    std::size_t position() const override
+    std::size_t position() const final
     {
         return begin_position_;
     }
 
-    std::size_t end_position() const override
+    std::size_t end_position() const final
     {
         return position_;
     }
@@ -2462,12 +2476,14 @@ private:
         if (result)
         {
             visitor.int64_value(val, semantic_tag::none, *this, ec);
+            if (JSONCONS_UNLIKELY(ec)){return;}
         }
         else // Must be overflow
         {
             if (lossless_bignum_)
             {
                 visitor.string_value(buffer_, semantic_tag::bigint, *this, ec);
+                if (JSONCONS_UNLIKELY(ec)){return;}
             }
             else
             {
@@ -2476,10 +2492,12 @@ private:
                 if (JSONCONS_LIKELY(result))
                 {
                     visitor.double_value(d, semantic_tag::none, *this, ec);
+                    if (JSONCONS_UNLIKELY(ec)){return;}
                 }
                 else if (result.ec == std::errc::result_out_of_range)
                 {
                     visitor.double_value(d, semantic_tag{}, *this, ec); // REVISIT
+                    if (JSONCONS_UNLIKELY(ec)){return;}
                 }
                 else
                 {
@@ -2488,7 +2506,6 @@ private:
                     return;
                 }
             }
-
         }
         more_ = !cursor_mode_;
         after_value(ec);
@@ -2501,12 +2518,14 @@ private:
         if (result)
         {
             visitor.uint64_value(val, semantic_tag::none, *this, ec);
+            if (JSONCONS_UNLIKELY(ec)){return;}
         }
         else // Must be overflow
         {
             if (lossless_bignum_)
             {
                 visitor.string_value(buffer_, semantic_tag::bigint, *this, ec);
+                if (JSONCONS_UNLIKELY(ec)){return;}
             }
             else
             {
@@ -2515,10 +2534,12 @@ private:
                 if (JSONCONS_LIKELY(result))
                 {
                     visitor.double_value(d, semantic_tag::none, *this, ec);
+                    if (JSONCONS_UNLIKELY(ec)){return;}
                 }
                 else if (result.ec == std::errc::result_out_of_range)
                 {
                     visitor.double_value(d, semantic_tag{}, *this, ec); // REVISIT
+                    if (JSONCONS_UNLIKELY(ec)){return;}
                 }
                 else
                 {
@@ -2537,6 +2558,7 @@ private:
         if (lossless_number_)
         {
             visitor.string_value(buffer_, semantic_tag::bigdec, *this, ec);
+            if (JSONCONS_UNLIKELY(ec)){return;}
         }
         else
         {
@@ -2545,16 +2567,19 @@ private:
             if (JSONCONS_LIKELY(result))
             {
                 visitor.double_value(d, semantic_tag::none, *this, ec);
+                if (JSONCONS_UNLIKELY(ec)){return;}
             }
             else if (result.ec == std::errc::result_out_of_range)
             {
                 if (lossless_bignum_)
                 {
                     visitor.string_value(buffer_, semantic_tag::bigdec, *this, ec);
+                    if (JSONCONS_UNLIKELY(ec)){return;}
                 }
                 else
                 {
                     visitor.double_value(d, semantic_tag{}, *this, ec); // REVISIT
+                    if (JSONCONS_UNLIKELY(ec)){return;}
                 }
             }
             else
@@ -2573,7 +2598,7 @@ private:
     {
         string_view_type sv(s, length);
         auto result = unicode_traits::validate(s, length);
-        if (result.ec != unicode_traits::conv_errc())
+        if (result.ec != unicode_traits::unicode_errc())
         {
             translate_conv_errc(result.ec,ec);
             position_ += (result.ptr - s);
@@ -2583,6 +2608,7 @@ private:
         {
             case parse_state::member_name:
                 visitor.key(sv, *this, ec);
+                if (JSONCONS_UNLIKELY(ec)){return;}
                 more_ = !cursor_mode_;
                 pop_state();
                 state_ = parse_state::expect_colon;
@@ -2590,33 +2616,47 @@ private:
             case parse_state::object:
             case parse_state::array:
             {
-                auto it = std::find_if(string_double_map_.begin(), string_double_map_.end(), string_maps_to_double{ sv });
-                if (it != string_double_map_.end())
+                if (enable_str_to_inf_ && sv == inf_to_str_)
                 {
-                    visitor.double_value((*it).second, semantic_tag::none, *this, ec);
-                    more_ = !cursor_mode_;
+                    visitor.double_value(std::numeric_limits<double>::infinity(), semantic_tag::none, *this, ec);
+                }
+                else if (enable_str_to_neginf_ && sv == neginf_to_str_)
+                {
+                    visitor.double_value(-std::numeric_limits<double>::infinity(), semantic_tag::none, *this, ec);
+                }
+                else if (enable_str_to_nan_ && sv == nan_to_str_)
+                {
+                    visitor.double_value(std::numeric_limits<double>::quiet_NaN(), semantic_tag::none, *this, ec);
                 }
                 else
                 {
                     visitor.string_value(sv, escape_tag_, *this, ec);
-                    more_ = !cursor_mode_;
                 }
+                if (JSONCONS_UNLIKELY(ec)){return;}
+                more_ = !cursor_mode_;
                 state_ = parse_state::expect_comma_or_end;
                 break;
             }
             case parse_state::root:
             {
-                auto it = std::find_if(string_double_map_.begin(),string_double_map_.end(),string_maps_to_double{sv});
-                if (it != string_double_map_.end())
+                if (enable_str_to_inf_ && sv == inf_to_str_)
                 {
-                    visitor.double_value((*it).second, semantic_tag::none, *this, ec);
-                    more_ = !cursor_mode_;
+                    visitor.double_value(std::numeric_limits<double>::infinity(), semantic_tag::none, *this, ec);
+                }
+                else if (enable_str_to_neginf_ && sv == neginf_to_str_)
+                {
+                    visitor.double_value(-std::numeric_limits<double>::infinity(), semantic_tag::none, *this, ec);
+                }
+                else if (enable_str_to_nan_ && sv == nan_to_str_)
+                {
+                    visitor.double_value(std::numeric_limits<double>::quiet_NaN(), semantic_tag::none, *this, ec);
                 }
                 else
                 {
                     visitor.string_value(sv, escape_tag_, *this, ec);
-                    more_ = !cursor_mode_;
                 }
+                if (JSONCONS_UNLIKELY(ec)){return;}
+                more_ = !cursor_mode_;
                 state_ = parse_state::accept;
                 break;
             }
@@ -2678,15 +2718,15 @@ private:
 
     void push_state(parse_state state)
     {
-        state_stack_.push_back(state);
+        state_stack_.push(state);
         //std::cout << "max_nesting_depth: " << max_nesting_depth_ << ", capacity: " << state_stack_.capacity() << ", nesting_depth: " << level_ << ", stack size: " << state_stack_.size() << "\n";
     }
 
     parse_state pop_state()
     {
         JSONCONS_ASSERT(!state_stack_.empty())
-        parse_state state = state_stack_.back();
-        state_stack_.pop_back();
+        parse_state state = state_stack_.top();
+        state_stack_.pop();
         return state;
     }
  
@@ -2721,7 +2761,7 @@ private:
 using json_parser = basic_json_parser<char>;
 using wjson_parser = basic_json_parser<wchar_t>;
 
-}
+} // namespace jsoncons
 
-#endif
+#endif // JSONCONS_JSON_PARSER_HPP
 

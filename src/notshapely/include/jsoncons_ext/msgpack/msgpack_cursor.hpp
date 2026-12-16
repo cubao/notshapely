@@ -12,12 +12,12 @@
 #include <memory> // std::allocator
 #include <system_error>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/item_event_visitor.hpp>
+#include <jsoncons/generic_visitor.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_visitor.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/source.hpp>
 #include <jsoncons/staj_cursor.hpp>
 
@@ -36,8 +36,7 @@ public:
     using allocator_type = Allocator;
 private:
     basic_msgpack_parser<Source,Allocator> parser_;
-    basic_staj_visitor<char_type> cursor_visitor_;
-    basic_item_event_visitor_to_json_visitor<char_type,Allocator> cursor_handler_adaptor_;
+    basic_generic_staj_event_receiver<char_type,Allocator> cursor_visitor_;
     bool eof_{false};
 
 public:
@@ -52,7 +51,7 @@ public:
         const msgpack_decode_options& options = msgpack_decode_options(),
         const Allocator& alloc = Allocator())
         : parser_(std::forward<Sourceable>(source), options, alloc),
-          cursor_handler_adaptor_(cursor_visitor_, alloc)
+          cursor_visitor_(alloc)
     {
         parser_.cursor_mode(true);
         if (!parser_.done())
@@ -89,7 +88,7 @@ public:
         const msgpack_decode_options& options,
         std::error_code& ec)
        : parser_(std::forward<Sourceable>(source), options, alloc),
-         cursor_handler_adaptor_(cursor_visitor_, alloc),
+         cursor_visitor_(alloc),
          eof_(false)
     {
         parser_.cursor_mode(true);
@@ -108,7 +107,6 @@ public:
     {
         parser_.reset();
         cursor_visitor_.reset();
-        cursor_handler_adaptor_.reset();
         eof_ = false;
         if (!read_done())
         {
@@ -121,7 +119,6 @@ public:
     {
         parser_.reset(std::forward<Sourceable>(source));
         cursor_visitor_.reset();
-        cursor_handler_adaptor_.reset();
         eof_ = false;
         if (!read_done())
         {
@@ -133,7 +130,6 @@ public:
     {
         parser_.reset();
         cursor_visitor_.reset();
-        cursor_handler_adaptor_.reset();
         eof_ = false;
         if (!read_done())
         {
@@ -146,7 +142,6 @@ public:
     {
         parser_.reset(std::forward<Sourceable>(source));
         cursor_visitor_.reset();
-        cursor_handler_adaptor_.reset();
         eof_ = false;
         if (!read_done())
         {
@@ -154,17 +149,18 @@ public:
         }
     }
 
-    bool done() const override
+    bool done() const final
     {
         return read_done();
     }
 
-    const staj_event& current() const override
+    const staj_event& current() const final
     {
         return cursor_visitor_.event();
     }
 
-    void read_to(basic_json_visitor<char_type>& visitor) override
+
+    void read_to(basic_json_visitor<char_type>& visitor) final
     {
         std::error_code ec;
         read_to(visitor, ec);
@@ -175,13 +171,20 @@ public:
     }
 
     void read_to(basic_json_visitor<char_type>& visitor,
-        std::error_code& ec) override
+        std::error_code& ec) final
+    {
+        basic_generic_to_json_visitor<char_type> adaptor(visitor);
+        read_to(adaptor, ec);
+    }
+
+    void read_to(basic_generic_visitor<char_type>& visitor,
+        std::error_code& ec) 
     {
         if (is_begin_container(current().event_type()))
         {
             parser_.cursor_mode(false);
             parser_.mark_level(parser_.level());
-            cursor_visitor_.event().send_json_event(visitor, *this, ec);
+            cursor_visitor_.dump(visitor, *this, ec);
             if (JSONCONS_UNLIKELY(ec))
             {
                 return;
@@ -189,7 +192,7 @@ public:
             read_next(visitor, ec);
             parser_.cursor_mode(true);
             parser_.mark_level(0);
-            if (current().event_type() == staj_event_type::begin_object)
+            if (current().event_type() == staj_events::begin_object)
             {
                 cursor_visitor_.end_object(*this);
             }
@@ -200,21 +203,21 @@ public:
         }
         else
         {
-            cursor_visitor_.event().send_json_event(visitor, *this, ec);
+            cursor_visitor_.dump(visitor, *this, ec);
         }
     }
 
-    void next() override
+    void next() final
     {
         read_next();
     }
 
-    void next(std::error_code& ec) override
+    void next(std::error_code& ec) final
     {
         read_next(ec);
     }
 
-    const ser_context& context() const override
+    const ser_context& context() const final
     {
         return *this;
     }
@@ -224,12 +227,12 @@ public:
         return eof_;
     }
 
-    std::size_t line() const override
+    std::size_t line() const final
     {
         return parser_.line();
     }
 
-    std::size_t column() const override
+    std::size_t column() const final
     {
         return parser_.column();
     }
@@ -259,18 +262,11 @@ private:
 
     void read_next(std::error_code& ec)
     {
-        if (cursor_visitor_.in_available())
+        parser_.restart();
+        while (!parser_.stopped())
         {
-            cursor_visitor_.send_available(ec);
-        }
-        else
-        {
-            parser_.restart();
-            while (!parser_.stopped())
-            {
-                parser_.parse(cursor_handler_adaptor_, ec);
-                if (JSONCONS_UNLIKELY(ec)) {return;}
-            }
+            parser_.parse(cursor_visitor_, ec);
+            if (JSONCONS_UNLIKELY(ec)) {return;}
         }
     }
 
@@ -279,10 +275,10 @@ private:
         {
             struct resource_wrapper
             {
-                basic_item_event_visitor_to_json_visitor<char_type,Allocator>& adaptor;
+                basic_generic_staj_event_receiver<char_type,Allocator>& adaptor;
                 basic_json_visitor<char_type>& original;
 
-                resource_wrapper(basic_item_event_visitor_to_json_visitor<char_type,Allocator>& adaptor,
+                resource_wrapper(basic_generic_staj_event_receiver<char_type,Allocator>& adaptor,
                                  basic_json_visitor<char_type>& visitor)
                     : adaptor(adaptor), original(adaptor.destination())
                 {
@@ -293,13 +289,29 @@ private:
                 {
                     adaptor.destination(original);
                 }
-            } wrapper(cursor_handler_adaptor_, visitor);
+            } wrapper(cursor_visitor_, visitor);
 
             parser_.restart();
             while (!parser_.stopped())
             {
-                parser_.parse(cursor_handler_adaptor_, ec);
-                if (JSONCONS_UNLIKELY(ec)) {return;}
+                parser_.parse(cursor_visitor_, ec);
+                if (JSONCONS_UNLIKELY(ec))
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    void read_next(basic_generic_visitor<char_type>& visitor, std::error_code& ec)
+    {
+        parser_.restart();
+        while (!parser_.stopped())
+        {
+            parser_.parse(visitor, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
             }
         }
     }

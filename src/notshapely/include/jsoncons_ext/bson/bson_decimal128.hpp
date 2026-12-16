@@ -38,10 +38,10 @@
 #include <system_error>
 #include <type_traits>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/utility/read_number.hpp>
-#include <jsoncons/utility/write_number.hpp>
+#include <jsoncons/utility/number_readers.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 
 namespace jsoncons { 
 namespace bson {
@@ -176,7 +176,7 @@ namespace bson {
                                      bson_uint128_t *quotient, /* OUT */
                                      uint32_t *rem)             /* OUT */
         {
-            const uint32_t DIVISOR = 1000 * 1000 * 1000;
+            static constexpr uint32_t DIVISOR = 1000 * 1000 * 1000;
             uint64_t _rem = 0;
             int i = 0;
             
@@ -333,14 +333,14 @@ namespace bson {
     inline
     decimal128_to_chars_result decimal128_to_chars(char* first, char* last, const decimal128_t& dec)
     {
-        const std::string bson_decimal128_inf = "Infinity";
-        const std::string bson_decimal128_nan = "NaN";
+        static const std::string bson_decimal128_inf = "Infinity";
+        static const std::string bson_decimal128_nan = "NaN";
 
-        const uint32_t combination_mask = 0x1f;   /* Extract least significant 5 bits */
-        const uint32_t exponent_mask = 0x3fff;    /* Extract least significant 14 bits */
-        const uint32_t combination_infinity = 30; /* Value of combination field for Inf */
-        const uint32_t combination_nan = 31;      /* Value of combination field for NaN */
-        const uint32_t exponent_bias = 6176;      /* decimal128 exponent bias */
+        static constexpr uint32_t combination_mask = 0x1f;   /* Extract least significant 5 bits */
+        static constexpr uint32_t exponent_mask = 0x3fff;    /* Extract least significant 14 bits */
+        static constexpr uint32_t combination_infinity = 30; /* Value of combination field for Inf */
+        static constexpr uint32_t combination_nan = 31;      /* Value of combination field for NaN */
+        static constexpr uint32_t exponent_bias = 6176;      /* decimal128 exponent bias */
 
         char* str_out = first;      /* output pointer in string */
         char significand_str[35]; /* decoded significand digits */
@@ -494,7 +494,7 @@ namespace bson {
            if (scientific_exponent >= 0) {
                s.push_back('+');
            }
-           jsoncons::from_integer(scientific_exponent, s);
+           jsoncons::append_to_string(scientific_exponent, s);
            if (str_out + s.size() < last) 
            {
                std::memcpy(str_out, s.data(), s.size());
@@ -570,9 +570,9 @@ namespace bson {
     inline
     decimal128_from_chars_result decimal128_from_chars(const char* first, const char* last, decimal128_t& dec) 
     {
-        const string_view inf_str = "inf";
-        const string_view infinity_str = "infinity";
-        const string_view nan_str = "nan";
+        static const string_view inf_str = "inf";
+        static const string_view infinity_str = "infinity";
+        static const string_view nan_str = "nan";
 
         ptrdiff_t len = last - first;
 
@@ -607,13 +607,13 @@ namespace bson {
         dec.high = 0;
         dec.low = 0;
  
-        if (*str_read == '+' || *str_read == '-') {
+        if (str_read < last && (*str_read == '+' || *str_read == '-')) {
            is_negative = *(str_read++) == '-';
            includes_sign = true;
         }
 
         /* Check for Infinity or NaN */
-        if (!isdigit(*str_read) && *str_read != '.') {
+        if (str_read == last || (!isdigit(*str_read) && *str_read != '.')) {
            if (detail::dec128_istreq (str_read, last, inf_str.data(), inf_str.data()+inf_str.length()) ||
                detail::dec128_istreq (str_read, last, infinity_str.data(), infinity_str.data()+infinity_str.length())) 
            {
@@ -629,8 +629,8 @@ namespace bson {
         }
  
         /* Read digits */
-        while (((isdigit (*str_read) || *str_read == '.')) &&
-               (len == -1 || str_read < first + len)) {
+        while ((len == -1 || str_read < first + len) &&
+               (isdigit (*str_read) || *str_read == '.')) {
            if (*str_read == '.') {
               if (saw_radix) {
                  dec = decimal128_limits::nan();
@@ -672,9 +672,9 @@ namespace bson {
         }
  
         /* Read exponent if exists */
-        if (*str_read == 'e' || *str_read == 'E') {
+        if (str_read < last && (*str_read == 'e' || *str_read == 'E')) {
            ++str_read;
-           if (*str_read == '+') {
+           if (str_read < last && *str_read == '+') {
                ++str_read;
            }
            auto result = jsoncons::to_integer(str_read, last - str_read, exponent);

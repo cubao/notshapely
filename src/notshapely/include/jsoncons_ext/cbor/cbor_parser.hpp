@@ -17,42 +17,773 @@
 #include <vector>
 
 #include <jsoncons/config/jsoncons_config.hpp>
-#include <jsoncons/item_event_visitor.hpp>
+#include <jsoncons/generic_visitor.hpp>
 #include <jsoncons/json_type.hpp>
+#include <jsoncons/typed_array.hpp>
 #include <jsoncons/json_visitor.hpp>
 #include <jsoncons/semantic_tag.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/source.hpp>
 #include <jsoncons/utility/binary.hpp>
+#include <jsoncons/utility/bigdec.hpp>
 #include <jsoncons/utility/unicode_traits.hpp>
-
-#include <jsoncons_ext/cbor/cbor_detail.hpp>
+#include <jsoncons/utility/small_stack.hpp>
+ 
+#include <jsoncons_ext/cbor/cbor_common.hpp>
 #include <jsoncons_ext/cbor/cbor_error.hpp>
 #include <jsoncons_ext/cbor/cbor_options.hpp>
+#include <jsoncons_ext/cbor/cbor_typed_array_iterator.hpp>
 
-namespace jsoncons { 
+namespace jsoncons {
 namespace cbor {
 
-enum class parse_mode {root,accept,array,indefinite_array,map_key,map_value,indefinite_map_key,indefinite_map_value,multi_dim};
+namespace {
+
+template <typename Allocator>
+struct binary_interval {
+    basic_bigint<Allocator> lo;
+    basic_bigint<Allocator> hi;
+    int128 exponent = 0;
+};
+
+// Compare a * 2^ae against b * 2^be.
+// a and b must be nonnegative.
+//
+// The large exponent is never expanded into a basic_bigint<Allocator>.
+
+template <typename Allocator>
+int compare_scaled(
+    const basic_bigint<Allocator>& a, int128 ae,
+    const basic_bigint<Allocator>& b, int128 be,
+    std::error_code& ec)
+{
+    const int128 alen =
+        static_cast<int128>(a.bit_length());
+    const int128 blen =
+        static_cast<int128>(b.bit_length());
+
+    if (alen == 0 || blen == 0) {
+        if (alen == blen) return 0;
+        return alen == 0 ? -1 : 1;
+    }
+
+    const int128 atop = alen + ae;
+    const int128 btop = blen + be;
+
+    if (atop != btop)
+        return atop < btop ? -1 : 1;
+
+    // Equal effective bit lengths imply that the
+    // required alignment shift is bounded by the
+    // sizes of a and b, not by the huge exponent.
+    if (ae > be) {
+        const int128 delta = ae - be;
+
+        if (delta > static_cast<int128>(UINT64_MAX))
+        {
+            ec = cbor_errc::bigfloat_shift_too_large;
+            return 0;
+        }
+
+        basic_bigint<Allocator> aligned = a;
+        aligned <<= (static_cast<uint64_t>(delta));
+
+        if (aligned < b) return -1;
+        if (aligned > b) return 1;
+        return 0;
+    }
+
+    if (be > ae) {
+        const int128 delta = be - ae;
+
+        if (delta > static_cast<int128>(UINT64_MAX))
+        {
+            ec = cbor_errc::bigfloat_shift_too_large;
+            return 0;
+        }
+
+        basic_bigint<Allocator> aligned = b;
+        aligned <<= (static_cast<uint64_t>(delta));
+
+        if (a < aligned) return -1;
+        if (a > aligned) return 1;
+        return 0;
+    }
+
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+}
+
+template <typename Allocator>
+void normalize_interval(
+    binary_interval<Allocator>& x,
+    uint64_t workingBits)
+{
+    const uint128 n = x.hi.bit_length();
+
+    if (n <= workingBits)
+        return;
+
+    const uint64_t shift =
+        static_cast<uint64_t>(n - workingBits);
+
+    const bool upperDiscarded =
+        x.hi.any_low_bits(shift);
+
+    x.lo >>= (shift);
+    x.hi >>= (shift);
+
+    if (upperDiscarded)
+        x.hi += basic_bigint<Allocator>(1);
+
+    x.exponent += static_cast<int128>(shift);
+}
+
+template <typename Allocator>
+binary_interval<Allocator> exact_interval(
+    const basic_bigint<Allocator>& value,
+    int128 exponent,
+    uint64_t workingBits)
+{
+    binary_interval<Allocator> result{
+        value, value, exponent
+    };
+
+    normalize_interval(result, workingBits);
+    return result;
+}
+
+template <typename Allocator>
+binary_interval<Allocator> multiply_intervals(
+    const binary_interval<Allocator>& a,
+    const binary_interval<Allocator>& b,
+    uint64_t workingBits)
+{
+    binary_interval<Allocator> result{
+        a.lo * b.lo,
+        a.hi * b.hi,
+        a.exponent + b.exponent
+    };
+
+    normalize_interval(result, workingBits);
+    return result;
+}
+
+// Bounded-size representation of 5^exponent.
+template <typename Allocator>
+binary_interval<Allocator> pow5_interval(
+    uint64_t exponent,
+    uint64_t workingBits)
+{
+    binary_interval<Allocator> result =
+        exact_interval(basic_bigint<Allocator>(1), 0, workingBits);
+
+    binary_interval<Allocator> base =
+        exact_interval(basic_bigint<Allocator>(5), 0, workingBits);
+
+    while (exponent != 0) {
+        if (exponent & 1) {
+            result = multiply_intervals(
+                result, base, workingBits
+            );
+        }
+
+        exponent >>= 1;
+
+        if (exponent != 0) {
+            base = multiply_intervals(
+                base, base, workingBits
+            );
+        }
+    }
+
+    return result;
+}
+
+// Test exact equality:
+//
+//     unscaled * 2^exponent == 10^k
+//
+// This is used only when interval comparison
+// cannot distinguish the operands.
+template <typename Allocator>
+bool exactly_power_of_ten(
+    const basic_bigint<Allocator>& unscaled,
+    uint64_t exponent,
+    uint64_t k,
+    std::error_code& ec)
+{
+    // 10^k = 5^k * 2^k.
+    // An integer unscaled cannot compensate for
+    // more powers of 2 on the left.
+    if (exponent > k)
+        return false;
+
+    // 5^k has more than k bits for k > 0.
+    // Avoid allocating an enormous power.
+    if (static_cast<uint128>(k) >
+        unscaled.bit_length())
+        return false;
+
+    const basic_bigint<Allocator> power5 =
+        powb(basic_bigint<Allocator>(5), k);
+
+    return compare_scaled(
+        unscaled, static_cast<int128>(exponent),
+        power5, static_cast<int128>(k), ec) == 0;
+}
+
+// Returns -1, 0, +1 for comparison with 10^k.
+template <typename Allocator>
+int compare_power10(
+    const basic_bigint<Allocator>& unscaled,
+    uint64_t exponent,
+    uint64_t k,
+    std::error_code& ec)
+{
+    uint64_t workingBits = 128;
+
+    for (;;) {
+        const binary_interval<Allocator> value = exact_interval(
+            unscaled,
+            static_cast<int128>(exponent),
+            workingBits
+        );
+
+        binary_interval<Allocator> power =
+            pow5_interval<Allocator>(k, workingBits);
+
+        power.exponent += static_cast<int128>(k);
+
+        // The entire value interval is below 10^k.
+        if (compare_scaled(
+                value.hi, value.exponent,
+                power.lo, power.exponent,ec ) < 0)
+            return -1;
+
+        // The entire value interval is above 10^k.
+        if (compare_scaled(
+                value.lo, value.exponent,
+                power.hi, power.exponent, ec) > 0)
+            return 1;
+
+        // Handle exact equality without endless refinement.
+        if (exactly_power_of_ten(unscaled, exponent, k, ec))
+            return 0;
+
+        if (JSONCONS_UNLIKELY(ec))
+        {
+            return 0;
+        }
+
+        if (workingBits > UINT64_MAX / 2)
+        {
+            ec = cbor_errc::bigfloat_precision_overflow;
+            return 0;
+        }
+
+        workingBits *= 2;
+    }
+}
+
+// Find floor(log10(unscaled * 2^exponent)).
+//
+// This uses O(log(exponent + bit_length)) comparisons,
+// without constructing the expanded value.
+template <typename Allocator>
+uint64_t decimal_order(
+    const basic_bigint<Allocator>& unscaled,
+    uint64_t exponent,
+    std::error_code& ec)
+{
+    const uint128 upper =
+        unscaled.bit_width() +
+        static_cast<uint128>(exponent);
+
+    if (upper > static_cast<uint128>(UINT64_MAX))
+    {
+        ec = cbor_errc::bigfloat_decimal_exponent_overflow;
+        return 0;
+    }
+
+    uint64_t low = 0;
+    uint64_t high = static_cast<uint64_t>(upper);
+
+    // The input is a positive integer, so it is >= 10^0.
+    while (low < high) 
+    {
+        const uint64_t mid =
+            low + (high - low + 1) / 2;
+
+        if (compare_power10(
+                unscaled, exponent, mid, ec) >= 0)
+            low = mid;
+        else
+            high = mid - 1;
+        if (JSONCONS_UNLIKELY(ec)) {
+            return low;
+        }
+    }
+
+    return low;
+}
+
+// Round a nonnegative rational number to the nearest
+// integer, ties to even.
+template <typename Allocator>
+basic_bigint<Allocator> divide_round_even(
+    const basic_bigint<Allocator>& numerator,
+    const basic_bigint<Allocator>& denominator)
+{
+    basic_bigint<Allocator> remainder;
+
+    basic_bigint<Allocator> quotient;
+    numerator.divide(denominator, quotient, remainder, true);
+
+    remainder <<= (1);
+
+    if (remainder > denominator ||
+        (remainder == denominator &&
+         quotient.test_bit(0))) {
+        quotient += basic_bigint<Allocator>(1);
+    }
+
+    return quotient;
+}
+
+// Round:
+//
+//     (numerator / denominator) * 2^binaryShift
+//
+// All shifts are bounded by the working precision
+// when the decimal order has been chosen correctly.
+template <typename Allocator>
+basic_bigint<Allocator> round_scaled_ratio(
+    basic_bigint<Allocator> numerator,
+    basic_bigint<Allocator> denominator,
+    int128 binaryShift,
+    std::error_code& ec)
+{
+    if (binaryShift >= 0) {
+        if (binaryShift > static_cast<int128>(UINT64_MAX))
+        {
+            ec = cbor_errc::bigfloat_shift_too_large;
+            return basic_bigint<Allocator>{};
+        }
+
+        numerator <<= (
+            static_cast<uint64_t>(binaryShift));
+    } else {
+        const int128 amount = -binaryShift;
+
+        if (amount > static_cast<int128>(UINT64_MAX))
+        {
+            ec = cbor_errc::bigfloat_shift_too_large;
+            return basic_bigint<Allocator>{};
+        }
+
+        denominator <<= (
+            static_cast<uint64_t>(amount));
+    }
+
+    return divide_round_even(numerator, denominator);
+}
+
+// Exact midpoint test:
+//
+// m * 2^e == (q + 1/2) * 10^d
+//
+// Equivalently:
+//
+// m * 2^(e+1) == (2*q+1) * 5^d * 2^d
+template <typename Allocator>
+bool exactly_halfway(
+    const basic_bigint<Allocator>& unscaled,
+    uint64_t exponent,
+    uint64_t d,
+    const basic_bigint<Allocator>& lowerRounded,
+    std::error_code& ec)
+{
+    // The right side has exactly d factors of 2.
+    // If the left side has more, equality is impossible.
+    if (static_cast<uint128>(exponent) + 1 >
+        static_cast<uint128>(d))
+        return false;
+
+    // With exponent + 1 <= d, an exact tie requires
+    // 5^d to divide the input unscaled.
+    // Therefore d cannot exceed its bit length.
+    if (static_cast<uint128>(d) >
+        unscaled.bit_length())
+        return false;
+
+    basic_bigint<Allocator> odd = lowerRounded;
+    odd <<= (1);
+    odd += basic_bigint<Allocator>(1);
+
+    const basic_bigint<Allocator> power5 =
+        powb(basic_bigint<Allocator>(5), d);
+
+    odd *= power5;
+
+    return compare_scaled(
+        unscaled,
+        static_cast<int128>(exponent) + 1,
+        odd,
+        static_cast<int128>(d),
+        ec
+    ) == 0;
+}
+
+// Round m * 2^e / 10^d to nearest integer.
+//
+// Increase working precision only when the bounds
+// do not determine a unique answer.
+template <typename Allocator>
+basic_bigint<Allocator> rounded_decimal_mantissa(
+    const basic_bigint<Allocator>& unscaled,
+    uint64_t exponent,
+    uint64_t d,
+    uint64_t precision,
+    std::error_code& ec)
+{
+    if (precision > (UINT64_MAX - 128) / 4)
+    {
+        ec = cbor_errc::bigfloat_precision_overflow;
+        return basic_bigint<Allocator>{};
+    }
+
+    uint64_t workingBits =
+        std::max<uint64_t>(128, precision * 4 + 128);
+
+    for (;;) {
+        const binary_interval<Allocator> value = exact_interval(
+            unscaled,
+            static_cast<int128>(exponent),
+            workingBits
+        );
+
+        const binary_interval<Allocator> power =
+            pow5_interval<Allocator>(d, workingBits);
+
+        const int128 shift =
+            value.exponent -
+            power.exponent -
+            static_cast<int128>(d);
+
+        const basic_bigint<Allocator> lower = round_scaled_ratio(
+            value.lo, power.hi, shift, ec
+        );
+
+        const basic_bigint<Allocator> upper = round_scaled_ratio(
+            value.hi, power.lo, shift, ec
+        );
+        if (JSONCONS_UNLIKELY(ec)) 
+        {
+            return lower;
+        }
+
+        if (lower == upper)
+            return lower;
+
+        // Exact ties can otherwise remain ambiguous forever.
+        basic_bigint<Allocator> next = lower;
+        next += basic_bigint<Allocator>(1);
+
+        if (upper == next &&
+            exactly_halfway(unscaled, exponent, d, lower, ec)) {
+            return lower.test_bit(0) ? upper : lower;
+        }
+        if (JSONCONS_UNLIKELY(ec)) 
+        {
+            return lower;
+        }
+
+        if (workingBits > UINT64_MAX / 2)
+        {
+            ec = cbor_errc::bigfloat_precision_overflow;
+            return lower;
+        }
+
+        workingBits *= 2;
+    }
+}
+
+// Compact an exact positive integer m * 2^e
+// by moving as many powers of 10 as possible
+// into a negative decimal scale.
+template <typename Allocator>
+basic_bigdec<Allocator> compact_exact_positive(
+    basic_bigint<Allocator> unscaled,
+    uint64_t exponent)
+{
+    uint64_t canceled = 0;
+
+    while (canceled < exponent &&
+           unscaled.mod_small(5) == 0) {
+        unscaled.divmod_small(5);
+        ++canceled;
+    }
+
+    unscaled <<= (exponent - canceled);
+
+    return {
+        std::move(unscaled),
+        -static_cast<int64_t>(canceled)
+    };
+}
+
+} // namespace
+
+template <typename Allocator>
+void from_cbor_bigfloat_positive_rounded(
+    basic_bigint<Allocator> unscaled,
+    uint64_t exponent,
+    uint64_t precision,
+    basic_bigdec<Allocator>& value,
+    std::error_code& ec)
+{
+    if (precision == 0)
+    {
+        ec = cbor_errc::precison_must_be_positive;
+        return;
+    }
+
+    if (unscaled.is_zero())
+    {
+        value = {basic_bigint<Allocator>(0), 0};
+        return;
+    }
+
+    const bool negative = unscaled < basic_bigint<Allocator>(0);
+
+    if (negative)
+        unscaled = -unscaled;
+
+    // decimalOrder = floor(log10(abs(m) * 2^e)).
+    const uint64_t decimalOrder = decimal_order(unscaled, exponent, ec);
+    if (ec) 
+    {
+    }
+
+    // The exact integer already fits the requested
+    // significant-digit precision.
+    if (static_cast<uint128>(decimalOrder) + 1 <=
+        static_cast<uint128>(precision)) {
+
+        basic_bigdec<Allocator> result = compact_exact_positive(
+            std::move(unscaled), exponent
+        );
+
+        if (negative)
+            result.set_negative(result.unscaled().is_negative() ? false : true);
+
+        value = result;
+        return;
+    }
+
+    // Number of decimal places to discard.
+    uint64_t decimalShift =
+        decimalOrder - (precision - 1);
+
+    basic_bigint<Allocator> rounded = rounded_decimal_mantissa(
+        unscaled,
+        exponent,
+        decimalShift,
+        precision,
+        ec
+    );
+
+    if (JSONCONS_UNLIKELY(ec)) 
+    {
+        return;
+    }
+
+    // Rounding can increase the digit count:
+    // 999 -> 1000, with precision 3.
+    //
+    // This power is only precision digits long,
+    // never exponent digits long.
+    const basic_bigint<Allocator> precisionLimit =
+        powb(basic_bigint<Allocator>(10), precision);
+
+    if (rounded >= precisionLimit) {
+        if (rounded.divmod_small(10) != 0)
+        {
+            ec = cbor_errc::bigfloat_invalid_rounding_carry;
+            return;
+        }
+
+        ++decimalShift;
+    }
+
+    // Remove trailing decimal zeros to minimize
+    // the resulting unscaled.
+    while (rounded.mod_small(10) == 0) {
+        rounded.divmod_small(10);
+        ++decimalShift;
+    }
+
+    // scale = -decimalShift.
+    // Allow decimalShift == 2^63, which maps
+    // exactly to INT64_MIN.
+    constexpr uint64_t maxNegativeScaleMagnitude =
+        uint64_t(1) << 63;
+
+    if (decimalShift > maxNegativeScaleMagnitude)
+    {
+        ec = cbor_errc::bigfloat_decimal_scale_overflow;
+        return;
+    }
+
+    if (negative)
+        rounded = -rounded;
+
+    const int64_t scale =
+        decimalShift == maxNegativeScaleMagnitude
+            ? INT64_MIN
+            : -static_cast<int64_t>(decimalShift);
+
+    value = basic_bigdec<Allocator> {
+        std::move(rounded),
+        scale
+    };
+    return;
+}
+
+template <typename Allocator>
+void from_cbor_bigfloat(basic_bigint<Allocator> unscaled, 
+    int64_t exponent,
+    basic_bigdec<Allocator>& value,
+    uint64_t max_decimal_places,
+    std::error_code& ec)
+{
+    constexpr uint64_t max_scale =
+        static_cast<uint64_t>(
+            (std::numeric_limits<int64_t>::max)()
+        );
+
+    if (max_decimal_places > max_scale)
+    {
+        ec = cbor_errc::bigfloat_scale_overflow;
+        return;
+    }
+
+    if (unscaled.is_zero())
+    {
+        value = basic_bigdec<Allocator>{ basic_bigint<Allocator>(0), 0 };
+        return;
+    }
+
+    const bool negative = unscaled < basic_bigint<Allocator>(0);
+
+    if (negative)
+    {
+        unscaled.set_negative(false);
+    }
+
+    if (exponent >= 0) {
+        from_cbor_bigfloat_positive_rounded(unscaled, exponent, max_decimal_places, value, ec);
+        if (negative)
+        {
+            value.set_negative(true);
+        }
+        return;
+    }
+
+    // Absolute exponent, safe for INT64_MIN.
+    uint64_t k =
+        static_cast<uint64_t>(-(exponent + 1)) + 1;
+
+    // Cancel powers of 2.
+    const uint128 trailing = unscaled.trailing_zero_bits();
+
+    const uint64_t cancel =
+        trailing >= static_cast<uint128>(k)
+            ? k
+            : static_cast<uint64_t>(trailing);
+
+    if (cancel != 0)
+        unscaled >>= (cancel);
+
+    k -= cancel;
+
+    // Exact conversion when the scale fits.
+    if (k <= max_decimal_places) {
+        if (k != 0)
+            unscaled *= jsoncons::powb(basic_bigint<Allocator>(5), k);
+
+        if (negative)
+            unscaled = -unscaled;
+
+        value = basic_bigdec<Allocator>{
+            std::move(unscaled),
+            static_cast<int64_t>(k)
+        };
+        return;
+    }
+
+    // Round to max_decimal_places.
+    //
+    // m / 2^k * 10^scale
+    // = m * 5^scale / 2^(k-scale)
+
+    const uint64_t scale = max_decimal_places;
+    const uint64_t shift = k - scale;
+
+    // Conservative early-zero bound:
+    // 5^scale < 2^(3*scale).
+    //
+    // If shift >= bit_length(m) + 3*scale,
+    // the rounded result must be zero.
+    const uint128 bits = unscaled.bit_length();
+    const uint128 bound =
+        bits + static_cast<uint128>(3) * scale;
+
+    if (static_cast<uint128>(shift) >= bound) {
+        value = basic_bigdec<Allocator>{
+            basic_bigint<Allocator>(0),
+            static_cast<int64_t>(scale)
+        };
+        return;
+    }
+
+    // Compute scaled positive magnitude.
+    unscaled *= jsoncons::powb(basic_bigint<Allocator>(5), scale);
+
+    // Round unscaled / 2^shift using HALF_EVEN.
+    basic_bigint<Allocator> quotient = unscaled;
+    quotient >>= (shift);
+
+    const bool halfBit = unscaled.test_bit(shift - 1);
+    const bool lowerBits = unscaled.any_low_bits(shift - 1);
+    const bool odd = quotient.test_bit(0);
+
+    if (halfBit && (lowerBits || odd))
+        quotient += basic_bigint<Allocator>(1);
+
+    if (negative && !quotient.is_zero())
+        quotient = -quotient;
+
+    value = basic_bigdec<Allocator> {
+        std::move(quotient),
+        static_cast<int64_t>(scale)
+    };
+    return;
+}
+
+template <typename Source,typename Allocator>
+class basic_cbor_parser;
+
+enum class parse_mode : std::uint8_t { root, accept, array, typed_array, indefinite_array, map_key, map_value, indefinite_map_key, indefinite_map_value, multi_dim };
 
 struct parse_state 
 {
     parse_mode mode; 
     std::size_t length;
     bool pop_stringref_map_stack;
-    std::size_t index{0};
-
-    parse_state(parse_mode mode, std::size_t length, bool pop_stringref_map_stack = false) noexcept
-        : mode(mode), length(length), pop_stringref_map_stack(pop_stringref_map_stack)
-    {
-    }
-
-    parse_state(const parse_state&) = default;
-    parse_state(parse_state&&) = default;
-    parse_state& operator=(const parse_state&) = default;
-    parse_state& operator=(parse_state&&) = default;
-    
-    ~parse_state() = default;
+    std::size_t index;
 };
 
 template <typename Source,typename Allocator=std::allocator<char>>
@@ -63,38 +794,51 @@ class basic_cbor_parser : public ser_context
     using allocator_type = Allocator;
     using char_allocator_type = typename std::allocator_traits<allocator_type>:: template rebind_alloc<char_type>;
     using byte_allocator_type = typename std::allocator_traits<allocator_type>:: template rebind_alloc<uint8_t>;                  
+    using size_type_allocator_type = typename std::allocator_traits<allocator_type>:: template rebind_alloc<std::size_t>;                  
     using tag_allocator_type = typename std::allocator_traits<allocator_type>:: template rebind_alloc<uint64_t>;                 
     using parse_state_allocator_type = typename std::allocator_traits<allocator_type>:: template rebind_alloc<parse_state>;                         
     using string_type = std::basic_string<char_type,char_traits_type,char_allocator_type>;
-    using byte_string_type = std::vector<uint8_t,byte_allocator_type>;
+    using string_view_type = jsoncons::basic_string_view<char_type>;
 
     struct mapped_string
     {
         using allocator_type = Allocator;
 
-        jsoncons::cbor::detail::cbor_major_type type;
+        jsoncons::cbor::cbor_major_type type;
         string_type str;
-        byte_string_type bytes;
+        std::vector<uint8_t,byte_allocator_type> bytes;
 
         mapped_string(const string_type& str, const allocator_type& alloc = allocator_type())
-            : type(jsoncons::cbor::detail::cbor_major_type::text_string), str(str.c_str(), str.size(), alloc), bytes(alloc)
+            : type(jsoncons::cbor::cbor_major_type::text_string), 
+              str(str.data(), str.size(), alloc), bytes(alloc)
+        {
+        }
+
+        mapped_string(const string_view_type& sv, const allocator_type& alloc = allocator_type())
+            : type(jsoncons::cbor::cbor_major_type::text_string), str(sv.data(), sv.size(), alloc), bytes(alloc)
         {
         }
 
         mapped_string(string_type&& str, const allocator_type& alloc = allocator_type())
-            : type(jsoncons::cbor::detail::cbor_major_type::text_string), str(std::move(str), alloc), bytes(alloc)
+            : type(jsoncons::cbor::cbor_major_type::text_string), str(std::move(str), alloc), bytes(alloc)
         {
         }
 
-        mapped_string(const byte_string_type& bytes, 
+        mapped_string(const std::vector<uint8_t,byte_allocator_type>& bytes, 
             const allocator_type& alloc = allocator_type())
-            : type(jsoncons::cbor::detail::cbor_major_type::byte_string), str(alloc), bytes(bytes,alloc)
+            : type(jsoncons::cbor::cbor_major_type::byte_string), str(alloc), bytes(bytes,alloc)
         {
         }
 
-        mapped_string(byte_string_type&& bytes, 
+        mapped_string(const byte_string_view& bytes,
             const allocator_type& alloc = allocator_type())
-            : type(jsoncons::cbor::detail::cbor_major_type::byte_string), str(alloc), bytes(std::move(bytes),alloc)
+            : type(jsoncons::cbor::cbor_major_type::byte_string), str(alloc), bytes(bytes.begin(),bytes.end(),alloc)
+        {
+        }
+
+        mapped_string(std::vector<uint8_t,byte_allocator_type>&& bytes, 
+            const allocator_type& alloc = allocator_type())
+            : type(jsoncons::cbor::cbor_major_type::byte_string), str(alloc), bytes(std::move(bytes),alloc)
         {
         }
 
@@ -137,12 +881,19 @@ class basic_cbor_parser : public ser_context
     allocator_type alloc_;
     Source source_;
     int max_nesting_depth_;
+    std::size_t max_dimensions_{0};
+    uint64_t bigfloat_precision_;
     string_type text_buffer_;
-    byte_string_type bytes_buffer_;
-    std::vector<parse_state,parse_state_allocator_type> state_stack_;
-    byte_string_type typed_array_;
-    std::vector<std::size_t> shape_;
+    std::vector<uint8_t,byte_allocator_type> bytes_buffer_;
+    small_stack<parse_state,8,parse_state_allocator_type> state_stack_;
+
+    std::vector<std::shared_ptr<typed_array_iterator>> typed_array_stack_;
     std::vector<stringref_map,stringref_map_allocator_type> stringref_map_stack_;
+    mdarray_order order_{};
+    typed_array_tags array_tag_{};
+    semantic_tag typed_array_tag_{};
+    std::vector<std::size_t,size_type_allocator_type> extents_;
+    std::size_t mdarray_size_{0};
 
     struct read_byte_string_from_buffer
     {
@@ -162,6 +913,11 @@ class basic_cbor_parser : public ser_context
                 c.push_back(b);
             }
         }
+
+        byte_string_view view(std::error_code&)
+        {
+            return bytes;
+        }
     };
 
     struct read_byte_string_from_source
@@ -177,6 +933,11 @@ class basic_cbor_parser : public ser_context
         {
             source->read_byte_string(cont,ec);
         }
+
+        byte_string_view view(std::error_code& ec)
+        {
+            return source->read_byte_string_view(ec);
+        }
     };
 
 public:
@@ -187,13 +948,15 @@ public:
        : alloc_(alloc),
          source_(std::forward<Sourceable>(source)),
          max_nesting_depth_(options.max_nesting_depth()),
+         max_dimensions_(options.max_dimensions()),
+         bigfloat_precision_(options.bigfloat_precision()),
          text_buffer_(alloc),
          bytes_buffer_(alloc),
          state_stack_(alloc),
-         typed_array_(alloc),
-         stringref_map_stack_(alloc)
+         stringref_map_stack_(alloc),
+         extents_(alloc)
     {
-        state_stack_.emplace_back(parse_mode::root,0);
+        state_stack_.push(parse_state{parse_mode::root, 0, false, 0});
     }
     
     basic_cbor_parser(const basic_cbor_parser&) = delete;
@@ -205,7 +968,7 @@ public:
 
     void restart()
     {
-        more_ = true;
+        more_ = !done_;
     }
 
     void reset()
@@ -216,10 +979,42 @@ public:
         bytes_buffer_.clear();
         raw_tag_ = 0;
         state_stack_.clear();
-        state_stack_.emplace_back(parse_mode::root,0);
-        typed_array_.clear();
+        state_stack_.push(parse_state{parse_mode::root, 0, false, 0});
         stringref_map_stack_.clear();
         nesting_depth_ = 0;
+    }
+
+    bool is_typed_array() const
+    {
+        return state_stack_.top().mode == parse_mode::typed_array;
+    }
+
+    bool is_multi_dim() const
+    {
+        return state_stack_.size() >=2 && state_stack_[state_stack_.size()-2].mode == parse_mode::multi_dim;
+    }
+    mdarray_order order() const
+    {
+        JSONCONS_ASSERT(!typed_array_stack_.empty());
+        return typed_array_stack_.back()->order();
+    }
+
+    typed_array_tags array_tag() const
+    {
+        JSONCONS_ASSERT(!typed_array_stack_.empty());
+        return typed_array_stack_.back()->array_tag();
+    }
+
+    jsoncons::span<uint8_t> array_buffer()
+    {
+        JSONCONS_ASSERT(!typed_array_stack_.empty());
+        return typed_array_stack_.back()->array_buffer();
+    }
+
+    jsoncons::span<const std::size_t> extents() const 
+    {
+        JSONCONS_ASSERT(!typed_array_stack_.empty());
+        return typed_array_stack_.back()->extents();
     }
 
     template <typename Sourceable>
@@ -259,12 +1054,12 @@ public:
         return !more_;
     }
 
-    std::size_t line() const override
+    std::size_t line() const final
     {
         return 0;
     }
 
-    std::size_t column() const override
+    std::size_t column() const final
     {
         return source_.position();
     }
@@ -274,76 +1069,191 @@ public:
         return raw_tag_;
     }
 
-    void parse(item_event_visitor& visitor, std::error_code& ec)
+    void to_end_array()
+    {
+        state_stack_.pop();
+    }
+
+    void parse(generic_visitor& visitor, std::error_code& ec)
     {
         while (!done_ && more_)
         {
-            switch (state_stack_.back().mode)
+            switch (state_stack_.top().mode)
             {
                 case parse_mode::multi_dim:
                 {
-                    if (state_stack_.back().index == 0)
+                    JSONCONS_ASSERT(!typed_array_stack_.empty());
+                    typed_array_stack_.pop_back();
+                    state_stack_.pop();
+                    break;
+                }
+                case parse_mode::typed_array:
+                {
+                    JSONCONS_ASSERT(!typed_array_stack_.empty());
+                    read_typed_array_item(visitor, ec);
+                    auto iter = typed_array_stack_.back();
+                    if (iter->done())
                     {
-                        ++state_stack_.back().index;
-                        read_item(visitor, ec);
-                    }
-                    else
-                    {
-                        produce_end_multi_dim(visitor, ec);
+                        if (level() == mark_level_)
+                        {
+                            more_ = false;
+                        }
+                        if (!is_multi_dim())
+                        {
+                            typed_array_stack_.pop_back();
+                        }
+                        state_stack_.pop();
                     }
                     break;
                 }
                 case parse_mode::array:
                 {
-                    if (state_stack_.back().index < state_stack_.back().length)
+                    if (is_multi_dim())
                     {
-                        ++state_stack_.back().index;
-                        read_item(visitor, ec);
+                        JSONCONS_ASSERT(!typed_array_stack_.empty());
+                        auto iter = typed_array_stack_.back();
+                        if (!iter->done())
+                        {
+                            iter->next(visitor, *this, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
+                        else
+                        {
+                            if (iter->count() != state_stack_.top().length)
+                            {
+                                ec = cbor_errc::invalid_mdarray;
+                                return;
+                            }
+                            end_classical_array_storage(ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
                     }
                     else
                     {
-                        end_array(visitor, ec);
+                        if (state_stack_.top().index < state_stack_.top().length)
+                        {
+                            ++state_stack_.top().index;
+                            read_item(visitor, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
+                        else
+                        {
+                            end_array(visitor, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
                     }
                     break;
                 }
                 case parse_mode::indefinite_array:
                 {
-                    auto c = source_.peek();
-                    if (JSONCONS_UNLIKELY(c.eof))
+                    if (is_multi_dim()) 
                     {
-                        ec = cbor_errc::unexpected_eof;
-                        more_ = false;
-                        return;
-                    }
-                    if (c.value == 0xff)
-                    {
-                        source_.ignore(1);
-                        end_array(visitor, ec);
+                        JSONCONS_ASSERT(!typed_array_stack_.empty());
+                        auto iter = typed_array_stack_.back();
+                        if (!iter->done())
+                        {
+                            iter->next(visitor, *this, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
+                        else
+                        {
+                            auto c = source_.peek();
+                            if (JSONCONS_UNLIKELY(c.eof))
+                            {
+                                ec = cbor_errc::unexpected_eof;
+                                more_ = false;
+                                return;
+                            }
+                            if (c.value == 0xff)
+                            {
+                                source_.ignore(1);
+                            }
+                            else
+                            {
+                                ec = cbor_errc::invalid_mdarray;
+                                return;
+                            }
+                            end_classical_array_storage(ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
                     }
                     else
                     {
-                        read_item(visitor, ec);
+                        auto c = source_.peek();
+                        if (JSONCONS_UNLIKELY(c.eof))
+                        {
+                            ec = cbor_errc::unexpected_eof;
+                            more_ = false;
+                            return;
+                        }
+                        if (c.value == 0xff)
+                        {
+                            source_.ignore(1);
+                            end_array(visitor, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
+                        else
+                        {
+                            read_item(visitor, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                        }
                     }
                     break;
                 }
                 case parse_mode::map_key:
                 {
-                    if (state_stack_.back().index < state_stack_.back().length)
+                    if (state_stack_.top().index < state_stack_.top().length)
                     {
-                        ++state_stack_.back().index;
-                        state_stack_.back().mode = parse_mode::map_value;
+                        ++state_stack_.top().index;
+                        state_stack_.top().mode = parse_mode::map_value;
                         read_item(visitor, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
                     }
                     else
                     {
                         end_object(visitor, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
                     }
                     break;
                 }
                 case parse_mode::map_value:
                 {
-                    state_stack_.back().mode = parse_mode::map_key;
+                    state_stack_.top().mode = parse_mode::map_key;
                     read_item(visitor, ec);
+                    if (JSONCONS_UNLIKELY(ec))
+                    {
+                        return;
+                    }
                     break;
                 }
                 case parse_mode::indefinite_map_key:
@@ -359,24 +1269,40 @@ public:
                     {
                         source_.ignore(1);
                         end_object(visitor, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
                     }
                     else
                     {
-                        state_stack_.back().mode = parse_mode::indefinite_map_value;
+                        state_stack_.top().mode = parse_mode::indefinite_map_value;
                         read_item(visitor, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
                     }
                     break;
                 }
                 case parse_mode::indefinite_map_value:
                 {
-                    state_stack_.back().mode = parse_mode::indefinite_map_key;
+                    state_stack_.top().mode = parse_mode::indefinite_map_key;
                     read_item(visitor, ec);
+                    if (JSONCONS_UNLIKELY(ec))
+                    {
+                        return;
+                    }
                     break;
                 }
                 case parse_mode::root:
                 {
-                    state_stack_.back().mode = parse_mode::accept;
+                    state_stack_.top().mode = parse_mode::accept;
                     read_item(visitor, ec);
+                    if (JSONCONS_UNLIKELY(ec))
+                    {
+                        return;
+                    }
                     break;
                 }
                 case parse_mode::accept:
@@ -391,8 +1317,24 @@ public:
             }
         }
     }
-private:
-    void read_item(item_event_visitor& visitor, std::error_code& ec)
+
+    void read_typed_array_item(generic_visitor& visitor, std::error_code& ec)
+    {
+        JSONCONS_ASSERT(!typed_array_stack_.empty());
+        auto iter = typed_array_stack_.back();
+        if (!iter->done())
+        {
+            iter->next(visitor, *this, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                more_ = false;
+                return;
+            }
+            more_ = !cursor_mode_;
+        }
+    }
+
+    void read_item(generic_visitor& visitor, std::error_code& ec)
     {
         read_tags(ec);
         if (JSONCONS_UNLIKELY(ec))
@@ -406,14 +1348,21 @@ private:
             more_ = false;
             return;
         }
-        jsoncons::cbor::detail::cbor_major_type major_type = get_major_type(c.value);
-        uint8_t info = get_additional_information_value(c.value);
+        jsoncons::cbor::cbor_major_type major_type = get_major_type(c.value);
+        uint8_t info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
+        {
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
 
         switch (major_type)
         {
-            case jsoncons::cbor::detail::cbor_major_type::unsigned_integer:
+            case jsoncons::cbor::cbor_major_type::unsigned_integer:
             {
-                uint64_t val = get_uint64_value(ec);
+                source_.ignore(1);
+                uint64_t val = read_unsigned_integer(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
@@ -437,19 +1386,19 @@ private:
                     auto& str = stringref_map_stack_.back().at(index);
                     switch (str.type)
                     {
-                        case jsoncons::cbor::detail::cbor_major_type::text_string:
+                        case jsoncons::cbor::cbor_major_type::text_string:
                         {
-                            handle_string(visitor, jsoncons::basic_string_view<char>(str.str.data(),str.str.length()),ec);
+                            handle_string(visitor, jsoncons::string_view(str.str.data(),str.str.length()),ec);
                             if (JSONCONS_UNLIKELY(ec))
                             {
                                 return;
                             }
                             break;
                         }
-                        case jsoncons::cbor::detail::cbor_major_type::byte_string:
+                        case jsoncons::cbor::cbor_major_type::byte_string:
                         {
                             read_byte_string_from_buffer read(byte_string_view(str.bytes));
-                            write_byte_string(read, visitor, ec);
+                            read_byte_string(read, visitor, ec);
                             if (JSONCONS_UNLIKELY(ec))
                             {
                                 return;
@@ -457,8 +1406,11 @@ private:
                             break;
                         }
                         default:
-                            JSONCONS_UNREACHABLE();
-                            break;
+                        {
+                            ec = cbor_errc::invalid_major_type;
+                            more_ = false;
+                            return;
+                        }
                     }
                 }
                 else
@@ -473,107 +1425,122 @@ private:
                         other_tags_[item_tag] = false;
                     }
                     visitor.uint64_value(val, tag, *this, ec);
+                    if (JSONCONS_UNLIKELY(ec))
+                    {
+                        return;
+                    }
                     more_ = !cursor_mode_;
                 }
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::negative_integer:
+            case jsoncons::cbor::cbor_major_type::negative_integer:
             {
-                int64_t val = get_int64_value(ec);
+                source_.ignore(1);
+                read_negative_integer (info, visitor, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
-                semantic_tag tag = semantic_tag::none;
-                if (other_tags_[item_tag])
-                {
-                    if (raw_tag_ == 1)
-                    {
-                        tag = semantic_tag::epoch_second;
-                    }
-                    other_tags_[item_tag] = false;
-                }
-                visitor.int64_value(val, tag, *this, ec);
-                more_ = !cursor_mode_;
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::byte_string:
+            case jsoncons::cbor::cbor_major_type::byte_string:
             {
                 read_byte_string_from_source read(this);
-                write_byte_string(read, visitor, ec);
+                read_byte_string(read, visitor, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::text_string:
+            case jsoncons::cbor::cbor_major_type::text_string:
             {
-                text_buffer_.clear();
-
-                read_text_string(text_buffer_, ec);
+                source_.ignore(1);
+                auto sv = read_text_string_view(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
-                auto result = unicode_traits::validate(text_buffer_.data(),text_buffer_.size());
-                if (result.ec != unicode_traits::conv_errc())
+                auto result = unicode_traits::validate(sv.data(),sv.size());
+                if (result.ec != unicode_traits::unicode_errc())
                 {
-                    ec = cbor_errc::invalid_utf8_text_string;
+                    ec = cbor_errc::invalid_utf8;
                     more_ = false;
                     return;
                 }
-                handle_string(visitor, jsoncons::basic_string_view<char>(text_buffer_.data(),text_buffer_.length()),ec);
+                handle_string(visitor, sv, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::semantic_tag:
+            case jsoncons::cbor::cbor_major_type::tag:
             {
                 JSONCONS_UNREACHABLE();
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::simple:
+            case jsoncons::cbor::cbor_major_type::simple:
             {
                 switch (info)
                 {
                     case 0x14:
-                        visitor.bool_value(false, semantic_tag::none, *this, ec);
-                        more_ = !cursor_mode_;
                         source_.ignore(1);
+                        visitor.bool_value(false, semantic_tag::none, *this, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
+                        more_ = !cursor_mode_;
                         break;
                     case 0x15:
-                        visitor.bool_value(true, semantic_tag::none, *this, ec);
-                        more_ = !cursor_mode_;
                         source_.ignore(1);
+                        visitor.bool_value(true, semantic_tag::none, *this, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
+                        more_ = !cursor_mode_;
                         break;
                     case 0x16:
-                        visitor.null_value(semantic_tag::none, *this, ec);
-                        more_ = !cursor_mode_;
                         source_.ignore(1);
+                        visitor.null_value(semantic_tag::none, *this, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
+                        more_ = !cursor_mode_;
                         break;
                     case 0x17:
-                        visitor.null_value(semantic_tag::undefined, *this, ec);
-                        more_ = !cursor_mode_;
                         source_.ignore(1);
+                        visitor.null_value(semantic_tag::undefined, *this, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
+                        more_ = !cursor_mode_;
                         break;
                     case 0x19: // Half-Precision Float (two-byte IEEE 754)
                     {
-                        uint64_t val = get_uint64_value(ec);
+                        source_.ignore(1);
+                        uint64_t val = read_unsigned_integer(info, ec);
                         if (JSONCONS_UNLIKELY(ec))
                         {
                             return;
                         }
                         visitor.half_value(static_cast<uint16_t>(val), semantic_tag::none, *this, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
                         more_ = !cursor_mode_;
                         break;
                     }
                     case 0x1a: // Single-Precision Float (four-byte IEEE 754)
                     case 0x1b: // Double-Precision Float (eight-byte IEEE 754)
                     {
-                        double val = get_double(ec);
+                        source_.ignore(1);
+                        double val = read_double(info, ec);
                         if (JSONCONS_UNLIKELY(ec))
                         {
                             return;
@@ -588,6 +1555,10 @@ private:
                             other_tags_[item_tag] = false;
                         }
                         visitor.double_value(val, tag, *this, ec);
+                        if (JSONCONS_UNLIKELY(ec))
+                        {
+                            return;
+                        }
                         more_ = !cursor_mode_;
                         break;
                     }
@@ -600,62 +1571,100 @@ private:
                 }
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::array:
+            case jsoncons::cbor::cbor_major_type::array:
             {
                 if (other_tags_[item_tag])
                 {
                     switch (raw_tag_)
                     {
                         case 0x04:
+                            source_.ignore(1);
                             text_buffer_.clear();
-                            read_decimal_fraction(text_buffer_, ec);
+                            read_bigdecimal(info, text_buffer_, ec);
                             if (JSONCONS_UNLIKELY(ec))
                             {
                                 return;
                             }
                             visitor.string_value(text_buffer_, semantic_tag::bigdec, *this, ec);
-                            more_ = !cursor_mode_;
-                            break;
-                        case 0x05:
-                            text_buffer_.clear();
-                            read_bigfloat(text_buffer_, ec);
                             if (JSONCONS_UNLIKELY(ec))
                             {
                                 return;
                             }
-                            visitor.string_value(text_buffer_, semantic_tag::bigfloat, *this, ec);
                             more_ = !cursor_mode_;
                             break;
-                        case 40: // row major storage
-                            produce_begin_multi_dim(visitor, semantic_tag::multi_dim_row_major, ec);
+                        case 0x05:
+                            source_.ignore(1);
+                            text_buffer_.clear();
+                            read_bigfloat(info, text_buffer_, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                            visitor.string_value(text_buffer_, semantic_tag::bigdec, *this, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                            more_ = !cursor_mode_;
                             break;
-                        case 1040: // column major storage
-                            produce_begin_multi_dim(visitor, semantic_tag::multi_dim_column_major, ec);
+                        case 40: // row-major storage
+                            order_ = mdarray_order::row_major;
+                            read_mdarray_header(visitor, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
+                            break;
+                        case 1040: // column-major storage
+                            order_ = mdarray_order::column_major;
+                            read_mdarray_header(visitor, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
                             break;
                         default:
-                            begin_array(visitor, info, ec);
+                            source_.ignore(1);
+                            begin_array(info, visitor, ec);
+                            if (JSONCONS_UNLIKELY(ec))
+                            {
+                                return;
+                            }
                             break;
                     }
                     other_tags_[item_tag] = false;
                 }
                 else
                 {
-                    begin_array(visitor, info, ec);
+                    source_.ignore(1);
+                    begin_array(info, visitor, ec);
+                    if (JSONCONS_UNLIKELY(ec))
+                    {
+                        return;
+                    }
                 }
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::map:
+            case jsoncons::cbor::cbor_major_type::map:
             {
-                begin_object(visitor, info, ec);
+                source_.ignore(1);
+                begin_object(info, visitor, ec);
+                if (JSONCONS_UNLIKELY(ec))
+                {
+                    return;
+                }
                 break;
             }
             default:
-                break;
+                ec = cbor_errc::invalid_major_type;
+                more_ = false;
+                return;
         }
         other_tags_[item_tag] = false;
     }
+private:
 
-    void begin_array(item_event_visitor& visitor, uint8_t info, std::error_code& ec)
+    void begin_array(uint8_t info, generic_visitor& visitor, std::error_code& ec)
     {
         if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
         {
@@ -671,49 +1680,101 @@ private:
             other_tags_[stringref_namespace_tag] = false;
             pop_stringref_map_stack = true;
         }
-        switch (info)
+        if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
         {
-            case jsoncons::cbor::detail::additional_info::indefinite_length:
+            state_stack_.push(parse_state{parse_mode::indefinite_array, 0, pop_stringref_map_stack, 0});
+            visitor.begin_array(tag, *this, ec);
+            if (JSONCONS_UNLIKELY(ec))
             {
-                state_stack_.emplace_back(parse_mode::indefinite_array,0,pop_stringref_map_stack);
-                visitor.begin_array(tag, *this, ec);
-                more_ = !cursor_mode_;
-                source_.ignore(1);
-                break;
-            }
-            default: // definite length
-            {
-                std::size_t len = get_size(ec);
-                if (JSONCONS_UNLIKELY(ec))
-                {
-                    return;
-                }
-                state_stack_.emplace_back(parse_mode::array,len,pop_stringref_map_stack);
-                visitor.begin_array(len, tag, *this, ec);
-                more_ = !cursor_mode_;
-                break;
+                return;
             }
         }
+        else // definite length
+        {
+            std::size_t len = read_size(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            state_stack_.push(parse_state{parse_mode::array, len, pop_stringref_map_stack, 0});
+            visitor.begin_array(len, tag, *this, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+        }
+        more_ = !cursor_mode_;
     }
 
-    void end_array(item_event_visitor& visitor, std::error_code& ec)
+    void end_array(generic_visitor& visitor, std::error_code& ec)
     {
         --nesting_depth_;
 
         visitor.end_array(*this, ec);
+        if (JSONCONS_UNLIKELY(ec))
+        {
+            return;
+        }
         more_ = !cursor_mode_;
         if (level() == mark_level_)
         {
             more_ = false;
         }
-        if (state_stack_.back().pop_stringref_map_stack)
+        if (state_stack_.top().pop_stringref_map_stack)
         {
             stringref_map_stack_.pop_back();
         }
-        state_stack_.pop_back();
+        state_stack_.pop();
     }
 
-    void begin_object(item_event_visitor& visitor, uint8_t info, std::error_code& ec)
+    void begin_classical_array_storage(uint8_t info, std::error_code& ec)
+    {
+        if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
+        {
+            ec = cbor_errc::max_nesting_depth_exceeded;
+            more_ = false;
+            return;
+        }
+        bool pop_stringref_map_stack = false;
+        if (other_tags_[stringref_namespace_tag])
+        {
+            stringref_map_stack_.emplace_back();
+            other_tags_[stringref_namespace_tag] = false;
+            pop_stringref_map_stack = true;
+        }
+        if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
+        {
+            state_stack_.push(parse_state{parse_mode::indefinite_array, 0, pop_stringref_map_stack, 0});
+        }
+        else // definite length
+        {
+            std::size_t len = read_size(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            state_stack_.push(parse_state{parse_mode::array, len, pop_stringref_map_stack, 0});
+        }
+        more_ = !cursor_mode_;
+    }
+
+    void end_classical_array_storage(std::error_code&)
+    {
+        --nesting_depth_;
+
+        more_ = !cursor_mode_;
+        if (level() == mark_level_)
+        {
+            more_ = false;
+        }
+        if (state_stack_.top().pop_stringref_map_stack)
+        {
+            stringref_map_stack_.pop_back();
+        }
+        state_stack_.pop();
+    }
+
+    void begin_object(uint8_t info, generic_visitor& visitor, std::error_code& ec)
     {
         if (JSONCONS_UNLIKELY(++nesting_depth_ > max_nesting_depth_))
         {
@@ -728,83 +1789,143 @@ private:
             other_tags_[stringref_namespace_tag] = false;
             pop_stringref_map_stack = true;
         }
-        switch (info)
+        if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
         {
-            case jsoncons::cbor::detail::additional_info::indefinite_length: 
+            state_stack_.push(parse_state{parse_mode::indefinite_map_key,0,pop_stringref_map_stack, 0});
+            visitor.begin_object(semantic_tag::none, *this, ec);
+            if (JSONCONS_UNLIKELY(ec))
             {
-                state_stack_.emplace_back(parse_mode::indefinite_map_key,0,pop_stringref_map_stack);
-                visitor.begin_object(semantic_tag::none, *this, ec);
-                more_ = !cursor_mode_;
-                source_.ignore(1);
-                break;
-            }
-            default: // definite_length
-            {
-                std::size_t len = get_size(ec);
-                if (JSONCONS_UNLIKELY(ec))
-                {
-                    return;
-                }
-                state_stack_.emplace_back(parse_mode::map_key,len,pop_stringref_map_stack);
-                visitor.begin_object(len, semantic_tag::none, *this, ec);
-                more_ = !cursor_mode_;
-                break;
+                return;
             }
         }
+        else // definite_length
+        {
+            std::size_t len = read_size(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            state_stack_.push(parse_state{parse_mode::map_key,len,pop_stringref_map_stack, 0});
+            visitor.begin_object(len, semantic_tag::none, *this, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+        }
+        more_ = !cursor_mode_;
     }
 
-    void end_object(item_event_visitor& visitor, std::error_code& ec)
+    void end_object(generic_visitor& visitor, std::error_code& ec)
     {
         --nesting_depth_;
         visitor.end_object(*this, ec);
+        if (JSONCONS_UNLIKELY(ec))
+        {
+            return;
+        }
+        more_ = !cursor_mode_;
         if (level() == mark_level_)
         {
             more_ = false;
         }
-        more_ = !cursor_mode_;
-        if (state_stack_.back().pop_stringref_map_stack)
+        if (state_stack_.top().pop_stringref_map_stack)
         {
             stringref_map_stack_.pop_back();
         }
-        state_stack_.pop_back();
+        state_stack_.pop();
     }
 
-    void read_text_string(string_type& str, std::error_code& ec)
+    string_view_type read_text_string_view(uint8_t info, std::error_code& ec)
+    {
+        if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
+        {
+            text_buffer_.clear();
+            iterate_text_string_chunks(text_buffer_, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return string_view_type();
+            }
+            return string_view_type(text_buffer_.data(), text_buffer_.size());
+        }
+
+        std::size_t length = read_size(info, ec);
+        if (JSONCONS_UNLIKELY(ec))
+        {
+            return string_view_type();
+        }
+        auto data = source_.read_span(length, text_buffer_);
+        if (data.size() != length)
+        {
+            ec = cbor_errc::unexpected_eof;
+            more_ = false;
+            return string_view_type();
+        }
+        string_view_type sv(reinterpret_cast<const char_type*>(data.data()), data.size());
+        if (!stringref_map_stack_.empty() &&
+            sv.length() >= jsoncons::cbor::detail::min_length_for_stringref(stringref_map_stack_.back().size()))
+        {
+            stringref_map_stack_.back().emplace_back(mapped_string(sv,alloc_));
+        }
+        return sv;
+    }
+
+    byte_string_view read_byte_string_view(std::error_code& ec)
     {
         auto c = source_.peek();
         if (JSONCONS_UNLIKELY(c.eof))
         {
             ec = cbor_errc::unexpected_eof;
             more_ = false;
-            return;
+            return byte_string_view();
         }
-        jsoncons::cbor::detail::cbor_major_type major_type = get_major_type(c.value);
-        uint8_t info = get_additional_information_value(c.value);
-
-        JSONCONS_ASSERT(major_type == jsoncons::cbor::detail::cbor_major_type::text_string);
-        auto func = [&str](Source& source, std::size_t length, std::error_code& ec) -> bool
+        jsoncons::cbor::cbor_major_type major_type = get_major_type(c.value);
+        uint8_t info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
         {
-            if (source_reader<Source>::read(source, str, length) != length)
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return byte_string_view();
+        }
+
+        JSONCONS_ASSERT(major_type == jsoncons::cbor::cbor_major_type::byte_string);
+
+        source_.ignore(1);
+        if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
+        {
+            bytes_buffer_.clear();
+            iterate_byte_string_chunks(bytes_buffer_, ec);
+            if (JSONCONS_UNLIKELY(ec))
             {
-                ec = cbor_errc::unexpected_eof;
-                return false;
+                return byte_string_view();
             }
-            return true;
-        };
-        iterate_string_chunks(func, major_type, ec);
-
-        if (!stringref_map_stack_.empty() && 
-            info != jsoncons::cbor::detail::additional_info::indefinite_length &&
-            str.length() >= jsoncons::cbor::detail::min_length_for_stringref(stringref_map_stack_.back().size()))
-        {
-            stringref_map_stack_.back().emplace_back(mapped_string(str,alloc_));
+            return byte_string_view(bytes_buffer_.data(), bytes_buffer_.size());
         }
 
+        std::size_t length = read_size(info, ec);
+        if (JSONCONS_UNLIKELY(ec))
+        {
+            return byte_string_view();
+        }
+        auto data = source_.read_span(length, bytes_buffer_);
+        if (data.size() != length)
+        {
+            ec = cbor_errc::unexpected_eof;
+            more_ = false;
+            return byte_string_view();
+        }
+        
+        byte_string_view bytes(data.data(), data.size());
+        if (!stringref_map_stack_.empty() &&
+            bytes.size() >= jsoncons::cbor::detail::min_length_for_stringref(stringref_map_stack_.back().size()))
+        {
+            stringref_map_stack_.back().emplace_back(mapped_string(bytes, alloc_));
+        }
+        return bytes;
     }
 
-    std::size_t get_size(std::error_code& ec)
+    std::size_t read_size(uint8_t info, std::error_code& ec)
     {
-        uint64_t u = get_uint64_value(ec);
+        uint64_t u = read_unsigned_integer(info, ec);
         if (JSONCONS_UNLIKELY(ec))
         {
             return 0;
@@ -818,7 +1939,7 @@ private:
         return len;
     }
 
-    void read_byte_string(byte_string_type& v, std::error_code& ec)
+    void read_byte_string(std::vector<uint8_t,byte_allocator_type>& v, std::error_code& ec)
     {
         v.clear();
         auto c = source_.peek();
@@ -827,55 +1948,49 @@ private:
             ec = cbor_errc::unexpected_eof;
             return;
         }
-        jsoncons::cbor::detail::cbor_major_type major_type = get_major_type(c.value);
-        uint8_t info = get_additional_information_value(c.value);
-
-        JSONCONS_ASSERT(major_type == jsoncons::cbor::detail::cbor_major_type::byte_string);
-
-        switch(info)
+        jsoncons::cbor::cbor_major_type major_type = get_major_type(c.value);
+        uint8_t info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
         {
-            case jsoncons::cbor::detail::additional_info::indefinite_length:
-            {
-                auto func = [&v](Source& source, std::size_t length, std::error_code& ec) -> bool
-                {
-                    if (source_reader<Source>::read(source, v, length) != length)
-                    {
-                        ec = cbor_errc::unexpected_eof;
-                        return false;
-                    }
-                    return true;
-                };
-                iterate_string_chunks(func, major_type, ec);
-                break;
-            }
-            default:
-            {
-                std::size_t length = get_size(ec);
-                if (JSONCONS_UNLIKELY(ec))
-                {
-                    return;
-                }
-                if (source_reader<Source>::read(source_, v, length) != length)
-                {
-                    ec = cbor_errc::unexpected_eof;
-                    return;
-                }
-                if (!stringref_map_stack_.empty() &&
-                    v.size() >= jsoncons::cbor::detail::min_length_for_stringref(stringref_map_stack_.back().size()))
-                {
-                    stringref_map_stack_.back().emplace_back(mapped_string(v, alloc_));
-                }
-                break;
-            }
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
 
+        JSONCONS_ASSERT(major_type == jsoncons::cbor::cbor_major_type::byte_string);
+
+        source_.ignore(1);
+        if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
+        {
+            iterate_byte_string_chunks(v, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+        }
+        else 
+        {
+            std::size_t length = read_size(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            if (source_reader<Source>::read(source_, v, length) != length)
+            {
+                ec = cbor_errc::unexpected_eof;
+                return;
+            }
+            if (!stringref_map_stack_.empty() &&
+                v.size() >= jsoncons::cbor::detail::min_length_for_stringref(stringref_map_stack_.back().size()))
+            {
+                stringref_map_stack_.back().emplace_back(mapped_string(v, alloc_));
+            }
         }
     }
 
-    template <typename Function>
-    void iterate_string_chunks(Function& func, jsoncons::cbor::detail::cbor_major_type type, std::error_code& ec)
+    template <typename Container>
+    void iterate_text_string_chunks(Container& v, std::error_code& ec)
     {
-        int nesting_level = 0;
-
         bool done = false;
         while (!done)
         {
@@ -886,119 +2001,110 @@ private:
                 more_ = false;
                 return;
             }
-            if (nesting_level > 0 && c.value == 0xff)
+            if (c.value == 0xff)
             {
-                --nesting_level;
-                if (nesting_level == 0)
-                {
-                    done = true;
-                }
                 source_.ignore(1);
+                done = true;
                 continue;
             }
 
-            jsoncons::cbor::detail::cbor_major_type major_type = get_major_type(c.value);
-            if (major_type != type)
+            jsoncons::cbor::cbor_major_type major_type = get_major_type(c.value);
+            if (major_type != jsoncons::cbor::cbor_major_type::text_string)
             {
                 ec = cbor_errc::illegal_chunked_string;
                 more_ = false;
                 return;
             }
-            uint8_t info = get_additional_information_value(c.value);
-
-            switch (info)
+            uint8_t info = get_additional_info(c.value);
+            if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
             {
-                case jsoncons::cbor::detail::additional_info::indefinite_length:
-                {
-                    ++nesting_level;
-                    source_.ignore(1);
-                    break;
-                }
-                default: // definite length
-                {
-                    std::size_t length = get_size(ec);
-                    if (JSONCONS_UNLIKELY(ec))
-                    {
-                        return;
-                    }
-                    more_ = func(source_, length, ec);
-                    if (JSONCONS_UNLIKELY(ec))
-                    {
-                        return;
-                    }
-                    if (nesting_level == 0)
-                    {
-                        done = true;
-                    }
-                    break;
-                }
+                ec = cbor_errc::illegal_chunked_string;
+                more_ = false;
+                return;
             }
-        } 
+
+            source_.ignore(1);
+            std::size_t length = read_size(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            const std::size_t offset = v.size();
+            if (source_reader<Source>::read(source_, v, length) != length)
+            {
+                ec = cbor_errc::unexpected_eof;
+            }
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            // RFC 8949 3.2.3: each chunk of an indefinite-length text
+            // string must itself be well-formed UTF-8, so a code point
+            // may not be split across chunks.
+            auto result = unicode_traits::validate(
+                reinterpret_cast<const char*>(v.data()) + offset, length);
+            if (result.ec != unicode_traits::unicode_errc())
+            {
+                ec = cbor_errc::invalid_utf8;
+                more_ = false;
+                return;
+            }
+        }
     }
 
-    uint64_t get_uint64_value(std::error_code& ec)
+    template <typename Container>
+    void iterate_byte_string_chunks(Container& v, std::error_code& ec)
     {
-        uint64_t val = 0;
-
-        uint8_t initial_b;
-        if (source_.read(&initial_b, 1) == 0)
+        bool done = false;
+        while (!done)
         {
-            ec = cbor_errc::unexpected_eof;
-            more_ = false;
-            return 0;
+            auto c = source_.peek();
+            if (JSONCONS_UNLIKELY(c.eof))
+            {
+                ec = cbor_errc::unexpected_eof;
+                more_ = false;
+                return;
+            }
+            if (c.value == 0xff)
+            {
+                source_.ignore(1);
+                done = true;
+                continue;
+            }
+
+            jsoncons::cbor::cbor_major_type major_type = get_major_type(c.value);
+            if (major_type != jsoncons::cbor::cbor_major_type::byte_string)
+            {
+                ec = cbor_errc::illegal_chunked_string;
+                more_ = false;
+                return;
+            }
+            uint8_t info = get_additional_info(c.value);
+            if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
+            {
+                ec = cbor_errc::illegal_chunked_string;
+                more_ = false;
+                return;
+            }
+
+            source_.ignore(1);
+            std::size_t length = read_size(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            if (source_reader<Source>::read(source_, v, length) != length)
+            {
+                ec = cbor_errc::unexpected_eof;
+            }
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
         }
-        uint8_t info = get_additional_information_value(initial_b);
-        switch (info)
-        {
-            case JSONCONS_EXT_CBOR_0x00_0x17: // Integer 0x00..0x17 (0..23)
-            {
-                val = info;
-                break;
-            }
-
-            case 0x18: // Unsigned integer (one-byte uint8_t follows)
-            {
-                uint8_t b;
-                if (source_.read(&b, 1) == 0)
-                {
-                    ec = cbor_errc::unexpected_eof;
-                    more_ = false;
-                    return val;
-                }
-                val = b;
-                break;
-            }
-
-            case 0x19: // Unsigned integer (two-byte uint16_t follows)
-            {
-                uint8_t buf[sizeof(uint16_t)];
-                source_.read(buf, sizeof(uint16_t));
-                val = binary::big_to_native<uint16_t>(buf, sizeof(buf));
-                break;
-            }
-
-            case 0x1a: // Unsigned integer (four-byte uint32_t follows)
-            {
-                uint8_t buf[sizeof(uint32_t)];
-                source_.read(buf, sizeof(uint32_t));
-                val = binary::big_to_native<uint32_t>(buf, sizeof(buf));
-                break;
-            }
-
-            case 0x1b: // Unsigned integer (eight-byte uint64_t follows)
-            {
-                uint8_t buf[sizeof(uint64_t)];
-                source_.read(buf, sizeof(uint64_t));
-                val = binary::big_to_native<uint64_t>(buf, sizeof(buf));
-                break;
-            }
-            default:
-                break;
-        }
-        return val;
     }
 
-    int64_t get_int64_value(std::error_code& ec)
+    int64_t read_int64(std::error_code& ec)
     {
         int64_t val = 0;
 
@@ -1010,11 +2116,17 @@ private:
             return val;
         }
 
-        jsoncons::cbor::detail::cbor_major_type major_type = get_major_type(ch.value);
-        uint8_t info = get_additional_information_value(ch.value);
+        jsoncons::cbor::cbor_major_type major_type = get_major_type(ch.value);
+        uint8_t info = get_additional_info(ch.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
+        {
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return val;
+        }
         switch (major_type)
         {
-            case jsoncons::cbor::detail::cbor_major_type::negative_integer:
+            case jsoncons::cbor::cbor_major_type::negative_integer:
                 source_.ignore(1);
                 switch (info)
                 {
@@ -1045,8 +2157,8 @@ private:
                                 more_ = false;
                                 return val;
                             }
-                            auto x = binary::big_to_native<uint16_t>(buf, sizeof(buf));
-                            val = static_cast<int64_t>(-1)- x;
+                            auto u = binary::big_to_native<uint16_t>(buf, sizeof(buf));
+                            val = static_cast<int64_t>(-1)- u;
                             break;
                         }
 
@@ -1059,8 +2171,8 @@ private:
                                 more_ = false;
                                 return val;
                             }
-                            auto x = binary::big_to_native<uint32_t>(buf, sizeof(buf));
-                            val = static_cast<int64_t>(-1)- x;
+                            auto u = binary::big_to_native<uint32_t>(buf, sizeof(buf));
+                            val = static_cast<int64_t>(-1)- u;
                             break;
                         }
 
@@ -1073,23 +2185,37 @@ private:
                                 more_ = false;
                                 return val;
                             }
-                            auto x = binary::big_to_native<uint64_t>(buf, sizeof(buf));
-                            val = static_cast<int64_t>(-1)- static_cast<int64_t>(x);
+                            auto u = binary::big_to_native<uint64_t>(buf, sizeof(buf));
+                            if (u > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+                            {
+                                ec = cbor_errc::invalid_bigdecimal;
+                                more_ = false;
+                                return val;
+                            }
+                            if (JSONCONS_UNLIKELY(u == static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())))
+                            {
+                                val = (std::numeric_limits<int64_t>::min)();
+                            }
+                            else
+                            {
+                                val = static_cast<int64_t>(-1)- static_cast<int64_t>(u);
+                            }
                             break;
                         }
                 }
                 break;
 
-                case jsoncons::cbor::detail::cbor_major_type::unsigned_integer:
+                case jsoncons::cbor::cbor_major_type::unsigned_integer:
                 {
-                    uint64_t x = get_uint64_value(ec);
+                    source_.ignore(1);
+                    uint64_t u = read_unsigned_integer(info, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         return 0;
                     }
-                    if (x <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+                    if (u <= static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
                     {
-                        val = x;
+                        val = u;
                     }
                     else
                     {
@@ -1106,21 +2232,175 @@ private:
         return val;
     }
 
-    double get_double(std::error_code& ec)
+    void read_negative_integer (uint8_t info, generic_visitor& visitor, std::error_code& ec)
+    {
+        semantic_tag tag = semantic_tag::none;
+        if (other_tags_[item_tag])
+        {
+            if (raw_tag_ == 1)
+            {
+                tag = semantic_tag::epoch_second;
+            }
+            other_tags_[item_tag] = false;
+        }
+
+        switch (info)
+        {
+            case JSONCONS_EXT_CBOR_0x00_0x17: // 0x00..0x17 (0..23)
+            {
+                int64_t val = static_cast<int8_t>(- 1 - info);
+                visitor.int64_value(val, tag, *this, ec);
+                more_ = !cursor_mode_;
+                break;
+            }
+            case 0x18: // Negative integer (one-byte uint8_t follows)
+            {
+                uint8_t b;
+                if (source_.read(&b, 1) == 0)
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    more_ = false;
+                    return;
+                }
+                int64_t val = static_cast<int64_t>(-1) - static_cast<int64_t>(b);
+                visitor.int64_value(val, tag, *this, ec);
+                more_ = !cursor_mode_;
+                break;
+            }
+            case 0x19: // Negative integer -1-n (two-byte uint16_t follows)
+            {
+                uint8_t buf[sizeof(uint16_t)];
+                if (source_.read(buf, sizeof(uint16_t)) != sizeof(uint16_t))
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    more_ = false;
+                    return;
+                }
+                auto u = binary::big_to_native<uint16_t>(buf, sizeof(buf));
+                int64_t val = static_cast<int64_t>(-1)- u;
+                visitor.int64_value(val, tag, *this, ec);
+                more_ = !cursor_mode_;
+                break;
+            }
+            case 0x1a: // Negative integer -1-n (four-byte uint32_t follows)
+            {
+                uint8_t buf[sizeof(uint32_t)];
+                if (source_.read(buf, sizeof(uint32_t)) != sizeof(uint32_t))
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    more_ = false;
+                    return;
+                }
+                auto u = binary::big_to_native<uint32_t>(buf, sizeof(buf));
+                int64_t val = static_cast<int64_t>(-1)- u;
+                visitor.int64_value(val, tag, *this, ec);
+                more_ = !cursor_mode_;
+                break;
+            }
+            case 0x1b: // Negative integer -1-n (eight-byte uint64_t follows)
+            {
+                uint8_t buf[sizeof(uint64_t)];
+                if (source_.read(buf, sizeof(uint64_t)) != sizeof(uint64_t))
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    more_ = false;
+                    return;
+                }
+                auto u = binary::big_to_native<uint64_t>(buf, sizeof(buf));
+                if (u > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+                {
+                    //ec = cbor_errc::invalid_negative_integer;
+                    //more_ = false;
+                    //return;
+                    bigint b(u);
+                    bigint b2 = -1 - b;
+                    text_buffer_.clear();
+                    b2.append_to_string(text_buffer_);
+                    visitor.string_value(text_buffer_, semantic_tag::bigint, *this, ec);
+                }
+                else if (JSONCONS_UNLIKELY(u == static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())))
+                {
+                    visitor.int64_value((std::numeric_limits<int64_t>::min)(), tag, *this, ec);
+                }
+                else
+                {
+                    int64_t val = static_cast<int64_t>(-1) - static_cast<int64_t>(u);
+                    visitor.int64_value(val, tag, *this, ec);
+                }
+                more_ = !cursor_mode_;
+                break;
+            }
+            default:
+                ec = info == jsoncons::cbor::detail::additional_info::indefinite_length ? cbor_errc::unknown_type : cbor_errc::reserved_additional_info;
+                more_ = false;
+                return;
+        }
+    }
+
+    uint64_t read_unsigned_integer(uint8_t info, std::error_code& ec)
+    {
+        switch (info)
+        {
+            case JSONCONS_EXT_CBOR_0x00_0x17: // 0x00..0x17 (0..23)
+            {
+                return info;
+            }
+            case 0x18: // Unsigned integer (one-byte uint8_t follows)
+            {
+                uint8_t b;
+                if (source_.read(&b, 1) == 0)
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    return uint64_t{};
+                }
+                return b;
+            }
+            case 0x19: // Unsigned integer (two-byte uint16_t follows)
+            {
+                uint8_t buf[sizeof(uint16_t)];
+                if (source_.read(buf, sizeof(uint16_t)) != sizeof(uint16_t))
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    return uint64_t{};
+                }
+                auto u = binary::big_to_native<uint16_t>(buf, sizeof(buf));
+                return u;
+            }
+            case 0x1a: // Unsigned integer (four-byte uint32_t follows)
+            {
+                uint8_t buf[sizeof(uint32_t)];
+                if (source_.read(buf, sizeof(uint32_t)) != sizeof(uint32_t))
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    return uint64_t{};
+                }
+                auto u = binary::big_to_native<uint32_t>(buf, sizeof(buf));
+                return u;
+            }
+            case 0x1b: // Unsigned integer (eight-byte uint64_t follows)
+            {
+                uint8_t buf[sizeof(uint64_t)];
+                if (source_.read(buf, sizeof(uint64_t)) != sizeof(uint64_t))
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    return uint64_t{};
+                }
+                auto u = binary::big_to_native<uint64_t>(buf, sizeof(buf));
+                return u;
+            }
+            default:
+                ec = info == jsoncons::cbor::detail::additional_info::indefinite_length ? cbor_errc::unknown_type : cbor_errc::reserved_additional_info;
+                return uint64_t{};
+        }
+    }
+
+    double read_double(uint8_t info, std::error_code& ec)
     {
         double val = 0;
 
-        uint8_t b;
-        if (source_.read(&b, 1) == 0)
-        {
-            ec = cbor_errc::unexpected_eof;
-            more_ = false;
-            return 0;
-        }
-        uint8_t info = get_additional_information_value(b);
         switch (info)
         {
-        case 0x1a: // Single-Precision Float (four-byte IEEE 754)
+            case 0x1a: // Single-Precision Float (four-byte IEEE 754)
             {
                 uint8_t buf[sizeof(float)];
                 if (source_.read(buf, sizeof(float)) !=sizeof(float)) 
@@ -1133,7 +2413,7 @@ private:
                 break;
             }
 
-        case 0x1b: //  Double-Precision Float (eight-byte IEEE 754)
+            case 0x1b: //  Double-Precision Float (eight-byte IEEE 754)
             {
                 uint8_t buf[sizeof(double)];
                 if (source_.read(buf, sizeof(double)) != sizeof(double))
@@ -1146,22 +2426,26 @@ private:
                 break;
             }
             default:
-                break;
+            {
+                ec = cbor_errc::unknown_type;
+                more_ = false;
+                return 0;
+            }
         }
         
         return val;
     }
 
-    void read_decimal_fraction(string_type& result, std::error_code& ec)
+    void read_bigdecimal(uint8_t container_info, string_type& result, std::error_code& ec)
     {
-        std::size_t size = get_size(ec);
+        std::size_t size = read_unsigned_integer(container_info, ec);
         if (JSONCONS_UNLIKELY(ec))
         {
             return;
         }
         if (size != 2)
         {
-            ec = cbor_errc::invalid_decimal_fraction;
+            ec = cbor_errc::invalid_bigdecimal;
             more_ = false;
             return;
         }
@@ -1174,20 +2458,37 @@ private:
             return;
         }
         int64_t exponent = 0;
-        switch (get_major_type(c.value))
+        auto major_type = get_major_type(c.value);
+        auto info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
         {
-            case jsoncons::cbor::detail::cbor_major_type::unsigned_integer:
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
+
+        switch (major_type)
+        {
+            case jsoncons::cbor::cbor_major_type::unsigned_integer:
             {
-                exponent = get_uint64_value(ec);
+                source_.ignore(1);
+                auto u = read_unsigned_integer(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
+                if (u > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+                {
+                    ec = cbor_errc::bigdec_scale_overflow;
+                    more_ = false;
+                    return;
+                }
+                exponent = static_cast<int64_t>(u);
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::negative_integer:
+            case jsoncons::cbor::cbor_major_type::negative_integer:
             {
-                exponent = get_int64_value(ec);
+                exponent = read_int64(ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
@@ -1196,13 +2497,11 @@ private:
             }
             default:
             {
-                ec = cbor_errc::invalid_decimal_fraction;
+                ec = cbor_errc::invalid_bigdecimal;
                 more_ = false;
                 return;
             }
         }
-
-        string_type str(alloc_);
 
         c = source_.peek();
         if (JSONCONS_UNLIKELY(c.eof))
@@ -1212,29 +2511,52 @@ private:
             return;
         }
 
-        switch (get_major_type(c.value))
+        major_type = get_major_type(c.value);
+        info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
         {
-            case jsoncons::cbor::detail::cbor_major_type::unsigned_integer:
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
+
+        bigint unscaled;
+        switch (major_type)
+        {
+            case jsoncons::cbor::cbor_major_type::unsigned_integer:
             {
-                uint64_t val = get_uint64_value(ec);
+                source_.ignore(1);
+                uint64_t u = read_unsigned_integer(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
-                jsoncons::from_integer(val, str);
+                unscaled = bigint(u);
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::negative_integer:
+            case jsoncons::cbor::cbor_major_type::negative_integer:
             {
-                int64_t val = get_int64_value(ec);
+                source_.ignore(1);
+                auto u = read_unsigned_integer(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
-                jsoncons::from_integer(val, str);
+                if (u > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+                {
+                    unscaled = -1 - bigint(u);
+                }
+                else if (JSONCONS_UNLIKELY(u == static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())))
+                {
+                    unscaled = bigint((std::numeric_limits<int64_t>::min)());
+                }
+                else
+                {
+                    unscaled = bigint(static_cast<int64_t>(-1) - static_cast<int64_t>(u));
+                }
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::semantic_tag:
+            case jsoncons::cbor::cbor_major_type::tag:
             {
                 uint8_t b;
                 if (source_.read(&b, 1) == 0)
@@ -1243,7 +2565,13 @@ private:
                     more_ = false;
                     return;
                 }
-                uint8_t tag = get_additional_information_value(b);
+                info = get_additional_info(b);
+                if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
+                {
+                    ec = cbor_errc::reserved_additional_info;
+                    more_ = false;
+                    return;
+                }
                 c = source_.peek();
                 if (JSONCONS_UNLIKELY(c.eof))
                 {
@@ -1252,7 +2580,7 @@ private:
                     return;
                 }
 
-                if (get_major_type(c.value) == jsoncons::cbor::detail::cbor_major_type::byte_string)
+                if (get_major_type(c.value) == jsoncons::cbor::cbor_major_type::byte_string)
                 {
                     bytes_buffer_.clear();
                     read_byte_string(bytes_buffer_, ec);
@@ -1261,59 +2589,33 @@ private:
                         more_ = false;
                         return;
                     }
-                    if (tag == 2)
+                    if (info == 2)
                     {
-                        bigint n = bigint::from_bytes_be(1, bytes_buffer_.data(), bytes_buffer_.size());
-                        n.write_string(str);
+                        bigint::from_sign_magnitude(false, bytes_buffer_.data(), bytes_buffer_.size(), unscaled);
                     }
-                    else if (tag == 3)
+                    else if (info == 3)
                     {
-                        bigint n = bigint::from_bytes_be(1, bytes_buffer_.data(), bytes_buffer_.size());
-                        n = -1 - n;
-                        n.write_string(str);
+                        bigint::from_sign_magnitude(false, bytes_buffer_.data(), bytes_buffer_.size(), unscaled);
+                        unscaled = -1 - unscaled;
                     }
                 }
                 break;
             }
             default:
             {
-                ec = cbor_errc::invalid_decimal_fraction;
+                ec = cbor_errc::invalid_bigdecimal;
                 more_ = false;
                 return;
             }
         }
 
-        if (str.size() >= static_cast<std::size_t>((std::numeric_limits<int32_t>::max)()) || 
-            exponent >= (std::numeric_limits<int32_t>::max)() || 
-            exponent <= (std::numeric_limits<int32_t>::min)())
-        {
-            ec = cbor_errc::invalid_decimal_fraction;
-            more_ = false;
-            return;
-        }
-        else if (str.size() > 0)
-        {
-            if (str[0] == '-')
-            {
-                result.push_back('-');
-                jsoncons::prettify_string(str.c_str()+1, str.size()-1, (int)exponent, -4, 17, result);
-            }
-            else
-            {
-                jsoncons::prettify_string(str.c_str(), str.size(), (int)exponent, -4, 17, result);
-            }
-        }
-        else
-        {
-            ec = cbor_errc::invalid_decimal_fraction;
-            more_ = false;
-            return;
-        }
+        bigdec dec(std::move(unscaled), -exponent);
+        append_to_string(dec, result);
     }
 
-    void read_bigfloat(string_type& str, std::error_code& ec)
+    void read_bigfloat(uint8_t container_info, string_type& str, std::error_code& ec)
     {
-        std::size_t size = get_size(ec);
+        std::size_t size = read_unsigned_integer(container_info, ec);
         if (JSONCONS_UNLIKELY(ec))
         {
             return;
@@ -1332,23 +2634,50 @@ private:
             more_ = false;
             return;
         }
-        int64_t exponent = 0;
-        switch (get_major_type(c.value))
+        jsoncons::cbor::cbor_major_type major_type = get_major_type(c.value);
+        uint8_t info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
         {
-            case jsoncons::cbor::detail::cbor_major_type::unsigned_integer:
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
+
+        int64_t exponent = 0;
+        switch (major_type)
+        {
+            case jsoncons::cbor::cbor_major_type::unsigned_integer:
             {
-                exponent = get_uint64_value(ec);
+                source_.ignore(1);
+                auto u = read_unsigned_integer(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
+                if (u > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+                {
+                    ec = cbor_errc::invalid_bigdecimal;
+                    more_ = false;
+                    return;
+                }
+                exponent = static_cast<int64_t>(u);
+                if (exponent == 0)
+                {
+                    str.append("0.0");
+                    return;
+                }
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::negative_integer:
+            case jsoncons::cbor::cbor_major_type::negative_integer:
             {
-                exponent = get_int64_value(ec);
+                exponent = read_int64(ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
+                    return;
+                }
+                if (exponent == 0)
+                {
+                    str.append("0.0");
                     return;
                 }
                 break;
@@ -1368,43 +2697,71 @@ private:
             more_ = false;
             return;
         }
-        switch (get_major_type(c.value))
+        major_type = get_major_type(c.value);
+        info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
         {
-            case jsoncons::cbor::detail::cbor_major_type::unsigned_integer:
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
+
+        bigint unscaled;
+        switch (major_type)
+        {
+            case jsoncons::cbor::cbor_major_type::unsigned_integer:
             {
-                uint64_t val = get_uint64_value(ec);
+                source_.ignore(1);
+                uint64_t u = read_unsigned_integer(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
-                str.push_back('0');
-                str.push_back('x');
-                jsoncons::integer_to_hex(val, str);
+                unscaled = bigint(u);
+                //bigdec dec(std::move(unscaled), -exponent);
+                //append_to_string(dec, str);
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::negative_integer:
+            case jsoncons::cbor::cbor_major_type::negative_integer:
             {
-                int64_t val = get_int64_value(ec);
+                source_.ignore(1);
+                auto u = read_unsigned_integer(info, ec);
                 if (JSONCONS_UNLIKELY(ec))
                 {
                     return;
                 }
-                str.push_back('-');
-                str.push_back('0');
-                str.push_back('x');
-                jsoncons::integer_to_hex(static_cast<uint64_t>(-val), str);
+                if (u > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)()))
+                {
+                    unscaled = -1 - bigint(u);
+                }
+                else if (JSONCONS_UNLIKELY(u == static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())))
+                {
+                    unscaled = bigint((std::numeric_limits<int64_t>::min)());
+                }
+                else
+                {
+                    unscaled = bigint(static_cast<int64_t>(-1) - static_cast<int64_t>(u));
+                }
+                //bigdec dec(std::move(unscaled), -exponent);
+                //append_to_string(dec, str);
                 break;
             }
-            case jsoncons::cbor::detail::cbor_major_type::semantic_tag:
+            case jsoncons::cbor::cbor_major_type::tag:
             {
-                uint8_t b;
-                if (source_.read(&b, 1) == 0)
+                uint8_t x;
+                if (source_.read(&x, 1) == 0)
                 {
                     ec = cbor_errc::unexpected_eof;
                     more_ = false;
                     return;
                 }
-                uint8_t tag = get_additional_information_value(b);
+                uint8_t tag = get_additional_info(x);
+                if (JSONCONS_UNLIKELY(tag >= 0x1C && tag <= 0x1E))
+                {
+                    ec = cbor_errc::reserved_additional_info;
+                    more_ = false;
+                    return;
+                }
 
                 c = source_.peek();
                 if (JSONCONS_UNLIKELY(c.eof))
@@ -1414,30 +2771,19 @@ private:
                     return;
                 }
 
-                if (get_major_type(c.value) == jsoncons::cbor::detail::cbor_major_type::byte_string)
+                if (get_major_type(c.value) == jsoncons::cbor::cbor_major_type::byte_string)
                 {
-                    bytes_buffer_.clear(); 
+                    bytes_buffer_.clear();
                     read_byte_string(bytes_buffer_, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    if (tag == 2)
+                    bigint::from_sign_magnitude(false, bytes_buffer_.data(), bytes_buffer_.size(), unscaled);
+                    if (tag == 3)
                     {
-                        str.push_back('0');
-                        str.push_back('x');
-                        bigint n = bigint::from_bytes_be(1, bytes_buffer_.data(), bytes_buffer_.size());
-                        n.write_string_hex(str);
-                    }
-                    else if (tag == 3)
-                    {
-                        str.push_back('-');
-                        str.push_back('0');
-                        bigint n = bigint::from_bytes_be(1, bytes_buffer_.data(), bytes_buffer_.size());
-                        n = -1 - n;
-                        n.write_string_hex(str);
-                        str[2] = 'x'; // overwrite minus
+                        unscaled = -1 - unscaled;
                     }
                 }
                 break;
@@ -1450,30 +2796,15 @@ private:
             }
         }
 
-        str.push_back('p');
-        if (exponent >=0)
-        {
-            jsoncons::integer_to_hex(static_cast<uint64_t>(exponent), str);
-        }
-        else
-        {
-            str.push_back('-');
-            jsoncons::integer_to_hex(static_cast<uint64_t>(-exponent), str);
-        }
-    }
+        bigdec dec;
 
-    static jsoncons::cbor::detail::cbor_major_type get_major_type(uint8_t type)
-    {
-        static constexpr uint8_t major_type_shift = 0x05;
-        uint8_t value = type >> major_type_shift;
-        return static_cast<jsoncons::cbor::detail::cbor_major_type>(value);
-    }
-
-    static uint8_t get_additional_information_value(uint8_t type)
-    {
-        static constexpr uint8_t additional_information_mask = (1U << 5) - 1;
-        uint8_t value = type & additional_information_mask;
-        return value;
+        from_cbor_bigfloat(std::move(unscaled), exponent, dec, bigfloat_precision_, ec);
+        if (ec)
+        {
+            more_ = false;
+            return;
+        }
+        append_to_string(dec, str);
     }
 
     void read_tags(std::error_code& ec)
@@ -1485,11 +2816,19 @@ private:
             more_ = false;
             return;
         }
-        jsoncons::cbor::detail::cbor_major_type major_type = get_major_type(c.value);
+        jsoncons::cbor::cbor_major_type major_type = get_major_type(c.value);
 
-        while (major_type == jsoncons::cbor::detail::cbor_major_type::semantic_tag)
+        while (major_type == jsoncons::cbor::cbor_major_type::tag)
         {
-            uint64_t val = get_uint64_value(ec);
+            uint8_t info = get_additional_info(c.value);
+            if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
+            {
+                ec = cbor_errc::reserved_additional_info;
+                more_ = false;
+                return;
+            }
+            source_.ignore(1);
+            uint64_t val = read_unsigned_integer(info, ec);
             if (JSONCONS_UNLIKELY(ec))
             {
                 return;
@@ -1518,7 +2857,7 @@ private:
         }
     }
 
-    void handle_string(item_event_visitor& visitor, const jsoncons::basic_string_view<char>& v, std::error_code& ec)
+    void handle_string(generic_visitor& visitor, const jsoncons::string_view& v, std::error_code& ec)
     {
         semantic_tag tag = semantic_tag::none;
         if (other_tags_[item_tag])
@@ -1560,7 +2899,7 @@ private:
     }
 
     template <typename Read>
-    void write_byte_string(Read read, item_event_visitor& visitor, std::error_code& ec)
+    void read_byte_string(Read read, generic_visitor& visitor, std::error_code& ec)
     {
         if (other_tags_[item_tag])
         {
@@ -1568,108 +2907,131 @@ private:
             {
                 case 0x2:
                 {
-                    bytes_buffer_.clear();
-                    read(bytes_buffer_,ec);
+                    auto bytes = read.view(ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    bigint n = bigint::from_bytes_be(1, bytes_buffer_.data(), bytes_buffer_.size());
+                    bigint b;
+                    bigint::from_sign_magnitude(false, bytes.data(), bytes.size(), b);
                     text_buffer_.clear();
-                    n.write_string(text_buffer_);
+                    b.append_to_string(text_buffer_);
                     visitor.string_value(text_buffer_, semantic_tag::bigint, *this, ec);
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x3:
                 {
-                    bytes_buffer_.clear();
-                    read(bytes_buffer_,ec);
+                    auto bytes = read.view(ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    bigint n = bigint::from_bytes_be(1, bytes_buffer_.data(), bytes_buffer_.size());
-                    n = -1 - n;
+                    bigint b;
+                    bigint::from_sign_magnitude(false, bytes.data(), bytes.size(), b);
+                    b = -1 - b;
                     text_buffer_.clear();
-                    n.write_string(text_buffer_);
+                    b.append_to_string(text_buffer_);
                     visitor.string_value(text_buffer_, semantic_tag::bigint, *this, ec);
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x15:
-                {
-                    read(bytes_buffer_,ec);
-                    if (JSONCONS_UNLIKELY(ec))
-                    {
-                        more_ = false;
-                        return;
-                    }
-                    visitor.byte_string_value(bytes_buffer_, semantic_tag::base64url, *this, ec);
-                    more_ = !cursor_mode_;
-                    break;
-                }
                 case 0x16:
-                {
-                    read(bytes_buffer_,ec);
-                    if (JSONCONS_UNLIKELY(ec))
-                    {
-                        more_ = false;
-                        return;
-                    }
-                    visitor.byte_string_value(bytes_buffer_, semantic_tag::base64, *this, ec);
-                    more_ = !cursor_mode_;
-                    break;
-                }
                 case 0x17:
                 {
-                    read(bytes_buffer_,ec);
+                    auto bytes = read.view(ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    visitor.byte_string_value(bytes_buffer_, semantic_tag::base16, *this, ec);
+                    const semantic_tag tag = raw_tag_ == 0x15 ? semantic_tag::base64url
+                        : raw_tag_ == 0x16 ? semantic_tag::base64
+                        : semantic_tag::base16;
+                    visitor.byte_string_value(bytes, tag, *this, ec);
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x40:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::uint8;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    uint8_t* data = reinterpret_cast<uint8_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size();
-                    visitor.typed_array(jsoncons::span<const uint8_t>(data,size), semantic_tag::none, *this, ec);
+                    auto ta = typed_array_cast<const uint8_t>(array_buffer);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<uint8_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::uint8, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<uint8_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::uint8, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x44:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::uint8;
+                    typed_array_tag_ = semantic_tag::clamped;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    uint8_t* data = reinterpret_cast<uint8_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size();
-                    visitor.typed_array(jsoncons::span<const uint8_t>(data,size), semantic_tag::clamped, *this, ec);
+                    auto ta = typed_array_cast<const uint8_t>(array_buffer);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<uint8_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::uint8, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<uint8_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::uint8, semantic_tag::clamped, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x41:
                 case 0x45:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::uint16;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1677,27 +3039,44 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    uint16_t* data = reinterpret_cast<uint16_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
-
+                    auto ta = typed_array_cast<uint16_t>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<uint16_t>(data[i]);
+                            ta[i] = binary::byte_swap<uint16_t>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const uint16_t>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<uint16_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::uint16, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<uint16_t,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::uint16, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x42:
                 case 0x46:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::uint32;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1705,26 +3084,44 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag);
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    uint32_t* data = reinterpret_cast<uint32_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
+                    auto ta = typed_array_cast<uint32_t>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<uint32_t>(data[i]);
+                            ta[i] = binary::byte_swap<uint32_t>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const uint32_t>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<uint32_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::uint32, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<uint32_t,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::uint32, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x43:
                 case 0x47:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::uint64;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1732,41 +3129,79 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    uint64_t* data = reinterpret_cast<uint64_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
+                    auto ta = typed_array_cast<uint64_t>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<uint64_t>(data[i]);
+                            ta[i] = binary::byte_swap<uint64_t>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const uint64_t>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<uint64_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::uint64, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<uint64_t,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::uint64, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x48:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::int8;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    int8_t* data = reinterpret_cast<int8_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size();
-                    visitor.typed_array(jsoncons::span<const int8_t>(data,size), semantic_tag::none, *this, ec);
+                    auto ta = typed_array_cast<int8_t>(array_buffer);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<int8_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::int8, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<int8_t,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::int8, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x49:
                 case 0x4d:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::int16;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1774,26 +3209,44 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    int16_t* data = reinterpret_cast<int16_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
+                    auto ta = typed_array_cast<int16_t>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<int16_t>(data[i]);
+                            ta[i] = binary::byte_swap<int16_t>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const int16_t>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<int16_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::int16, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<int16_t,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::int16, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x4a:
                 case 0x4e:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::int32;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1801,26 +3254,44 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    int32_t* data = reinterpret_cast<int32_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
+                    auto ta = typed_array_cast<int32_t>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<int32_t>(data[i]);
+                            ta[i] = binary::byte_swap<int32_t>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const int32_t>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<int32_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::int32, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<int32_t,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::int32, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x4b:
                 case 0x4f:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::int64;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1828,26 +3299,44 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    int64_t* data = reinterpret_cast<int64_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
+                    auto ta = typed_array_cast<int64_t>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<int64_t>(data[i]);
+                            ta[i] = binary::byte_swap<int64_t>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const int64_t>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<int64_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::int64, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<int64_t,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::int64, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x50:
                 case 0x54:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::half_float;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1855,26 +3344,44 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    uint16_t* data = reinterpret_cast<uint16_t*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
+                    auto ta = typed_array_cast<uint16_t>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<uint16_t>(data[i]);
+                            ta[i] = binary::byte_swap<uint16_t>(ta[i]);
                         }
                     }
-                    visitor.typed_array(half_arg, jsoncons::span<const uint16_t>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<uint16_t,decode_half,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::half_float, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<uint16_t,decode_half,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::half_float, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x51:
                 case 0x55:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::float32;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1882,26 +3389,44 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    float* data = reinterpret_cast<float*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
+                    auto ta = typed_array_cast<float>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<float>(data[i]);
+                            ta[i] = binary::byte_swap<float>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const float>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<float,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::float32, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<float,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::float32, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
                 case 0x52:
                 case 0x56:
                 {
-                    typed_array_.clear();
-                    read(typed_array_,ec);
+                    array_tag_ = typed_array_tags::float64;
+                    std::vector<uint8_t,byte_allocator_type> array_buffer(alloc_);
+                    read(array_buffer, ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
@@ -1909,31 +3434,54 @@ private:
                     }
                     const uint8_t tag = (uint8_t)raw_tag_;
                     jsoncons::endian e = get_typed_array_endianness(tag); 
-                    const size_t bytes_per_elem = get_typed_array_bytes_per_element(tag);
-
-                    double* data = reinterpret_cast<double*>(typed_array_.data());
-                    std::size_t size = typed_array_.size()/bytes_per_elem;
-
+                    auto ta = typed_array_cast<double>(array_buffer);
                     if (e != jsoncons::endian::native)
                     {
-                        for (std::size_t i = 0; i < size; ++i)
+                        for (std::size_t i = 0; i < ta.size(); ++i)
                         {
-                            data[i] = binary::byte_swap<double>(data[i]);
+                            ta[i] = binary::byte_swap<double>(ta[i]);
                         }
                     }
-                    visitor.typed_array(jsoncons::span<const double>(data,size), semantic_tag::none, *this, ec);
+                    if (!cursor_mode_ && state_stack_.top().mode == parse_mode::multi_dim) 
+                    {
+                        if (mdarray_size_ != ta.size())
+                        {
+                            ec = cbor_errc::bad_extents;
+                            more_ = false;
+                            return;
+                        }
+                        auto iter = std::make_shared<mdarray_iterator<double,jsoncons::identity,Allocator>>(std::move(array_buffer), 
+                            typed_array_tags::float64, extents_, order_, max_dimensions_, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    else
+                    {
+                        auto iter = std::make_shared<oned_typed_array_iterator<double,jsoncons::identity,Allocator>>(std::move(array_buffer),
+                            typed_array_tags::float64, semantic_tag::none, alloc_);
+                        typed_array_stack_.push_back(iter);
+                        iter->next(visitor, *this, ec);
+                    }
+                    state_stack_.push(parse_state{parse_mode::typed_array, ta.size(), false, 0});
                     more_ = !cursor_mode_;
                     break;
                 }
+                case 0x53:
+                case 0x57:
+                {
+                    ec = cbor_errc::float128_not_supported;
+                    more_ = !cursor_mode_;
+                    return;
+                }
                 default:
                 {
-                    read(bytes_buffer_,ec);
+                    auto bytes = read.view(ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
                         more_ = false;
                         return;
                     }
-                    visitor.byte_string_value(bytes_buffer_, raw_tag_, *this, ec);
+                    visitor.byte_string_value(bytes, raw_tag_, *this, ec);
                     more_ = !cursor_mode_;
                     break;
                 }
@@ -1942,100 +3490,236 @@ private:
         }
         else
         {
-            read(bytes_buffer_,ec);
+            auto bytes = read.view(ec);
             if (JSONCONS_UNLIKELY(ec))
             {
                 return;
             }
-            visitor.byte_string_value(bytes_buffer_, semantic_tag::none, *this, ec);
+            visitor.byte_string_value(bytes, semantic_tag::none, *this, ec);
             more_ = !cursor_mode_;
         }
     }
 
-    void produce_begin_multi_dim(item_event_visitor& visitor, 
-                                 semantic_tag tag,
-                                 std::error_code& ec)
+    void read_mdarray_header(generic_visitor& visitor, std::error_code& ec)
     {
-        uint8_t b;
-        if (source_.read(&b, 1) == 0)
+        uint8_t initial_byte;
+        if (source_.read(&initial_byte, 1) == 0)
         {
             ec = cbor_errc::unexpected_eof;
             more_ = false;
             return;
         }
-        jsoncons::cbor::detail::cbor_major_type major_type = get_major_type(b);
-        JSONCONS_ASSERT(major_type == jsoncons::cbor::detail::cbor_major_type::array);
-        uint8_t info = get_additional_information_value(b);
+
+        jsoncons::cbor::cbor_major_type major_type = get_major_type(initial_byte);
+        JSONCONS_ASSERT(major_type == jsoncons::cbor::cbor_major_type::array);
+        uint8_t info = get_additional_info(initial_byte);
+        if (info != jsoncons::cbor::detail::additional_info::indefinite_length && info != 2)
+        {
+            ec = cbor_errc::invalid_mdarray_header;
+            more_ = false;
+            return;
+        }
+
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
+        {
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
        
-        read_shape(info, ec);   
+        read_extents(ec);   
         if (JSONCONS_UNLIKELY(ec))
         {
             return;
         }
 
-        state_stack_.emplace_back(parse_mode::multi_dim, 0);
-        visitor.begin_multi_dim(shape_, tag, *this, ec);
-        more_ = !cursor_mode_;
-    }
-
-    void produce_end_multi_dim(item_event_visitor& visitor, std::error_code& ec)
-    {
-        visitor.end_multi_dim(*this, ec);
-        more_ = !cursor_mode_;
-        state_stack_.pop_back();
-    }
-
-    void read_shape(uint8_t info, std::error_code& ec)
-    {
-        shape_.clear();
-        switch (info)
+        read_tags(ec);
+        if (JSONCONS_UNLIKELY(ec))
         {
-            case jsoncons::cbor::detail::additional_info::indefinite_length:
+            return;
+        }
+        auto c = source_.peek();
+        if (JSONCONS_UNLIKELY(c.eof))
+        {
+            ec = cbor_errc::unexpected_eof;
+            more_ = false;
+            return;
+        }
+        major_type = get_major_type(c.value);
+        info = get_additional_info(c.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
+        {
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
+        state_stack_.push(parse_state{parse_mode::multi_dim, 0, false, 0});
+        ++state_stack_.top().index;
+
+        if (major_type == jsoncons::cbor::cbor_major_type::array && order_ == mdarray_order::row_major) 
+        {
+            source_.ignore(1);
+            begin_classical_array_storage(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
             {
-                while (true)
+                return;
+            }
+            auto iter = std::make_shared<cbor_mdarray_row_major_iterator<Source,Allocator>>(extents_, this, cursor_mode_, max_dimensions_, alloc_);
+            typed_array_stack_.push_back(iter);
+            if (!iter->done())
+            {
+                iter->next(visitor, *this, ec);
+            }
+        }
+        else if (major_type == jsoncons::cbor::cbor_major_type::array && order_ == mdarray_order::column_major) 
+        {
+            source_.ignore(1);
+            begin_classical_array_storage(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            auto iter = std::make_shared<cbor_mdarray_column_major_iterator<Source,Allocator>>(extents_, this, cursor_mode_, max_dimensions_, alloc_);
+            typed_array_stack_.push_back(iter);
+            if (!iter->done())
+            {
+                iter->next(visitor, *this, ec);
+            }
+        }
+        else if (major_type == jsoncons::cbor::cbor_major_type::byte_string)
+        {
+            std::size_t typed_array_count = typed_array_stack_.size();
+            read_byte_string_from_source read(this);
+            read_byte_string(read, visitor, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                return;
+            }
+            if (typed_array_stack_.size() == typed_array_count)
+            {
+                // Byte string storage must be a typed array
+                ec = cbor_errc::invalid_mdarray;
+                return;
+            }
+        }
+        else
+        {
+            ec = cbor_errc::invalid_mdarray;
+            return;
+        }
+        // cursor case
+    }
+
+    void read_extents(std::error_code& ec)
+    {
+        extents_.clear();
+
+        auto b = source_.peek();
+        if (JSONCONS_UNLIKELY(b.eof))
+        {
+            ec = cbor_errc::unexpected_eof;
+            more_ = false;
+            return;
+        }
+        if (get_major_type(b.value) != jsoncons::cbor::cbor_major_type::array)
+        {
+            ec = cbor_errc::bad_extents;
+            more_ = false;
+            return;
+        }
+        uint8_t info = get_additional_info(b.value);
+        if (JSONCONS_UNLIKELY(info >= 0x1C && info <= 0x1E))
+        {
+            ec = cbor_errc::reserved_additional_info;
+            more_ = false;
+            return;
+        }
+
+        source_.ignore(1);
+        if (info == jsoncons::cbor::detail::additional_info::indefinite_length)
+        {
+            bool done = false;
+            while (!done)
+            {
+                auto initial_byte = source_.peek();
+                if (JSONCONS_UNLIKELY(initial_byte.eof))
                 {
-                    auto c = source_.peek();
-                    if (JSONCONS_UNLIKELY(c.eof))
+                    ec = cbor_errc::unexpected_eof;
+                    more_ = false;
+                    return;
+                }
+                if (initial_byte.value == 0xff)
+                {
+                    source_.ignore(1);
+                    done = true;
+                }
+                else
+                {
+                    if (JSONCONS_UNLIKELY(get_major_type(initial_byte.value) != jsoncons::cbor::cbor_major_type::unsigned_integer))
                     {
-                        ec = cbor_errc::unexpected_eof;
+                        ec = cbor_errc::expected_unsigned_integer;
                         more_ = false;
                         return;
                     }
-                    if (c.value == 0xff)
-                    {
-                        source_.ignore(1);
-                    }
-                    else
-                    {
-                        std::size_t dim = get_size(ec);
-                        if (JSONCONS_UNLIKELY(ec))
-                        {
-                            return;
-                        }
-                        shape_.push_back(dim);
-                    }
-                }
-                break;
-            }
-            default:
-            {
-                std::size_t size = get_size(ec);
-                if (JSONCONS_UNLIKELY(ec))
-                {
-                    return;
-                }
-                for (std::size_t i = 0; more_ && i < size; ++i)
-                {
-                    std::size_t dim = get_size(ec);
+                    source_.ignore(1);
+                    std::size_t extent = read_size(get_additional_info(initial_byte.value), ec);
                     if (JSONCONS_UNLIKELY(ec))
                     {
+                        more_ = false;
                         return;
                     }
-                    shape_.push_back(dim);
+                    extents_.push_back(extent);
                 }
-                break;
             }
         }
+        else 
+        {
+            std::size_t size = read_size(info, ec);
+            if (JSONCONS_UNLIKELY(ec))
+            {
+                more_ = false;
+                return;
+            }
+
+            for (std::size_t i = 0; more_ && i < size; ++i)
+            {
+                uint8_t initial_byte;
+                if (source_.read(&initial_byte, 1) == 0)
+                {
+                    ec = cbor_errc::unexpected_eof;
+                    more_ = false;
+                    return;
+                }
+                if (JSONCONS_UNLIKELY(get_major_type(initial_byte) != jsoncons::cbor::cbor_major_type::unsigned_integer))
+                {
+                    ec = cbor_errc::expected_unsigned_integer;
+                    more_ = false;
+                    return;
+                }
+                uint8_t item_info = get_additional_info(initial_byte);
+                if (JSONCONS_UNLIKELY(item_info >= 0x1C && item_info <= 0x1E))
+                {
+                    ec = cbor_errc::reserved_additional_info;
+                    more_ = false;
+                    return;
+                }
+                std::size_t extent = read_size(item_info, ec);
+                if (JSONCONS_UNLIKELY(ec))
+                {
+                    more_ = false;
+                    return;
+                }
+                extents_.push_back(extent);
+            }
+        }
+        auto r = calculate_mdarray_size(extents_);
+        if (!r || *r == 0)
+        {
+            ec = cbor_errc::bad_extents;
+            more_ = false;
+            return;
+        }
+        mdarray_size_ = *r;
     }
 };
 

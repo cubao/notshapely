@@ -19,7 +19,7 @@
 #include <type_traits> // std::enable_if, std::true_type
 #include <utility> // std::declval
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/config/jsoncons_config.hpp>
 
 #if defined(JSONCONS_HAS_POLYMORPHIC_ALLOCATOR)
 #include <memory_resource> 
@@ -66,20 +66,16 @@ namespace ext_traits {
     template <typename T,typename Enable=void>
     struct is_int128_type : std::false_type {};
 
-#if defined(JSONCONS_HAS_INT128)
     template <typename T>
-    struct is_int128_type<T,typename std::enable_if<std::is_same<T,int128_type>::value>::type> : std::true_type {};
-#endif
+    struct is_int128_type<T,typename std::enable_if<std::is_same<T,int128>::value>::type> : std::true_type {};
 
     // is_unsigned_integer
 
     template <typename T,typename Enable=void>
     struct is_uint128_type : std::false_type {};
 
-#if defined (JSONCONS_HAS_INT128)
     template <typename T>
-    struct is_uint128_type<T,typename std::enable_if<std::is_same<T,uint128_type>::value>::type> : std::true_type {};
-#endif
+    struct is_uint128_type<T,typename std::enable_if<std::is_same<T,uint128>::value>::type> : std::true_type {};
 
     template <typename T,typename Enable = void>
     class integer_limits
@@ -113,13 +109,13 @@ namespace ext_traits {
     };
 
     template <typename T>
-    class integer_limits<T,typename std::enable_if<!std::is_integral<T>::value && is_int128_type<T>::value>::type>
+    class integer_limits<T,typename std::enable_if<!std::is_integral<T>::value && std::is_same<T,jsoncons::int128>::value>::type>
     {
     public:
         static constexpr bool is_specialized = true;
         static constexpr bool is_signed = true;
         static constexpr int digits =  sizeof(T)*CHAR_BIT - 1;
-        static constexpr std::size_t buffer_size = (sizeof(T)*CHAR_BIT*0.302) + 3;
+        static constexpr std::size_t buffer_size = size_t((sizeof(T)*CHAR_BIT*0.302) + 3);
         static constexpr int digits10 = 38;
 
         static constexpr T(max)() noexcept
@@ -137,17 +133,17 @@ namespace ext_traits {
     };
 
     template <typename T>
-    class integer_limits<T,typename std::enable_if<!std::is_integral<T>::value && is_uint128_type<T>::value>::type>
+    class integer_limits<T, typename std::enable_if<!std::is_integral<T>::value && std::is_same<T,jsoncons::uint128>::value>::type>
     {
     public:
         static constexpr bool is_specialized = true;
         static constexpr bool is_signed = false;
-        static constexpr int digits =  sizeof(T)*CHAR_BIT;
+        static constexpr int digits = sizeof(T) * CHAR_BIT;
         static constexpr int digits10 = 38;
 
         static constexpr T(max)() noexcept
         {
-            return T(T(~0));
+            return T((std::numeric_limits<uint64_t>::max)(), (std::numeric_limits<uint64_t>::max)());
         }
         static constexpr T(min)() noexcept
         {
@@ -155,7 +151,7 @@ namespace ext_traits {
         }
         static constexpr T lowest() noexcept
         {
-            return std::numeric_limits<T>::lowest();
+            return 0;
         }
     };
 
@@ -279,23 +275,23 @@ namespace ext_traits {
                                    std::is_same<T,wchar_t>::value
     >::type> : std::true_type {};
 
-    // is_narrow_character
+    // is_narrow_char
 
     template <typename T,typename Enable=void>
-    struct is_narrow_character : std::false_type {};
+    struct is_narrow_char : std::false_type {};
 
     template <typename T>
-    struct is_narrow_character<T, 
+    struct is_narrow_char<T, 
            typename std::enable_if<is_character<T>::value && (sizeof(T) == sizeof(char))
     >::type> : std::true_type {};
 
-    // is_wide_character
+    // is_wide_char
 
     template <typename T,typename Enable=void>
-    struct is_wide_character : std::false_type {};
+    struct is_wide_char : std::false_type {};
 
     template <typename T>
-    struct is_wide_character<T, 
+    struct is_wide_char<T, 
            typename std::enable_if<is_character<T>::value && (sizeof(T) != sizeof(char))
     >::type> : std::true_type {};
 
@@ -378,12 +374,10 @@ namespace ext_traits {
     template <typename T>
     struct make_unsigned_impl {using type = typename std::make_unsigned<T>::type;};
 
-    #if defined(JSONCONS_HAS_INT128)
     template <> 
-    struct make_unsigned_impl<int128_type> {using type = uint128_type;};
+    struct make_unsigned_impl<int128> {using type = uint128;};
     template <> 
-    struct make_unsigned_impl<uint128_type> {using type = uint128_type;};
-    #endif
+    struct make_unsigned_impl<uint128> {using type = uint128;};
 
     template <typename T>
     struct make_unsigned
@@ -449,15 +443,29 @@ namespace ext_traits {
 
     template <typename Container>
     using 
-    container_value_type_t = typename std::iterator_traits<typename Container::iterator>::value_type;
+    container_value_type_t = typename Container::value_type;
+
+    template <typename Container>
+    using 
+    size_type_t = typename Container::size_type;
 
     template <typename Container>
     using 
     container_char_traits_t = typename Container::traits_type::char_type;
 
-    template <typename Container>
+    template <typename T>
     using
-    container_push_back_t = decltype(std::declval<Container>().push_back(std::declval<typename Container::value_type>()));
+    container_push_back_t = decltype(std::declval<T>().push_back(std::declval<typename T::value_type>()));
+
+    template <typename T>
+    using
+    container_emplace_back_t = decltype(std::declval<T>().emplace_back(std::declval<typename T::value_type>()));
+
+    template <typename T>
+    using has_push_back = is_detected<container_push_back_t, T>;
+
+    template <typename T>
+    using has_emplace_back = is_detected<container_emplace_back_t, T>;
 
     template <typename Optional>
     using
@@ -466,6 +474,10 @@ namespace ext_traits {
     template <typename T>
     using
     value_type_t = typename T::value_type;
+
+    template <typename T>
+    using
+    size_type = typename T::value_type;
 
     template <typename Optional>
     using
@@ -521,13 +533,13 @@ namespace ext_traits {
                                              is_detected<container_npos_t,T>::value
     >::type> : std::true_type {};
 
-    // is_string
+    // is_string_like
 
     template <typename T,typename Enable=void>
-    struct is_string : std::false_type {};
+    struct is_string_like : std::false_type {};
 
     template <typename T>
-    struct is_string<T, 
+    struct is_string_like<T, 
                      typename std::enable_if<is_string_or_string_view<T>::value &&
                                              has_allocator_type<T>::value
     >::type> : std::true_type {};
@@ -584,8 +596,7 @@ namespace ext_traits {
     // is_back_insertable
 
     template <typename Container>
-    using
-    is_back_insertable = is_detected<container_push_back_t, Container>;
+    using is_back_insertable = std::integral_constant<bool,has_push_back<Container>::value || has_emplace_back<Container>::value>;
 
     template <typename T>
     using
@@ -594,6 +605,10 @@ namespace ext_traits {
     template <typename T>
     using
     has_value_type = is_detected<value_type_t, T>;
+
+    template <typename T>
+    using
+    has_size_type = is_detected<size_type_t, T>;
 
     template <typename T>
     using
@@ -641,6 +656,57 @@ namespace ext_traits {
     using
     has_size = is_detected<container_size_t, Container>;
 
+    template <typename Ret,typename Container>
+    using
+    has_size_exact = is_detected_exact<Ret, container_size_t, Container>;
+
+    // has_clear
+
+    template <typename Container>
+    using
+    container_clear_t = decltype(std::declval<Container>().clear());
+
+    template <typename Container>
+    using
+    has_clear = is_detected<container_clear_t, Container>;
+
+    // has_nothrow_clear
+
+    template <typename Container, typename = void>
+    struct has_nothrow_clear : std::false_type
+    {
+    };
+
+    template <typename Container>
+    struct has_nothrow_clear<Container,
+        void_t<decltype(std::declval<Container&>().clear())>>
+        : std::integral_constant<bool,
+            noexcept(std::declval<Container&>().clear())>
+    {
+    };
+
+    // has_resize
+
+    template <typename Container>
+    using
+    container_resize_t = decltype(std::declval<Container>().resize(std::declval<typename Container::size_type>()));
+
+    template <typename T>
+    using
+    has_resize = is_detected<container_resize_t, T>;
+
+    // is_resizable_array
+
+    template <typename T>
+    struct is_resizable_array
+    {
+        static constexpr bool value = has_value_type<T>::value &&
+            has_size_type<T>::value &&
+            has_data_exact<typename T::value_type*,T>::value && 
+            has_size_exact<typename T::size_type,T>::value &&
+            has_resize<T>::value;
+    };
+
     // has_data_and_size
 
     template <typename Container>
@@ -676,28 +742,39 @@ namespace ext_traits {
         static constexpr bool value = is_array_like<Container>::value && !has_size<Container>::value;
     };
 
-    // is_byte_sequence
+    // is_bytes_view_like
 
     template <typename Container,typename Enable=void>
-    struct is_byte_sequence : std::false_type {};
+    struct is_bytes_view_like : std::false_type {};
 
     template <typename Container>
-    struct is_byte_sequence<Container, 
+    struct is_bytes_view_like<Container, 
            typename std::enable_if<has_data_exact<const typename Container::value_type*,const Container>::value &&
                                    has_size<Container>::value &&
                                    is_byte<typename Container::value_type>::value
     >::type> : std::true_type {};
 
-    // is_char_sequence
+    // is_string_view_like
 
-    template <typename Container,typename Enable=void>
-    struct is_char_sequence : std::false_type {};
+    template <typename StringViewLike,typename Enable=void>
+    struct is_string_view_like : std::false_type {};
 
-    template <typename Container>
-    struct is_char_sequence<Container, 
-           typename std::enable_if<has_data_exact<const typename Container::value_type*,const Container>::value &&
-                                   has_size<Container>::value &&
-                                   is_character<typename Container::value_type>::value
+    template <typename StringViewLike>
+    struct is_string_view_like<StringViewLike, 
+           typename std::enable_if<has_data_exact<const typename StringViewLike::value_type*,const StringViewLike>::value &&
+                                   has_size<StringViewLike>::value &&
+                                   is_character<typename StringViewLike::value_type>::value
+    >::type> : std::true_type {};
+
+    // is_string_view_of
+
+    template <typename StringViewLike,typename CharT,typename Enable=void>
+    struct is_string_view_of : std::false_type {};
+
+    template <typename StringViewLike,typename CharT>
+    struct is_string_view_of<StringViewLike,CharT, 
+        typename std::enable_if<is_string_view_like<StringViewLike>::value &&
+                 std::is_same<typename StringViewLike::value_type,CharT>::value
     >::type> : std::true_type {};
 
     // is_sequence_of
@@ -712,15 +789,26 @@ namespace ext_traits {
                                    std::is_same<typename Container::value_type,ValueT>::value
     >::type> : std::true_type {};
 
-    // is_back_insertable_byte_container
+    // is_byte_string_like
 
     template <typename Container,typename Enable=void>
-    struct is_back_insertable_byte_container : std::false_type {};
+    struct is_byte_string_like : std::false_type {};
 
     template <typename Container>
-    struct is_back_insertable_byte_container<Container, 
+    struct is_byte_string_like<Container, 
            typename std::enable_if<is_back_insertable<Container>::value &&
                                    is_byte<typename Container::value_type>::value
+    >::type> : std::true_type {};
+
+    // is_narrow_char_buffer
+
+    template <typename CharBuffer,typename Enable=void>
+    struct is_narrow_char_buffer : std::false_type {};
+
+    template <typename CharBuffer>
+    struct is_narrow_char_buffer<CharBuffer, 
+           typename std::enable_if<is_back_insertable<CharBuffer>::value &&
+                                   is_narrow_char<typename CharBuffer::value_type>::value
     >::type> : std::true_type {};
 
     // is_back_insertable_char_container
@@ -783,19 +871,6 @@ namespace impl {
     template <typename T>
     using is_typed_array = impl::is_typed_array<typename std::decay<T>::type>;
 
-    // is_compatible_element
-
-    template <typename Container,typename Element,typename Enable=void>
-    struct is_compatible_element : std::false_type {};
-
-    template <typename Container,typename Element>
-    struct is_compatible_element
-    <
-        Container, Element, 
-        typename std::enable_if<has_data<Container>::value>::type>
-            : std::is_convertible< typename std::remove_pointer<decltype(std::declval<Container>().data())>::type(*)[], Element(*)[]>
-    {};
-
     template <typename T>
     using
     construct_from_string_t = decltype(T(std::string{}));
@@ -814,35 +889,20 @@ namespace impl {
     using
     is_constructible_from_data_size = is_detected<construct_from_data_size_t,T,Data,Size>;
 
-    // is_unary_function_object
-    // is_unary_function_object_exact
+    // is_function_object
+    // is_function_object_exact
 
-    template <typename FunctionObject,typename Arg>
+    template <typename FunctionObject,typename... Args>
         using
-        unary_function_object_t = decltype(std::declval<FunctionObject>()(std::declval<Arg>()));
+        function_object_t = decltype(std::declval<FunctionObject>()(std::declval<Args>()...));
 
-    template <typename FunctionObject,typename Arg>
+    template <typename FunctionObject,typename... Args>
         using
-        is_unary_function_object = is_detected<unary_function_object_t, FunctionObject, Arg>;
+        is_function_object = is_detected<function_object_t, FunctionObject, Args ...>;
 
-    template <typename FunctionObject,typename T,typename Arg>
+    template <typename FunctionObject,typename T,typename... Args>
     using
-    is_unary_function_object_exact = is_detected_exact<T,unary_function_object_t, FunctionObject, Arg>;
-
-    // is_binary_function_object
-    // is_binary_function_object_exact
-
-    template <typename FunctionObject,typename Arg1,typename Arg2>
-        using
-        binary_function_object_t = decltype(std::declval<FunctionObject>()(std::declval<Arg1>(),std::declval<Arg2>()));
-
-    template <typename FunctionObject,typename Arg1,typename Arg2>
-        using
-        is_binary_function_object = is_detected<binary_function_object_t, FunctionObject, Arg1, Arg2>;
-
-    template <typename FunctionObject,typename T,typename Arg1,typename Arg2>
-    using
-    is_binary_function_object_exact = is_detected_exact<T,binary_function_object_t, FunctionObject, Arg1, Arg2>;
+    is_function_object_exact = is_detected_exact<T,function_object_t, FunctionObject, Args ...>;
 
     template <typename Source,typename Enable=void>
     struct is_convertible_to_string_view : std::false_type {};

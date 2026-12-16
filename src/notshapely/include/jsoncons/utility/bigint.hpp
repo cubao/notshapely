@@ -17,14 +17,16 @@
 #include <limits> // std::numeric_limits
 #include <memory> // std::allocator
 #include <string> // std::string
-#include <system_error>
+#include <system_error> 
 #include <type_traits> // std::enable_if
 #include <vector> // std::vector
+#include <limits> // std::numeric_limits
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
-//#include <jsoncons/conversion_result.hpp>
 #include <jsoncons/utility/more_type_traits.hpp>
+#include <jsoncons/utility/bignum_common.hpp>
+#include <jsoncons/utility/number_writers.hpp>
 
 namespace jsoncons {
 
@@ -44,11 +46,13 @@ class bigint_storage : private std::allocator_traits<Allocator>:: template rebin
 public:
     using word_allocator_type = typename std::allocator_traits<Allocator>:: template rebind_alloc<uint64_t>;
     using size_type = typename std::allocator_traits<word_allocator_type>::size_type;
-    using word_type = typename std::allocator_traits<word_allocator_type>::value_type;
+    using word_type = uint64_t;
+    using dword_type = jsoncons::uint128;
     static constexpr word_type max_word = (std::numeric_limits<word_type>::max)();
     static constexpr size_type mem_unit = sizeof(word_type);
-    static constexpr size_type word_type_bits = sizeof(word_type) * 8;  // Number of bits
-    static constexpr size_type word_type_half_bits = word_type_bits/2;
+    static constexpr size_type word_bits = sizeof(word_type) * 8;  // Number of bits
+    static constexpr size_type word_half_bits = word_bits/2;
+    static constexpr uint64_t word_twos_complement = 0x8000000000000000ULL;
     static constexpr size_type inlined_capacity = 2;
 public:
 
@@ -72,6 +76,16 @@ public:
         ValueType operator[](size_type i) const
         {
             return data_[i];
+        }
+
+        bool empty() const
+        {
+            return size_ == 0;
+        }
+
+        const ValueType& back() const
+        {
+            return data_[size_ - 1];
         }
 
         ValueType* data()
@@ -155,7 +169,7 @@ public:
 
             auto u = n < 0 ? (unsigned_type(0) - static_cast<unsigned_type>(n)) : static_cast<unsigned_type>(n);
             values_[0] = word_type(u & max_word);;
-            u >>= word_type_bits;
+            u >>= word_bits;
             values_[1] = word_type(u & max_word);;
         }
 
@@ -169,7 +183,7 @@ public:
             size_(n == 0 ? 0 : inlined_capacity)
         {
             values_[0] = word_type(n & max_word);;
-            n >>= word_type_bits;
+            n >>= word_bits;
             values_[1] = word_type(n & max_word);;
         }
 
@@ -190,6 +204,7 @@ public:
     {
         using real_allocator_type = typename std::allocator_traits<Allocator>:: template rebind_alloc<word_type>;
         using pointer = typename std::allocator_traits<real_allocator_type>::pointer;
+        static const size_type max_size = (std::numeric_limits<size_type>::max)()/sizeof(word_type);
 
         uint8_t is_allocated_ : 1;
         uint8_t is_negative_ : 1;
@@ -207,7 +222,7 @@ public:
             : is_allocated_(true),
               is_negative_(stor.is_negative_),
               size_(stor.size_),
-              capacity_(round_up(stor.size_))
+              capacity_(stor.capacity_)
         {
             real_allocator_type alloc(a);
 
@@ -251,6 +266,7 @@ public:
 
         void reserve(size_type n, const real_allocator_type& a)
         {
+            JSONCONS_ASSERT(n < max_size);
             size_type capacity_new = round_up(n);
 
             real_allocator_type alloc(a);
@@ -268,9 +284,14 @@ public:
         }
 
         // Find suitable new block size
-        constexpr size_type round_up(size_type i) const noexcept
+        static size_type round_up(size_type i) 
         {
-            return ((i + 1/3) / mem_unit + 1) * mem_unit;
+            size_type remainder = i % mem_unit;
+            size_type off = mem_unit - remainder;
+            bool testoff = i < max_size - off;
+            JSONCONS_ASSERT(testoff);
+
+            return i + off;
         }
     };
 
@@ -290,6 +311,10 @@ public:
     bigint_storage(const bigint_storage& other)
         : word_allocator_type(other.get_allocator())
     {
+#if defined(__GNUC__) && JSONCONS_GCC_AVAILABLE(12,0,0)
+# pragma GCC diagnostic push
+# pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
         if (!other.is_allocated())
         {
             ::new (&inlined_) inlined_storage(other.inlined_);
@@ -298,6 +323,9 @@ public:
         {
             ::new (&allocated_) allocated_storage(other.allocated_, get_allocator());
         }
+#if defined(__GNUC__) && JSONCONS_GCC_AVAILABLE(12,0,0)
+# pragma GCC diagnostic pop
+#endif
     }
 
     bigint_storage(const bigint_storage& other, const Allocator& alloc)
@@ -351,13 +379,13 @@ public:
     {
         if (this != &other)
         {
-            auto other_view = other.get_storage_view();
-            resize(other_view.size());
-            auto this_view = get_storage_view();
-            if (other_view.size() > 0)
+            auto other_words = other.get_words();
+            resize(other_words.size());
+            auto words = get_words();
+            if (other_words.size() > 0)
             {
                 common_.is_negative_ = other.common_.is_negative_;
-                std::memcpy(this_view.data(), other_view.data(), size_type(other_view.size()*sizeof(word_type)));
+                std::memcpy(words.data(), other_words.data(), size_type(other_words.size()*sizeof(word_type)));
             }
         }
         return *this;
@@ -365,23 +393,23 @@ public:
 
     bigint_storage& operator&=(const bigint_storage& a)
     {
-        auto this_view = get_storage_view();
-        auto a_view = a.get_storage_view();
+        auto words = get_words();
+        auto a_words = a.get_words();
 
-        const size_type old_length = this_view.size();
-        const size_type new_length = (std::min)(old_length, a_view.size());
+        const size_type old_length = words.size();
+        const size_type new_length = (std::min)(old_length, a_words.size());
 
         if (new_length != old_length)
         {
             resize(new_length);
-            this_view = get_storage_view();
+            words = get_words();
         }
 
         if (new_length > 0)
         {
-            const word_type* first = this_view.begin();
-            word_type* p = this_view.end() - 1;
-            const word_type* q = a_view.begin() + this_view.size() - 1;
+            const word_type* first = words.begin();
+            word_type* p = words.end() - 1;
+            const word_type* q = a_words.begin() + words.size() - 1;
 
             while ( p >= first )
             {
@@ -392,7 +420,7 @@ public:
             {
                 if (is_allocated())
                 {
-                    std::memset(allocated_.data_ + new_length, 0, size_type(old_length - new_length*sizeof(word_type)));
+                    std::memset(allocated_.data_ + new_length, 0, size_type((old_length - new_length)*sizeof(word_type)));
                 }
                 else
                 {
@@ -414,9 +442,9 @@ public:
     {
         if (common_.size_ > 0)
         {
-            auto this_view = get_storage_view();
-            word_type* p = this_view.end() - 1;
-            word_type* first = this_view.begin();
+            auto words = get_words();
+            word_type* p = words.end() - 1;
+            word_type* first = words.begin();
             while ( p >= first )
             {
                 if ( *p )
@@ -501,14 +529,14 @@ public:
         common_.is_negative_ = value;
     }
 
-    storage_view<word_type> get_storage_view()
+    storage_view<word_type> get_words()
     {
         return common_.is_allocated_ ? 
             storage_view<word_type>{allocated_.data_, allocated_.size_} :
             storage_view<word_type>{inlined_.values_, inlined_.size_};
     }
 
-    storage_view<const word_type> get_storage_view() const
+    storage_view<const word_type> get_words() const
     {
         return common_.is_allocated_ ? 
             storage_view<const word_type>{allocated_.data_, allocated_.size_} :
@@ -541,43 +569,15 @@ public:
 
 } // namespace detail
 
-template <typename CharT>
-struct to_bigint_result
-{
-    const CharT* ptr;
-    std::errc ec;
-    constexpr to_bigint_result(const CharT* ptr_)
-        : ptr(ptr_), ec(std::errc{})
-    {
-    }
-    constexpr to_bigint_result(const CharT* ptr_, std::errc ec_)
-        : ptr(ptr_), ec(ec_)
-    {
-    }
-
-    to_bigint_result(const to_bigint_result&) = default;
-
-    to_bigint_result& operator=(const to_bigint_result&) = default;
-
-    constexpr explicit operator bool() const noexcept
-    {
-        return ec == std::errc{};
-    }
-    std::error_code error_code() const
-    {
-        return make_error_code(ec);
-    }
-};
-
 template <typename Allocator>
 class basic_bigint;
 
 template <typename CharT, typename Allocator>
-to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
+to_bignum_result<CharT> to_bigint(const CharT* data, std::size_t length,
     basic_bigint<Allocator>& value, const Allocator& alloc);
 
 template <typename CharT>
-to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
+to_bignum_result<CharT> to_bigint(const CharT* data, std::size_t length,
     basic_bigint<std::allocator<uint64_t>>& value);
 
 /*
@@ -602,17 +602,21 @@ public:
     using size_type = typename detail::bigint_storage<Allocator>::size_type;
     using ssize_type = typename std::make_signed<size_type>::type;
     using word_type = typename detail::bigint_storage<Allocator>::word_type;
+    using dword_type = typename detail::bigint_storage<Allocator>::dword_type;
     using storage_view_type = typename detail::bigint_storage<Allocator>::template storage_view<word_type>;
     using const_storage_view_type = typename detail::bigint_storage<Allocator>::template storage_view<const word_type>;
 
+    static constexpr word_type word_twos_complement = detail::bigint_storage<Allocator>::word_twos_complement;
+
+    static constexpr size_type npos = size_type(-1);
     static constexpr size_type inlined_capacity = 2;
 
     static constexpr word_type max_word = (std::numeric_limits<word_type>::max)();
-    static constexpr size_type word_type_bits = sizeof(word_type) * 8;  // Number of bits
-    static constexpr size_type word_type_half_bits = word_type_bits/2;
+    static constexpr size_type word_bits = sizeof(word_type) * 8;  // Number of bits
+    static constexpr size_type word_half_bits = word_bits/2;
 
     static constexpr uint16_t word_length = 8; // Use multiples of word_length words
-    static constexpr word_type r_mask = (word_type(1) << word_type_half_bits) - 1;
+    static constexpr word_type r_mask = (word_type(1) << word_half_bits) - 1;
     static constexpr word_type l_mask = max_word - r_mask;
     static constexpr word_type l_bit = max_word - (max_word >> 1);
     static constexpr word_type max_word_type_div_10 = (std::numeric_limits<word_type>::max)()/10u ;
@@ -631,14 +635,20 @@ public:
     }
 
     template <typename CharT>
-    basic_bigint(const CharT* s, const Allocator& alloc = Allocator())
+    explicit basic_bigint(const CharT* s, const Allocator& alloc = Allocator())
         : storage_(alloc)
     {
         auto r = jsoncons::to_bigint(s, std::char_traits<CharT>::length(s), *this, alloc);
-        if (r.ec != std::errc{})
+        if (r.ec != bignum_errc{})
         {
             JSONCONS_THROW(std::system_error((int)r.ec, std::system_category()));
         }
+    }
+
+    basic_bigint(bool is_negative, jsoncons::span<const uint8_t> magnitude, const Allocator& alloc = Allocator())
+        : storage_(alloc)
+    {
+        from_sign_magnitude(is_negative, magnitude.data(), magnitude.size(), *this);
     }
 
     template <typename CharT>
@@ -646,7 +656,7 @@ public:
         : storage_(alloc)
     {
         auto r = jsoncons::to_bigint(s, length, *this, alloc);
-        if (r.ec != std::errc{})
+        if (r.ec != bignum_errc{})
         {
             JSONCONS_THROW(std::system_error((int)r.ec, std::system_category()));
         }
@@ -683,7 +693,7 @@ public:
     basic_bigint(const StringViewLike& s)
     {
         auto r = jsoncons::to_bigint(s.data(), s.size(), *this);
-        if (r.ec != std::errc{})
+        if (r.ec != bignum_errc{})
         {
             JSONCONS_THROW(std::system_error((int)r.ec, std::system_category()));
         }
@@ -699,14 +709,14 @@ public:
         return storage_.get_allocator();
     }
 
-    storage_view_type get_storage_view()
+    storage_view_type get_words()
     {
-        return storage_.get_storage_view();
+        return storage_.get_words();
     }
 
-    const_storage_view_type get_storage_view() const
+    const_storage_view_type get_words() const
     {
-        return storage_.get_storage_view();
+        return storage_.get_words();
     }
 
     bool is_negative() const
@@ -714,25 +724,62 @@ public:
         return storage_.is_negative();
     }
 
+    bool is_odd() const 
+    {
+        auto words = get_words();
+        return words.size() == 0 ? false : ((words[0] & 1) == 1);
+    }
+
+    bool is_even() const 
+    {
+        return !is_odd();
+    }
+
+    int signum() const
+    {
+        return is_negative() ? -1 : (*this > 0 ? 1 : 0); 
+    }
+
     void set_negative(bool value) 
     {
         storage_.set_negative(value);
     }
 
-    template <typename CharT>
-    static to_bigint_result<CharT> parse(const std::basic_string<CharT>& s, basic_bigint<Allocator>& value)
+    int compare_half(const basic_bigint<Allocator>& y) const
     {
-        return parse<CharT>(s.data(), s.size(), value);
-    }
+        auto y_words = y.get_words();
+        auto words = get_words();
+        size_type y_len = y_words.size();
+        size_type len = words.size();
+        if (len == 0)
+            return y_len == 0 ? 0 : -1;
+        if (len > y_len)
+            return 1;
+        if (len < y_len - 1)
+            return -1;
 
-    template <typename CharT>
-    static to_bigint_result<CharT> parse(const CharT* s, basic_bigint<Allocator>& value)
-    {
-        auto r = parse(s, std::char_traits<CharT>::length(s), value);
-        if (r.ec != std::errc{})
-        {
-            JSONCONS_THROW(std::system_error((int)r.ec, std::system_category()));
+        std::size_t y_start = y_len - 1;
+        word_type carry = 0;
+        if (len != y_len) { // len == y_len - 1
+            if (y_words[y_start] == word_type(1)) {
+                --y_start;
+                carry = word_twos_complement;
+            } else
+                return -1;
         }
+
+        // compare values with right-shifted values of y,
+        // carrying shifted-out bits across words
+        for (std::size_t i = len, j = y_start; i-- > 0; --j) 
+        {
+            std::size_t bv = y_words[j];
+            word_type hb = ((bv >> 1) + carry);
+            word_type v = words[i];
+            if (v != hb)
+                return v < hb ? -1 : 1;
+            carry = (bv & word_type(1)) << 63; // carry will be either word_twos_complement or 0
+        }
+        return carry == 0 ? 0 : -1;
     }
 
     template <typename CharT>
@@ -778,7 +825,8 @@ public:
             {
                 JSONCONS_THROW(std::runtime_error(std::string("Invalid digit in radix ") + std::to_string(radix) + ": \'" + (char)c + "\'"));
             }
-            v = (v * radix) + d;
+            v *= radix;
+            v += d;
         }
 
         if ( neg )
@@ -788,7 +836,7 @@ public:
         return v;
     }
 
-    static basic_bigint from_bytes_be(int signum, const uint8_t* str, size_type n)
+    static void from_sign_magnitude(bool is_negative, const uint8_t* bytes, size_type n, basic_bigint<Allocator>& value)
     {
         static const double radix_log2 = std::log2(next_power_of_two(256));
         // Estimate how big the result will be, so we can pre-allocate it.
@@ -796,24 +844,19 @@ public:
         double big_digits = std::ceil(bits / 64.0);
         //std::cout << "ESTIMATED: " << big_digits << "\n";
 
-        basic_bigint<Allocator> v = 0;
-        v.reserve(static_cast<size_type>(big_digits));
+        value.reserve(static_cast<size_type>(big_digits));
 
-        if (n > 0)
+        for (size_type i = 0; i < n; i++)
         {
-            for (size_type i = 0; i < n; i++)
-            {
-                v = (v * 256) + (word_type)(str[i]);
-            }
+            value *= 256;
+            value += (word_type)(bytes[i]);
         }
-        //std::cout << "ACTUAL: " << v.size() << "\n";
+        //std::cout << "ACTUAL: " << value.size() << "\n";
 
-        if (signum < 0)
+        if (is_negative)
         {
-            v.set_negative(true);
+            value.set_negative(true);
         }
-
-        return v;
     }
 
     void resize(size_type new_length)
@@ -830,7 +873,7 @@ public:
 
     bool operator!() const
     {
-        return get_storage_view().size() == 0 ? true : false;
+        return get_words().size() == 0 ? true : false;
     }
 
     basic_bigint operator-() const
@@ -846,35 +889,107 @@ public:
         return *this;
     }
 
-    basic_bigint& operator+=( const basic_bigint& y )
+    template <typename IntegerType>
+    typename std::enable_if<ext_traits::is_signed_integer<IntegerType>::value && sizeof(IntegerType) <= sizeof(word_type), basic_bigint<Allocator>&>::type
+        operator+=(IntegerType y)
     {
-        auto y_view = y.get_storage_view();
-        
-        if ( is_negative() != y.is_negative())
+        if ( is_negative() != (y < 0))
             return *this -= -y;
+
+        if (y < 0)
+        {
+            y = -y;
+        }
+
         word_type d;
         word_type carry = 0;
 
-        auto this_view = get_storage_view();
-        resize( (std::max)(y_view.size(), this_view.size()) + 1 );
-        this_view = get_storage_view();
+        auto words = get_words();
+        resize(words.size() + 1);
+        words = get_words();
 
-        for (size_type i = 0; i < this_view.size(); i++ )
+        const size_t this_size = words.size();
+        const size_t y_size = 1;
+        for (size_type i = 0; i < y_size; i++ )
         {
-            if ( i >= y_view.size() && carry == 0 )
-                break;
-            d = this_view[i] + carry;
+            d = words[i] + carry;
             carry = d < carry;
-            if ( i < y_view.size())
-            {
-                this_view[i] = d + y_view[i];
-                if (this_view[i] < d)
-                    carry = 1;
-            }
-            else
-            {
-                this_view[i] = d;
-            }
+            words[i] = d + y;
+            if (words[i] < d)
+                carry = 1;
+        }
+        for (size_type i = y_size; i < this_size && carry != 0; i++ )
+        {
+            d = words[i] + carry;
+            carry = d < carry;
+            words[i] = d;
+        }
+        reduce();
+        return *this;
+    }
+
+    template <typename IntegerType>
+    typename std::enable_if<ext_traits::is_unsigned_integer<IntegerType>::value && sizeof(IntegerType) <= sizeof(word_type), basic_bigint<Allocator>&>::type
+        operator+=(IntegerType y)
+    {
+        if ( is_negative())
+            return *this -= -basic_bigint<Allocator>(y);
+
+        word_type d;
+        word_type carry = 0;
+
+        auto words = get_words();
+        resize(words.size() + 1);
+
+        words = get_words();
+        const size_type this_size = words.size();
+        size_type y_size = 1;
+
+        d = words[0] + carry;
+        carry = d < carry;
+        words[0] = d + y;
+        if (words[0] < d)
+            carry = 1;
+
+        for (size_type i = y_size; i < this_size && carry != 0; ++i)
+        {
+            d = words[i] + carry;
+            carry = d < carry;
+            words[i] = d;
+        }
+        reduce();
+        return *this;
+    }
+
+    basic_bigint& operator+=( const basic_bigint& y )
+    {
+        if ( is_negative() != y.is_negative())
+            return *this -= -y;
+
+        auto y_words = y.get_words();
+        
+        word_type d;
+        word_type carry = 0;
+
+        auto words = get_words();
+        resize( (std::max)(y_words.size(), words.size()) + 1 );
+        words = get_words();
+
+        const size_t this_size = words.size();
+        const size_t y_size = y_words.size();
+        for (size_type i = 0; i < y_size; i++ )
+        {
+            d = words[i] + carry;
+            carry = d < carry;
+            words[i] = d + y_words[i];
+            if (words[i] < d)
+                carry = 1;
+        }
+        for (size_type i = y_size; i < this_size && carry != 0; i++ )
+        {
+            d = words[i] + carry;
+            carry = d < carry;
+            words[i] = d;
         }
         reduce();
         return *this;
@@ -882,7 +997,7 @@ public:
 
     basic_bigint& operator-=(const basic_bigint& y)
     {
-        auto y_view = y.get_storage_view();
+        auto y_words = y.get_words();
 
         if ( is_negative() != y.is_negative())
             return *this += -y;
@@ -890,23 +1005,23 @@ public:
             return *this = -(y - *this);
         word_type borrow = 0;
         word_type d;
-        auto this_view = get_storage_view();
-        for (size_type i = 0; i < this_view.size(); i++ )
+        auto words = get_words();
+        const size_type this_size = words.size();
+        const size_type y_size = y_words.size();
+
+        for (size_type i = 0; i < y_size; i++ )
         {
-            if ( i >= y_view.size() && borrow == 0 )
-                break;
-            d = this_view[i] - borrow;
-            borrow = d > this_view[i];
-            if ( i < y_view.size())
-            {
-                this_view[i] = d - y_view[i];
-                if ( this_view[i] > d )
-                    borrow = 1;
-            }
-            else 
-            {
-                this_view[i] = d;
-            }
+            d = words[i] - borrow;
+            borrow = d > words[i];
+            words[i] = d - y_words[i];
+            if ( words[i] > d )
+                borrow = 1;
+        }
+        for (size_type i = y_size; i < this_size && borrow != 0; i++ )
+        {
+            d = words[i] - borrow;
+            borrow = d > words[i];
+            words[i] = d;
         }
         reduce();
         return *this;
@@ -924,91 +1039,115 @@ public:
 
     template <typename IntegerType>
     typename std::enable_if<ext_traits::is_unsigned_integer<IntegerType>::value, basic_bigint<Allocator>&>::type
-    operator*=(IntegerType y)
+    operator*=(IntegerType m)
     {
-        auto this_view = get_storage_view();
-        size_type len0 = this_view.size();
-        word_type dig = this_view[0];
+        auto words = get_words();
+        size_type len = words.size();
+        if (len == 0 || m == 0)
+        {
+            resize(0);
+            return *this;
+        }
+
+        dword_type carry = 0;
+        size_t i = 0;
+        for (; i < len; ++i) {
+            dword_type x = dword_type(words[i]) * m + carry;
+            words[i] = static_cast<word_type>(x);
+            carry = x >> 64;
+        }
+
+        if (carry)
+        {
+            resize(len+1);
+            words = get_words();
+            words[i] = static_cast<word_type>(carry);
+        }
+
+        /*
+        word_type dig = words[0];
         word_type carry = 0;
 
-        resize(this_view.size() + 1);
-        this_view = get_storage_view();
+        resize(words.size() + 1);
+        words = get_words();
 
         size_type i = 0;
-        for (; i < len0; i++ )
+        for (; i < len; i++ )
         {
             word_type hi;
             word_type lo;
             DDproduct( dig, y, hi, lo );
-            this_view[i] = lo + carry;
-            dig = this_view[i+1];
-            carry = hi + (this_view[i] < lo);
+            words[i] = lo + carry;
+            dig = words[i+1];
+            carry = hi + (words[i] < lo);
         }
-        this_view[i] = carry;
-        reduce();
+        words[i] = carry;
+        reduce(); 
+        */ 
         return *this;
     }
-
+ 
     basic_bigint& operator*=(basic_bigint y) 
     {
-        auto this_view = get_storage_view();
-        auto y_view = y.get_storage_view();
+        auto words = get_words();
+        auto y_words = y.get_words();
 
-        if (this_view.size() == 0 || y_view.size() == 0)
+        if (words.size() == 0 || y_words.size() == 0)
         {
             return *this = 0;
         }
 
         bool difSigns = is_negative() != y.is_negative();
-        if ( this_view.size() + y_view.size() == 2 ) // size() = y.size() = 1
+        const size_type y_size = y_words.size();
+        if ( words.size() + y_size == 2 ) // size() = y.size() = 1
         {
-            word_type a = this_view[0], b = y_view[0];
-            this_view[0] = a * b;
-            if ( this_view[0] / a != b )
+            word_type a = words[0], b = y_words[0];
+            words[0] = a * b;
+            if ( words[0] / a != b )
             {
                 resize(2);
-                this_view = get_storage_view();
-                DDproduct( a, b, this_view[1], this_view[0] );
+                words = get_words();
+                DDproduct( a, b, words[1], words[0] );
             }
             set_negative(difSigns);
             return *this;
         }
 
-        if ( this_view.size() == 1 )  //  && y.size() > 1
+        if ( words.size() == 1 )  //  && y.size() > 1
         {
-            word_type digit = this_view[0];
+            word_type digit = words[0];
             *this = y;
             *this *= digit;
         }
         else
         {
-            if (y_view.size() == 1)
+            if (y_words.size() == 1)
             {
-                *this *= y_view[0];
+                *this *= y_words[0];
             }
             else
             {
-                size_type lenProd = this_view.size() + y_view.size();
+                size_type lenProd = words.size() + y_words.size();
                 word_type sumHi = 0, sumLo, hi, lo,
                 sumLo_old, sumHi_old, carry=0;
                 basic_bigint<Allocator> x = *this;
-                auto x_view = x.get_storage_view();
+                auto x_words = x.get_words();
                 resize( lenProd ); // Give *this length lenProd
-                this_view = get_storage_view();
+                words = get_words();
 
                 for (size_type i = 0; i < lenProd; i++ )
                 {
                     sumLo = sumHi;
                     sumHi = carry;
                     carry = 0;
-                    for (size_type jA=0; jA < x_view.size(); jA++)
+                    for (size_type jA=0; jA < x_words.size(); jA++)
                     {
                         if (JSONCONS_LIKELY(i >= jA))
                         {
                             size_type jB = i - jA;
-                            if (jB < y_view.size())
+                            if (jB < y_words.size())
                             {
-                                DDproduct( x_view[jA], y_view[jB], hi, lo );
+                                DDproduct( x_words[jA], y_words[jB], hi, lo );
                                 sumLo_old = sumLo;
                                 sumHi_old = sumHi;
                                 sumLo += lo;
@@ -1019,7 +1158,7 @@ public:
                             }
                         }
                     }
-                    this_view[i] = sumLo;
+                    words[i] = sumLo;
                 }
             }
         }
@@ -1044,27 +1183,27 @@ public:
 
     basic_bigint& operator<<=(size_type k)
     {
-        auto this_view = get_storage_view();
-        size_type q = k / word_type_bits;
+        auto words = get_words();
+        size_type q = k / word_bits;
         if ( q ) // Increase storage_.size() by q:
         {
-            resize(this_view.size() + q);
-            this_view = get_storage_view();
-            for (size_type i = this_view.size(); i-- > 0; )
-                this_view[i] = ( i < q ? 0 : this_view[i - q]);
-            k %= word_type_bits;
+            resize(words.size() + q);
+            words = get_words();
+            for (size_type i = words.size(); i-- > 0; )
+                words[i] = ( i < q ? 0 : words[i - q]);
+            k %= word_bits;
         }
-        if ( k )  // 0 < k < word_type_bits:
+        if ( k )  // 0 < k < word_bits:
         {
-            size_type k1 = word_type_bits - k;
+            size_type k1 = word_bits - k;
             word_type mask = (word_type(1) << k) - word_type(1);
-            resize( this_view.size() + 1 );
-            this_view = get_storage_view();
-            for (size_type i = this_view.size(); i-- > 0; )
+            resize( words.size() + 1 );
+            words = get_words();
+            for (size_type i = words.size(); i-- > 0; )
             {
-                this_view[i] <<= k;
+                words[i] <<= k;
                 if ( i > 0 )
-                    this_view[i] |= (this_view[i-1] >> k1) & mask;
+                    words[i] |= (words[i-1] >> k1) & mask;
             }
         }
         reduce();
@@ -1073,18 +1212,18 @@ public:
 
     basic_bigint& operator>>=(size_type k)
     {
-        auto this_view = get_storage_view();
-        size_type q = k / word_type_bits;
-        if ( q >= this_view.size())
+        auto words = get_words();
+        size_type q = k / word_bits;
+        if ( q >= words.size())
         {
             resize( 0 );
             return *this;
         }
         if (q > 0)
         {
-            memmove( this_view.data(), this_view.data()+q, size_type((this_view.size() - q)*sizeof(word_type)) );
-            resize( size_type(this_view.size() - q) );
-            k %= word_type_bits;
+            memmove( words.data(), words.data()+q, size_type((words.size() - q)*sizeof(word_type)) );
+            resize( size_type(words.size() - q) );
+            k %= word_bits;
             if ( k == 0 )
             {
                 reduce();
@@ -1092,15 +1231,15 @@ public:
             }
         }
 
-        this_view = get_storage_view();
-        size_type n = size_type(this_view.size() - 1);
-        ssize_type k1 = word_type_bits - k;
+        words = get_words();
+        size_type n = size_type(words.size() - 1);
+        ssize_type k1 = word_bits - k;
         word_type mask = (word_type(1) << k) - 1;
         for (size_type i = 0; i <= n; i++)
         {
-            this_view[i] >>= k;
+            words[i] >>= k;
             if ( i < n )
-                this_view[i] |= ((this_view[i+1] & mask) << k1);
+                words[i] |= ((words[i+1] & mask) << k1);
         }
         reduce();
         return *this;
@@ -1134,21 +1273,21 @@ public:
 
     basic_bigint& operator|=( const basic_bigint& a )
     {
-        auto a_view = a.get_storage_view();
+        auto a_words = a.get_words();
 
-        if (a_view.size() > 0)
+        if (a_words.size() > 0)
         {
-            auto this_view = get_storage_view();
+            auto words = get_words();
 
-            if ( this_view.size() < a_view.size())
+            if ( words.size() < a_words.size())
             {
-                resize( a_view.size());
-                this_view = get_storage_view();
+                resize( a_words.size());
+                words = get_words();
             }
 
-            const word_type* qfirst = a_view.begin();
-            const word_type* q = a_view.end() - 1;
-            word_type* p = this_view.begin() + a_view.size() - 1;
+            const word_type* qfirst = a_words.begin();
+            const word_type* q = a_words.end() - 1;
+            word_type* p = words.begin() + a_words.size() - 1;
 
             while (q >= qfirst)
             {
@@ -1162,20 +1301,20 @@ public:
 
     basic_bigint& operator^=( const basic_bigint& a )
     {
-        auto a_view = a.get_storage_view();
+        auto a_words = a.get_words();
 
-        if (a_view.size() > 0)
+        if (a_words.size() > 0)
         {
-            auto this_view = get_storage_view();
-            if (this_view.size() < a_view.size())
+            auto words = get_words();
+            if (words.size() < a_words.size())
             {
-                resize(a_view.size());
-                this_view = get_storage_view();
+                resize(a_words.size());
+                words = get_words();
             }
 
-            const word_type* qfirst = a_view.begin();
-            const word_type* q = a_view.end() - 1;
-            word_type* p = this_view.begin() + a_view.size() - 1;
+            const word_type* qfirst = a_words.begin();
+            const word_type* q = a_words.end() - 1;
+            word_type* p = words.begin() + a_words.size() - 1;
 
             while (q >= qfirst)
             {
@@ -1196,17 +1335,17 @@ public:
 
     explicit operator bool() const
     {
-       return get_storage_view().size() != 0 ? true : false;
+       return get_words().size() != 0 ? true : false;
     }
 
     template <typename Integer, typename = typename std::enable_if<std::is_integral<Integer>::value && sizeof(Integer) <= sizeof(int64_t)>::type>
     explicit operator Integer() const
     {
-        auto this_view = get_storage_view();
+        auto words = get_words();
         Integer x = 0;
-        if (this_view.size() > 0)
+        if (words.size() > 0)
         {
-            x = static_cast<Integer>(this_view[0]);
+            x = static_cast<Integer>(words[0]);
         }
 
         return is_negative() ? x*(-1) : x;
@@ -1218,10 +1357,10 @@ public:
         double factor = 1.0;
         double values = (double)max_word + 1.0;
 
-        auto this_view = get_storage_view();
+        auto words = get_words();
 
-        const word_type* p = this_view.begin();
-        const word_type* pEnd = this_view.end();
+        const word_type* p = words.begin();
+        const word_type* pEnd = words.end();
         while ( p < pEnd )
         {
             x += *p*factor;
@@ -1238,10 +1377,10 @@ public:
         long double factor = 1.0;
         long double values = (long double)max_word + 1.0;
 
-        auto this_view = get_storage_view();
+        auto words = get_words();
 
-        const word_type* p = this_view.begin();
-        const word_type* pEnd = this_view.end();
+        const word_type* p = words.begin();
+        const word_type* pEnd = words.end();
         while ( p < pEnd )
         {
             x += *p*factor;
@@ -1279,22 +1418,32 @@ public:
     std::string to_string() const
     {
         std::string s;
-        write_string(s);
+        append_to_string(s);
         return s;
     }
 
     template <typename Ch,typename Traits,typename Alloc>
-    void write_string(std::basic_string<Ch,Traits,Alloc>& data) const
+    void append_to_string(std::basic_string<Ch,Traits,Alloc>& buf) const
     {
-        basic_bigint<Allocator> v(*this);
-        auto v_view = v.get_storage_view();
-
-        size_type len = (v_view.size() * word_type_bits / 3) + 2;
-        data.reserve(len);
-
-        if ( v_view.size() == 0 )
+        if (is_zero())
         {
-            data.push_back('0');
+            buf.push_back('0');
+            return;
+        }
+        if (is_negative())
+        {
+            buf.push_back('-');
+        }
+        std::size_t pos = buf.size();
+        basic_bigint<Allocator> v(*this);
+        auto v_words = v.get_words();
+
+        size_type len = (v_words.size() * word_bits / 3) + 2;
+        buf.reserve(len);
+
+        if ( v_words.size() == 0 )
+        {
+            buf.push_back('0');
         }
         else
         {
@@ -1305,25 +1454,21 @@ public:
             do
             {
                 v.divide( LP10, v, R, true );
-                v_view = v.get_storage_view();
+                v_words = v.get_words();
 
-                auto R_view = R.get_storage_view();
-                r = (R_view.size() ? R_view[0] : 0);
+                auto R_words = R.get_words();
+                r = (R_words.size() ? R_words[0] : 0);
                 for ( size_type j=0; j < imax_unsigned_power_10; j++ )
                 {
-                    data.push_back(char(r % 10u + '0'));
+                    buf.push_back(char(r % 10u + '0'));
                     r /= 10u;
-                    if ( r + v_view.size() == 0 )
+                    if ( r + v_words.size() == 0 )
                         break;
                 }
             } 
-            while ( v_view.size() > 0);
+            while ( v_words.size() > 0);
 
-            if (is_negative())
-            {
-                data.push_back('-');
-            }
-            std::reverse(data.begin(),data.end());
+            std::reverse(buf.begin()+pos,buf.end());
         }
     }
 
@@ -1340,12 +1485,12 @@ public:
 
 
         basic_bigint<Allocator> v(*this);
-        auto v_view = v.get_storage_view();
+        auto v_words = v.get_words();
 
-        size_type len = (v_view.size() * basic_bigint<Allocator>::word_type_bits / 3) + 2;
+        size_type len = (v_words.size() * basic_bigint<Allocator>::word_bits / 3) + 2;
         data.reserve(len);
 
-        if ( v_view.size() == 0 )
+        if ( v_words.size() == 0 )
         {
             data.push_back('0');
         }
@@ -1357,19 +1502,19 @@ public:
             do
             {
                 v.divide( LP10, v, R, true );
-                v_view = v.get_storage_view();
-                auto R_view = R.get_storage_view();
-                r = (R_view.size() ? R_view[0] : 0);
+                v_words = v.get_words();
+                auto R_words = R.get_words();
+                r = (R_words.size() ? R_words[0] : 0);
                 for ( size_type j=0; j < imax_unsigned_power_16; j++ )
                 {
                     uint8_t c = r % 16u;
                     data.push_back((c < 10u) ? ('0' + c) : ('A' - 10u + c));
                     r /= 16u;
-                    if ( r + v_view.size() == 0 )
+                    if ( r + v_words.size() == 0 )
                         break;
                 }
             } 
-            while (v_view.size() > 0);
+            while (v_words.size() > 0);
 
             if (is_negative())
             {
@@ -1560,7 +1705,7 @@ public:
     friend std::basic_ostream<CharT>& operator<<(std::basic_ostream<CharT>& os, const basic_bigint& v)
     {
         std::basic_string<CharT> s;
-        v.write_string(s); 
+        v.append_to_string(s); 
         os << s;
 
         return os;
@@ -1568,28 +1713,29 @@ public:
 
     int compare( const basic_bigint& y ) const noexcept
     {
-        auto this_view = get_storage_view();
-        auto y_view = y.get_storage_view();
+        auto words = get_words();
+        auto y_words = y.get_words();
 
-        if ( this_view.size() == 0 && y_view.size() == 0 )
+        const size_type y_size = y_words.size();
+        if ( words.size() == 0 && y_size == 0 )
             return 0;
         if ( is_negative() != y.is_negative())
             return y.is_negative() - is_negative();
         int code = 0;
-        if ( this_view.size() < y_view.size())
+        if ( words.size() < y_size)
             code = -1;
-        else if ( this_view.size() > y_view.size())
+        else if ( words.size() > y_size)
             code = +1;
         else
         {
-            for (size_type i = this_view.size(); i-- > 0; )
+            for (size_type i = words.size(); i-- > 0; )
             {
-                if (this_view[i] > y_view[i])
+                if (words[i] > y_words[i])
                 {
                     code = 1;
                     break;
                 }
-                else if (this_view[i] < y_view[i])
+                else if (words[i] < y_words[i])
                 {
                     code = -1;
                     break;
@@ -1599,12 +1745,91 @@ public:
         return is_negative() ? -code : code;
     }
 
+    uint128 trailing_zero_bits() const
+    {
+        // Assumes words contains the absolute magnitude,
+        // even when BigInt is negative.
+
+        auto words = get_words();
+        for (size_t i = 0; i < words.size(); ++i) {
+            const uint64_t w = words[i];
+
+            if (w != 0) {
+                return static_cast<uint128>(i) * 64
+                     + jsoncons::countr_zero(w);
+            }
+        }
+
+        // Zero has no finite number of trailing zero bits.
+        return (jsoncons::ext_traits::integer_limits<uint128>::max)();
+    }
+
+    uint128 bit_width() const
+    {
+        auto words = get_words();
+        size_type len = words.size();
+        if (len == 0)
+        {
+            return 0;
+        }
+        uint128 n = 0;
+        size_type mag_bit_width = ((len - 1) << 6) + static_cast<size_type>(64 - jsoncons::countl_zero(words[len-1]));
+        if (is_negative())
+        {
+            bool pow2 =  jsoncons::bit_width(words[len-1]) == 1;
+            for (std::size_t i=len; i-- > 1 && pow2; )
+            {
+                pow2 = (words[i] == 0);
+            }
+
+            n = (pow2 ? mag_bit_width - 1 : mag_bit_width);
+        }
+        else
+        {
+            n = mag_bit_width;
+        }
+
+        return n;
+    }
+
+    int compare_abs(const basic_bigint& y) const noexcept
+    {
+        auto words = get_words();
+        auto y_words = y.get_words();
+
+        const size_type y_size = y_words.size();
+        if ( words.size() == 0 && y_size == 0 )
+            return 0;
+        int code = 0;
+        if ( words.size() < y_size)
+            code = -1;
+        else if ( words.size() > y_size)
+            code = 1;
+        else
+        {
+            for (size_type i = words.size(); i-- > 0; )
+            {
+                if (words[i] > y_words[i])
+                {
+                    code = 1;
+                    break;
+                }
+                else if (words[i] < y_words[i])
+                {
+                    code = -1;
+                    break;
+                }
+            }
+        }
+        return code;
+    }
+
     void divide(const basic_bigint& denom_, basic_bigint& quot, basic_bigint& rem, bool remDesired ) const
     {
         basic_bigint<Allocator> denom(denom_, get_allocator());
-        auto denom_view = denom.get_storage_view();
+        auto denom_words = denom.get_words();
 
-        if (denom_view.size() == 0)
+        if (denom_words.size() == 0)
         {
             JSONCONS_THROW(std::runtime_error( "Zero divide." ));
         }
@@ -1622,33 +1847,33 @@ public:
             return;
         }
 
-        auto num_view = num.get_storage_view();
-        auto quot_view = quot.get_storage_view();
-        auto this_view = get_storage_view();
+        auto num_words = num.get_words();
+        auto quot_words = quot.get_words();
+        auto words = get_words();
 
-        if ( denom_view.size() == 1 && num_view.size() == 1 )
+        if ( denom_words.size() == 1 && num_words.size() == 1 )
         {
-            quot = word_type( num_view[0]/denom_view[0] );
-            rem = word_type( num_view[0]%denom_view[0] );
+            quot = word_type( num_words[0]/denom_words[0] );
+            rem = word_type( num_words[0]%denom_words[0] );
             quot.set_negative(quot_neg);
             rem.set_negative(rem_neg);
             return;
         }
-        if (denom_view.size() == 1 && (denom_view[0] & l_mask) == 0 )
+        if (denom_words.size() == 1 && (denom_words[0] & l_mask) == 0 )
         {
             // Denominator fits into a half word
-            word_type divisor = denom_view[0], dHi = 0, q1, r, q2, dividend;
-            quot.resize(this_view.size());
-            quot_view = quot.get_storage_view();
-            for (size_type i=this_view.size(); i-- > 0; )
+            word_type divisor = denom_words[0], dHi = 0, q1, r, q2, dividend;
+            quot.resize(words.size());
+            quot_words = quot.get_words();
+            for (size_type i=words.size(); i-- > 0; )
             {
-                dividend = (dHi << word_type_half_bits) | (this_view[i] >> word_type_half_bits);
+                dividend = (dHi << word_half_bits) | (words[i] >> word_half_bits);
                 q1 = dividend/divisor;
                 r = dividend % divisor;
-                dividend = (r << word_type_half_bits) | (this_view[i] & r_mask);
+                dividend = (r << word_half_bits) | (words[i] & r_mask);
                 q2 = dividend/divisor;
                 dHi = dividend % divisor;
-                quot_view[i] = (q1 << word_type_half_bits) | q2;
+                quot_words[i] = (q1 << word_half_bits) | q2;
             }
             quot.reduce();
             rem = dHi;
@@ -1660,34 +1885,34 @@ public:
         basic_bigint<Allocator> denom0(denom, get_allocator());
         int x = 0;
         bool second_done = normalize(denom, num, x);
-        denom_view = denom.get_storage_view();
-        num_view = num.get_storage_view();
+        denom_words = denom.get_words();
+        num_words = num.get_words();
 
-        size_type l = denom_view.size() - 1;
-        size_type n = num_view.size() - 1;
+        size_type l = denom_words.size() - 1;
+        size_type n = num_words.size() - 1;
         quot.resize(n - l);
-        quot_view = quot.get_storage_view();
-        for (size_type i = quot_view.size(); i-- > 0; )
+        quot_words = quot.get_words();
+        for (size_type i = quot_words.size(); i-- > 0; )
         {
-            quot_view[i] = 0;
+            quot_words[i] = 0;
         }
         rem = num;
-        auto rem_view = rem.get_storage_view();
-        if ( rem_view[n] >= denom_view[l] )
+        auto rem_words = rem.get_words();
+        if ( rem_words[n] >= denom_words[l] )
         {
-            rem.resize(rem_view.size() + 1);
-            rem_view = rem.get_storage_view();
+            rem.resize(rem_words.size() + 1);
+            rem_words = rem.get_words();
             n++;
-            quot.resize(quot_view.size() + 1);
-            quot_view = quot.get_storage_view();
+            quot.resize(quot_words.size() + 1);
+            quot_words = quot.get_words();
         }
-        word_type d = denom_view[l];
+        word_type d = denom_words[l];
 
         for ( size_type k = n; k > l; k-- )
         {
-            word_type q = DDquotient(rem_view[k], rem_view[k-1], d);
-            subtractmul( rem_view.data() + (k - l - 1), denom_view.data(), l + 1, q );
-            quot_view[k - l - 1] = q;
+            word_type q = DDquotient(rem_words[k], rem_words[k-1], d);
+            subtractmul( rem_words.data() + (k - l - 1), denom_words.data(), l + 1, q );
+            quot_words[k - l - 1] = q;
         }
         quot.reduce();
         quot.set_negative(quot_neg);
@@ -1697,6 +1922,7 @@ public:
             rem.set_negative(rem_neg);
         }
     }
+
 private:
 
     void destroy() noexcept
@@ -1707,34 +1933,34 @@ private:
                     word_type& hi, word_type& lo ) const
     // Multiplying two digits: (hi, lo) = A * B
     {
-        word_type hiA = A >> word_type_half_bits, loA = A & r_mask,
-                   hiB = B >> word_type_half_bits, loB = B & r_mask;
+        word_type hiA = A >> word_half_bits, loA = A & r_mask,
+                   hiB = B >> word_half_bits, loB = B & r_mask;
 
         lo = loA * loB;
         hi = hiA * hiB;
         word_type mid1 = loA * hiB;
         word_type mid2 = hiA * loB;
         word_type old = lo;
-        lo += mid1 << word_type_half_bits;
-            hi += (lo < old) + (mid1 >> word_type_half_bits);
+        lo += mid1 << word_half_bits;
+            hi += (lo < old) + (mid1 >> word_half_bits);
         old = lo;
-        lo += mid2 << word_type_half_bits;
-            hi += (lo < old) + (mid2 >> word_type_half_bits);
+        lo += mid2 << word_half_bits;
+            hi += (lo < old) + (mid2 >> word_half_bits);
     }
 
     word_type DDquotient( word_type A, word_type B, word_type d ) const
     // Divide double word (A, B) by d. Quotient = (qHi, qLo)
     {
         word_type left, middle, right, qHi, qLo, x, dLo1,
-                   dHi = d >> word_type_half_bits, dLo = d & r_mask;
+                   dHi = d >> word_half_bits, dLo = d & r_mask;
         qHi = A/(dHi + 1);
         // This initial guess of qHi may be too small.
         middle = qHi * dLo;
         left = qHi * dHi;
-        x = B - (middle << word_type_half_bits);
-        A -= (middle >> word_type_half_bits) + left + (x > B);
+        x = B - (middle << word_half_bits);
+        A -= (middle >> word_half_bits) + left + (x > B);
         B = x;
-        dLo1 = dLo << word_type_half_bits;
+        dLo1 = dLo << word_half_bits;
         // Increase qHi if necessary:
         while ( A > dHi || (A == dHi && B >= dLo1) )
         {
@@ -1743,15 +1969,15 @@ private:
             B = x;
             qHi++;
         }
-        qLo = ((A << word_type_half_bits) | (B >> word_type_half_bits))/(dHi + 1);
+        qLo = ((A << word_half_bits) | (B >> word_half_bits))/(dHi + 1);
         // This initial guess of qLo may be too small.
         right = qLo * dLo;
         middle = qLo * dHi;
         x = B - right;
         A -= (x > B);
         B = x;
-        x = B - (middle << word_type_half_bits);
-            A -= (middle >> word_type_half_bits) + (x > B);
+        x = B - (middle << word_half_bits);
+            A -= (middle >> word_half_bits) + (x > B);
         B = x;
         // Increase qLo if necessary:
         while ( A || B >= d )
@@ -1761,7 +1987,7 @@ private:
             B = x;
             qLo++;
         }
-        return (qHi << word_type_half_bits) + qLo;
+        return (qHi << word_half_bits) + qLo;
     }
 
     void subtractmul( word_type* a, word_type* b, size_type n, word_type& q ) const
@@ -1798,13 +2024,13 @@ private:
 
     bool normalize(basic_bigint& denom, basic_bigint& num, int& x) const
     {
-        auto denom_view = denom.get_storage_view();
-        if (denom_view.size() == 0)
+        auto denom_words = denom.get_words();
+        if (denom_words.size() == 0)
         {
             return false;
         }
-        size_type r = denom_view.size() - 1;
-        word_type y = denom_view[r];
+        size_type r = denom_words.size() - 1;
+        word_type y = denom_words[r];
 
         x = 0;
         while ( (y & l_bit) == 0 )
@@ -1815,8 +2041,8 @@ private:
         denom <<= x;
         num <<= x;
 
-        denom_view = denom.get_storage_view();
-        if ( r > 0 && denom_view[r] < denom_view[r-1] )
+        denom_words = denom.get_words();
+        if ( r > 0 && denom_words[r] < denom_words[r-1] )
         {
             denom *= max_word;
             num *= max_word;
@@ -1856,15 +2082,15 @@ private:
         n |= n >> 32u;
         return n + 1;
     }
-
+public:
     template <typename CharT>
-    friend to_bigint_result<CharT> to_bigint(const CharT* s, basic_bigint& val, int radix)
+    friend to_bignum_result<CharT> to_bigint(const CharT* s, basic_bigint& val, int radix)
     {
         return to_bigint(s, std::char_traits<CharT>::length(s), val, radix);
     }
 
     template <typename CharT>
-    friend to_bigint_result<CharT> to_bigint(const CharT* s, size_type length, basic_bigint& val, int radix)
+    friend to_bignum_result<CharT> to_bigint(const CharT* s, size_type length, basic_bigint& val, int radix)
     {
         if (!(radix >= 2 && radix <= 16))
         {
@@ -1901,13 +2127,14 @@ private:
                     d = (word_type)(c - ('A' - 10u));
                     break;
                 default:
-                    return to_bigint_result<CharT>(cur, std::errc::invalid_argument);
+                    return to_bignum_result<CharT>(cur, bignum_errc::invalid_argument);
             }
             if ((int)d >= radix)
             {
-                return to_bigint_result<CharT>(cur, std::errc::invalid_argument);
+                return to_bignum_result<CharT>(cur, bignum_errc::invalid_argument);
             }
-            val = (val * radix) + d;
+            val *= radix;
+            val += d;
             ++cur;
         }
 
@@ -1915,12 +2142,183 @@ private:
         {
             val.set_negative(true);
         }
-        return to_bigint_result<CharT>(cur, std::errc{});
+        return to_bignum_result<CharT>(cur, bignum_errc{});
+    }
+
+    template <typename CharT, typename BAlloc>
+    friend void append_to_string(const basic_bigint& value, std::basic_string<CharT, std::char_traits<CharT>, BAlloc>& buf)
+    {
+        if (value.is_zero())
+        {
+            buf.push_back('0');
+            return;
+        }
+        if (value.is_negative())
+        {
+            buf.push_back('-');
+        }
+
+        size_type start = buf.size();
+        basic_bigint v(value);
+        auto v_words = v.get_words();
+
+        size_type len = (v_words.size() * word_bits / 3) + 2;
+        buf.reserve(start+len);
+
+        word_type r;
+        basic_bigint R(value.get_allocator());
+        basic_bigint LP10(max_unsigned_power_10, value.get_allocator());
+
+        do
+        {
+            v.divide(LP10, v, R, true);
+            v_words = v.get_words();
+
+            auto R_words = R.get_words();
+            r = (R_words.size() ? R_words[0] : 0);
+            for (size_type j = 0; j < imax_unsigned_power_10; j++)
+            {
+                buf.push_back(CharT(r % 10u + '0'));
+                r /= 10u;
+                if (r + v_words.size() == 0)
+                    break;
+            }
+        } while (v_words.size() > 0);
+
+        std::reverse(buf.begin()+start, buf.end());
+        
+    }
+
+    bool is_zero() const {
+        return get_words().size() == 0;
+    }
+
+    bool test_bit(uint64_t bitIndex) const noexcept
+    {
+        auto words = get_words();
+
+        const uint64_t wordIndex = bitIndex / 64;
+        const unsigned bit = static_cast<unsigned>(bitIndex % 64);
+
+        if (wordIndex >= words.size())
+            return false;
+
+        return ((words[static_cast<size_t>(wordIndex)] >> bit) & 1ULL) != 0;
+    }
+
+    bool any_low_bits(uint64_t count) const noexcept
+    {
+        auto words = get_words();
+
+        // Check whether any of bits [0, count) are set.
+        if (words.size() == 0)
+            return false;
+
+        const uint64_t wholeWords = count / 64;
+        const unsigned remainingBits = static_cast<unsigned>(count % 64);
+
+        // Check complete 64-bit limbs.
+        const size_t limit =
+            wholeWords >= words.size()
+                ? words.size()
+                : static_cast<size_t>(wholeWords);
+
+        for (size_t i = 0; i < limit; ++i) {
+            if (words[i] != 0)
+                return true;
+        }
+
+        // Check remaining low bits of the next limb.
+        if (remainingBits != 0 && wholeWords < words.size()) {
+            const uint64_t mask = (1ULL << remainingBits) - 1;
+
+            if ((words[static_cast<size_t>(wholeWords)] & mask) != 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    uint64_t bit_length() const noexcept
+    {
+        // Assumes words stores the absolute magnitude,
+        // even when BigInt is negative.
+
+        auto words = get_words();
+
+        for (size_t i = words.size(); i-- > 0;) {
+            const uint64_t w = words[i];
+
+            if (w != 0) {
+                return static_cast<uint64_t>(i) * 64
+                     + 64 - jsoncons::countl_zero(w);
+            }
+        }
+
+        return 0;
+    }
+
+    uint64_t divmod_small(uint64_t divisor)
+    {
+        auto words = get_words();
+
+        if (divisor == 0)
+        {
+            JSONCONS_THROW(std::runtime_error( "Divide by zero." ));
+        }
+
+        uint64_t remainder = 0;
+
+        for (size_t i = words.size(); i-- > 0;) {
+            const uint128 current =
+                (static_cast<uint128>(remainder) << 64) | words[i];
+
+            const uint64_t q =
+                static_cast<uint64_t>(current / divisor);
+
+            words[i] = q;
+
+            remainder = static_cast<uint64_t>(
+                current - static_cast<uint128>(q) * divisor
+            );
+        }
+
+        normalize();
+        return remainder;
+    }
+
+    uint64_t mod_small(uint64_t divisor) const
+    {
+        if (divisor == 0)
+            JSONCONS_THROW(std::runtime_error( "Divide by zero." ));
+
+        auto words = get_words();
+
+        uint64_t remainder = 0;
+
+        for (size_t i = words.size(); i-- > 0;) {
+            const uint128 current =
+                (static_cast<uint128>(remainder) << 64) | words[i];
+
+            remainder = static_cast<uint64_t>(current % divisor);
+        }
+
+        return remainder;
+    }
+
+    void normalize()
+    {
+        auto words = get_words();
+        while (!words.empty() && words.back() == 0)
+            resize(words.size() - 1);
+
+        if (words.empty())
+            set_negative(false);
     }
 };
 
 template <typename Allocator>
-basic_bigint<Allocator> babs( const basic_bigint<Allocator>& a )
+basic_bigint<Allocator> absb( const basic_bigint<Allocator>& a )
 {
     if ( a.is_negative())
     {
@@ -1930,25 +2328,29 @@ basic_bigint<Allocator> babs( const basic_bigint<Allocator>& a )
 }
 
 template <typename Allocator>
-basic_bigint<Allocator> bpow(basic_bigint<Allocator> x, unsigned n)
+basic_bigint<Allocator> powb(basic_bigint<Allocator> base, std::size_t n)
 {
-    basic_bigint<Allocator> y = 1;
+    basic_bigint<Allocator> result{1};
 
     while ( n )
     {
         if ( n & 1 )
         {
-            y *= x;
+            result *= base;
         }
-        x *= x;
         n >>= 1;
+
+        if (n)
+        {
+            base *= base;
+        }
     }
 
-    return y;
+    return result;
 }
 
 template <typename Allocator>
-basic_bigint<Allocator> bsqrt(const basic_bigint<Allocator>& a)
+basic_bigint<Allocator> sqrtb(const basic_bigint<Allocator>& a)
 {
     basic_bigint<Allocator> x = a;
     basic_bigint<Allocator> b = a;
@@ -1970,12 +2372,12 @@ basic_bigint<Allocator> bsqrt(const basic_bigint<Allocator>& a)
 namespace detail {
 
 template <typename CharT, typename Allocator>
-to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
+to_bignum_result<CharT> to_bigint(const CharT* data, std::size_t length,
     bool neg, basic_bigint<Allocator>& value, const Allocator& alloc)
 {
     if (JSONCONS_UNLIKELY(length == 0))
     {
-        return to_bigint_result<CharT>(data, std::errc::invalid_argument);
+        return to_bignum_result<CharT>(data, bignum_errc::invalid_argument);
     }
 
     using word_type = typename basic_bigint<Allocator>::word_type;
@@ -1990,7 +2392,7 @@ to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
     if (p == last)
     {
         value = std::move(basic_bigint<Allocator>{0, alloc});
-        return to_bigint_result<CharT>(last, std::errc{});
+        return to_bignum_result<CharT>(last, bignum_errc{});
     }
     std::size_t num_digits = last - data;
     std::size_t num_words;
@@ -2009,21 +2411,20 @@ to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
     for (std::size_t i = 0; i < length; i++)
     {
         CharT c = data[i];
-        switch (c)
+        if (JSONCONS_LIKELY(c >= '0' && c <= '9'))
         {
-            case '0':case '1':case '2':case '3':case '4':case '5':case '6':case '7':case '8': case '9':
-                v = (v * 10u) + (word_type)(c - '0');
-                break;
-            default:
-                return to_bigint_result<CharT>(data + i, std::errc::invalid_argument);
+            v *= 10u;
+            word_type d = static_cast<word_type>(c - '0');
+            if (d != 0)
+            {
+                v += d;
+            }
+        }
+        else
+        {
+            return to_bignum_result<CharT>(data + i, bignum_errc::invalid_argument);
         }
     }
-
-    //auto view = v.get_storage_view();
-    //if (num_words != view.size())
-    //{
-    //    std::cout << "Unexpected num_words! num_words: " << num_words << ", " << num_words << ", size: " << view.size() << "\n";
-    //}
 
     if (neg)
     {
@@ -2031,18 +2432,18 @@ to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
     }
 
     value = std::move(v);
-    return to_bigint_result<CharT>(last, std::errc{});
+    return to_bignum_result<CharT>(last, bignum_errc{});
 }
 
 } // namespace detail
 
 template <typename CharT, typename Allocator>
-to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
+to_bignum_result<CharT> to_bigint(const CharT* data, std::size_t length,
     basic_bigint<Allocator>& value, const Allocator& alloc)
 {
     if (JSONCONS_UNLIKELY(length == 0))
     {
-        return to_bigint_result<CharT>(data, std::errc::invalid_argument);
+        return to_bignum_result<CharT>(data, bignum_errc::invalid_argument);
     }
 
     if (*data == '-')
@@ -2056,18 +2457,18 @@ to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
 }
 
 template <typename CharT>
-to_bigint_result<CharT> to_bigint(const CharT* s, basic_bigint<std::allocator<uint64_t>>& value)
+to_bignum_result<CharT> to_bigint(const CharT* s, basic_bigint<std::allocator<uint64_t>>& value)
 {
     return to_bigint(s, std::char_traits<CharT>::length(s), value);
 }
 
 template <typename CharT>
-to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
+to_bignum_result<CharT> to_bigint(const CharT* data, std::size_t length,
     basic_bigint<std::allocator<uint64_t>>& value)
 {
     if (JSONCONS_UNLIKELY(length == 0))
     {
-        return to_bigint_result<CharT>(data, std::errc::invalid_argument);
+        return to_bignum_result<CharT>(data, bignum_errc::invalid_argument);
     }
 
     if (*data == '-')
@@ -2078,6 +2479,12 @@ to_bigint_result<CharT> to_bigint(const CharT* data, std::size_t length,
     {
         return jsoncons::detail::to_bigint(data, length, false, value, std::allocator<uint64_t>{}); 
     }
+}
+
+template <typename Allocator>
+std::string to_string(const basic_bigint<Allocator>& value)
+{
+    return value.to_string();
 }
 
 using bigint = basic_bigint<std::allocator<uint64_t>>;

@@ -12,11 +12,11 @@
 #include <memory> // std::allocator
 #include <system_error>
 
-#include <jsoncons/config/compiler_support.hpp>
+#include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/config/jsoncons_config.hpp>
 #include <jsoncons/json_exception.hpp>
 #include <jsoncons/json_visitor.hpp>
-#include <jsoncons/ser_util.hpp>
+#include <jsoncons/ser_common.hpp>
 #include <jsoncons/source.hpp>
 #include <jsoncons/staj_event.hpp>
 #include <jsoncons/staj_cursor.hpp>
@@ -148,14 +148,14 @@ public:
         }
     }
 
-    bool done() const override
+    bool done() const final
     {
         return parser_.done();
     }
 
-    void array_expected(std::error_code& ec) override
+    void array_expected(std::error_code& ec) final
     {
-        if (cursor_visitor_.event().event_type() == staj_event_type::begin_object)
+        if (cursor_visitor_.event().event_type() == staj_events::begin_object)
         {
             parser_.array_expected(cursor_visitor_, ec);
         }
@@ -165,12 +165,12 @@ public:
         }
     }
 
-    const staj_event& current() const override
+    const staj_event& current() const final
     {
         return cursor_visitor_.event();
     }
 
-    void read_to(basic_json_visitor<char_type>& visitor) override
+    void read_to(basic_json_visitor<char_type>& visitor) final
     {
         std::error_code ec;
         read_to(visitor, ec);
@@ -181,13 +181,13 @@ public:
     }
 
     void read_to(basic_json_visitor<char_type>& visitor,
-        std::error_code& ec) override
+        std::error_code& ec) final
     {
         if (is_begin_container(current().event_type()))
         {
             parser_.cursor_mode(false);
             parser_.mark_level(parser_.level());
-            cursor_visitor_.event().send_json_event(visitor, *this, ec);
+            cursor_visitor_.event().send_event(visitor, *this, ec);
             if (JSONCONS_UNLIKELY(ec))
             {
                 return;
@@ -195,7 +195,7 @@ public:
             read_next(visitor, ec);
             parser_.cursor_mode(true);
             parser_.mark_level(0);
-            if (current().event_type() == staj_event_type::begin_object)
+            if (current().event_type() == staj_events::begin_object)
             {
                 cursor_visitor_.end_object(*this);
             }
@@ -206,21 +206,21 @@ public:
         }
         else
         {
-            cursor_visitor_.event().send_json_event(visitor, *this, ec);
+            cursor_visitor_.event().send_event(visitor, *this, ec);
         }
     }
 
-    void next() override
+    void next() final
     {
         read_next();
     }
 
-    void next(std::error_code& ec) override
+    void next(std::error_code& ec) final
     {
         read_next(ec);
     }
 
-    const ser_context& context() const override
+    const ser_context& context() const final
     {
         return *this;
     }
@@ -230,12 +230,12 @@ public:
         return eof_;
     }
 
-    std::size_t line() const override
+    std::size_t line() const final
     {
         return parser_.line();
     }
 
-    std::size_t column() const override
+    std::size_t column() const final
     {
         return parser_.column();
     }
