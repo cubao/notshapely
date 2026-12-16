@@ -1,45 +1,74 @@
 #pragma once
-
-#include <mapbox/geometry.hpp>
-#include <mapbox/feature.hpp>
-#include <mapbox/variant.hpp>
-
-namespace mapbox {
-namespace geojson {
-
-using empty               = mapbox::geometry::empty;
-using point               = mapbox::geometry::point<double>;
-using multi_point         = mapbox::geometry::multi_point<double>;
-using line_string         = mapbox::geometry::line_string<double>;
-using linear_ring         = mapbox::geometry::linear_ring<double>;
-using multi_line_string   = mapbox::geometry::multi_line_string<double>;
-using polygon             = mapbox::geometry::polygon<double>;
-using multi_polygon       = mapbox::geometry::multi_polygon<double>;
-using geometry            = mapbox::geometry::geometry<double>;
-using geometry_collection = mapbox::geometry::geometry_collection<double>;
-
-using value               = mapbox::feature::value;
-using null_value_t        = mapbox::feature::null_value_t;
-using identifier          = mapbox::feature::identifier;
-using feature             = mapbox::feature::feature<double>;
-using feature_collection  = mapbox::feature::feature_collection<double>;
-
-// Parse inputs of known types. Instantiations are provided for geometry, feature, and
-// feature_collection.
-template <class T>
-T parse(const std::string &);
-
-// Parse any GeoJSON type.
-using geojson = mapbox::util::variant<geometry, feature, feature_collection>;
-geojson parse(const std::string &);
-
-// Stringify inputs of known types. Instantiations are provided for geometry, feature, and
-// feature_collection.
-template <class T>
-std::string stringify(const T &);
-
-// Stringify any GeoJSON type.
-std::string stringify(const geojson &);
-
-} // namespace geojson
-} // namespace mapbox
+#include <variant>
+#include <jsoncons/json.hpp>
+#include <mapbox/geometry/multi_point.hpp>
+#include <mapbox/geometry/multi_line_string.hpp>
+#include <mapbox/geometry/multi_polygon.hpp>
+namespace mapbox::geojson {
+using Json=jsoncons::ojson;
+namespace g=mapbox::geometry;
+using Point=g::point<double>;
+struct Node {
+ using Children=std::vector<Node>;
+ using Data=std::variant<std::monostate,Point,g::multi_point<double>,g::line_string<double>,g::linear_ring<double>,g::multi_line_string<double>,g::polygon<double>,g::multi_polygon<double>,Children>;
+ Data data;
+ Json fields;
+ bool xyz=false;
+ template<class T> T read(const Json &a){
+ if(!a.is_array()) throw std::invalid_argument("Expected coordinate array");
+ if constexpr(std::is_same_v<T,Point>){
+ if(a.size()!=2 && a.size()!=3) throw std::invalid_argument("Expected XY or XYZ");
+ for(auto &v:a.array_range()) if(!v.is_number()) throw std::invalid_argument("Non-numeric coordinate");
+ xyz |= a.size()==3;
+ return Point(a[0].as<double>(),a[1].as<double>(),a.size()==3?a[2].as<double>():0);
+ } else {
+ T result;
+ for(auto &v:a.array_range()) result.push_back(read<typename T::value_type>(v));
+ return result;
+ }
+ }
+ explicit Node(Json j):fields(std::move(j)){
+ if(fields.is_null())return;
+ auto t=fields.at("type").as<std::string>();
+ if(t=="Feature" || t=="GeometryCollection" || t=="FeatureCollection"){
+ auto &children=data.emplace<Children>();
+ if(t=="Feature"){
+ children.emplace_back(fields.at("geometry"));
+ fields["geometry"]=Json::null();
+ }else{
+ auto key=t=="GeometryCollection"?"geometries":"features";
+ for(auto &v:fields.at(key).array_range())children.emplace_back(v);
+ fields[key]=Json(jsoncons::json_array_arg);
+ }
+ return;
+ }
+ auto &a=fields.at("coordinates");
+ if(t=="Point"){if(!a.is_array()||!a.empty())data=read<Point>(a);}
+ else if(t=="MultiPoint")data=read<g::multi_point<double>>(a);
+ else if(t=="LineString")data=read<g::line_string<double>>(a);
+ else if(t=="LinearRing")data=read<g::linear_ring<double>>(a);
+ else if(t=="Polygon")data=read<g::polygon<double>>(a);
+ else if(t=="MultiLineString")data=read<g::multi_line_string<double>>(a);
+ else if(t=="MultiPolygon")data=read<g::multi_polygon<double>>(a);
+ else throw std::invalid_argument("Unknown geometry type");
+ fields["coordinates"]=Json(jsoncons::json_array_arg);
+ }
+ template<class T> Json coords(const T& a)const{
+ Json out(jsoncons::json_array_arg);
+ if constexpr(std::is_same_v<T,Point>){out.push_back(a.x);out.push_back(a.y);if(xyz)out.push_back(a.z);}
+ else for(auto &v:a)out.push_back(coords(v));
+ return out;
+ }
+ Json value()const{
+ Json out=fields;
+ std::visit([&](auto const& a){
+ using T=std::decay_t<decltype(a)>;
+ if constexpr(std::is_same_v<T,Children>){
+ if(out.contains("geometry"))out["geometry"]=a.at(0).value();
+ else for(auto &v:a)out.at(out.contains("features")?"features":"geometries").push_back(v.value());
+ }else if constexpr(!std::is_same_v<T,std::monostate>)out["coordinates"]=coords(a);
+ },data);
+ return out;
+ }
+};
+}
