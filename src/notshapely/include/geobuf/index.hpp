@@ -25,7 +25,7 @@ inline std::string build_index(const char *head, size_t len)
         data.skip();
     }
     offsets.push_back(len);
-    auto &features = fc.at("features");
+    auto &features = std::get<Node::Children>(fc.data);
     if (offsets.size() != features.size() + 2)
         throw std::invalid_argument("Non-contiguous features");
     w.add_uint32(2, features.size());
@@ -33,7 +33,7 @@ inline std::string build_index(const char *head, size_t len)
     std::vector<uint32_t> ids;
     std::vector<NodeItem> items;
     for (size_t i = 0; i < features.size(); ++i) {
-        auto &f = features[i];
+        auto &f = features[i].fields;
         auto &props = f.at("properties");
         const Json *id = nullptr;
         if (f.contains("id"))
@@ -49,22 +49,17 @@ inline std::string build_index(const char *head, size_t len)
             ids.push_back(i);
         }
         auto box = NodeItem::create(i);
-        std::function<void(const Json &)> visit = [&](const Json &v) {
-            if (v.is_object()) {
-                if (v.contains("geometries"))
-                    visit(v.at("geometries"));
-                else
-                    visit(v.at("coordinates"));
-            } else if (v.is_array() && !v.empty()) {
-                if (v[0].is_number()) {
-                    double x = v[0].as<double>(), y = v.at(1).as<double>();
-                    box.expand(NodeItem{x, y, x, y, 0});
-                } else
-                    for (auto &child : v.array_range())
-                        visit(child);
-            }
+        auto visit = [&](auto &&self, const auto &v) -> void {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, Point>)
+                box.expand(NodeItem{v.x, v.y, v.x, v.y, 0});
+            else if constexpr (std::is_same_v<T, Node>)
+                std::visit([&](auto &a) { self(self, a); }, v.data);
+            else if constexpr (!std::is_same_v<T, std::monostate>)
+                for (auto &child : v)
+                    self(self, child);
         };
-        visit(f.at("geometry"));
+        visit(visit, features[i]);
         if (box.minX <= box.maxX)
             items.push_back(box);
     }
@@ -236,7 +231,7 @@ struct GeobufIndex
         R r(file.data() + offsets[i], offsets[i + 1] - offsets[i]);
         if (!r.next() || r.tag() != 1)
             throw std::invalid_argument("Invalid feature");
-        return Feature(Node(decoder.read(r.get_message(), 5)));
+        return Feature(decoder.read(r.get_message(), 5));
     }
     Feature decode_feature_of_id(const std::string &id)
     {

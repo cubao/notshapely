@@ -215,7 +215,7 @@ NB_MODULE(_core, m)
         .def("encode",
              [](Encoder &, const GeoJSON &s) { return binary(s.to_geobuf()); });
     auto decode = [](Decoder &, nb::bytes b) {
-        return wrap(Node(Codec().decode(b.c_str(), b.size())));
+        return wrap(Codec().decode(b.c_str(), b.size()));
     };
     nb::class_<Decoder>(m, "Decoder")
         .def(nb::init<>())

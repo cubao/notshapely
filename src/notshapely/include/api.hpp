@@ -83,7 +83,7 @@ struct GeoJSON
     }
     GeoJSON &from_geobuf(const char *p, size_t n)
     {
-        return assign(Node(Codec().decode(p, n)));
+        return assign(Codec().decode(p, n));
     }
     GeoJSON &from_geobuf(const std::string &s)
     {

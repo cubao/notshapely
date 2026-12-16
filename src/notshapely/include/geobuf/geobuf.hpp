@@ -173,11 +173,13 @@ struct Codec
         h.add_uint32(3, 6);
         return head + body;
     }
-    Json read(R r, int kind, int depth = 0)
+    Node read(R r, int kind, int depth = 0)
     {
         if (depth > 100)
             throw std::invalid_argument("Nested too deeply");
-        Json j, children = array(), props;
+        Node result(Json::null());
+        Json j, props;
+        Node::Children children;
         std::vector<Json> values;
         std::vector<uint32_t> lengths;
         std::vector<int64_t> coords;
@@ -189,7 +191,7 @@ struct Codec
             if (tag == 1 && kind == 4)
                 children.push_back(read(r.get_message(), 5, depth + 1));
             else if (tag == 1 && kind == 5)
-                j["geometry"] = read(r.get_message(), 6, depth + 1);
+                children.push_back(read(r.get_message(), 6, depth + 1));
             else if (tag == 1)
                 k = r.get_uint32();
             else if (tag == 2) {
@@ -250,69 +252,95 @@ struct Codec
         }
         if (kind == 4) {
             j["type"] = "FeatureCollection";
-            j["features"] = children;
+            j["features"] = array();
+            result.data = std::move(children);
         } else if (kind == 5) {
             j["type"] = "Feature";
-            j["properties"] = props;
+            j["properties"] = std::move(props);
+            if (children.empty())
+                children.emplace_back(Json::null());
+            if (children.size() != 1)
+                throw std::invalid_argument("Multiple geometries in Feature");
+            result.data = std::move(children);
+        } else if (k == 6) {
+            j["type"] = types.at(k);
+            j["geometries"] = array();
+            result.data = std::move(children);
         } else {
             j["type"] = types.at(k);
-            if (k == 6)
-                j["geometries"] = children;
-            else {
-                size_t i = 0, b = 0;
-                auto line = [&](size_t n) {
-                    Json l = array();
-                    double x[3] = {};
-                    for (size_t a = 0; a < n; a++) {
-                        Json p = array();
-                        for (int d = 0; d < dim; d++) {
-                            x[d] += coords.at(i++);
-                            p.push_back(x[d] / scale);
-                        }
-                        l.push_back(p);
-                    }
-                    if (n && (k == 4 || k == 5)) {
-                        Json start = l[0];
-                        l.push_back(start);
-                    }
-                    return l;
-                };
-                Json a = array();
-                if (k == 0) {
-                    if (!coords.empty())
-                        a = line(1).at(0);
-                } else if (k < 3)
-                    a = line(coords.size() / dim);
-                else if (lengths.empty()) {
-                    if (!coords.empty()) {
-                        a.push_back(line(coords.size() / dim));
-                        if (k == 5) {
-                            Json p = array();
-                            p.push_back(a);
-                            a = p;
-                        }
-                    }
-                } else if (k < 5) {
-                    for (auto n : lengths)
-                        a.push_back(line(n));
-                } else {
-                    auto count = lengths.at(b++);
-                    while (count--) {
-                        Json p = array();
-                        auto n = lengths.at(b++);
-                        while (n--)
-                            p.push_back(line(lengths.at(b++)));
-                        a.push_back(p);
-                    }
+            j["coordinates"] = array();
+            result.xyz = dim == 3;
+            size_t i = 0, b = 0;
+            // Each part restarts the delta accumulator. Geobuf omits the
+            // closing point.
+            auto line = [&](auto &out, size_t n, bool closed = false) {
+                if (n > (coords.size() - i) / dim)
+                    throw std::invalid_argument(
+                        "Incomplete coordinate sequence");
+                out.reserve(n + closed);
+                double x[3] = {};
+                for (size_t a = 0; a < n; ++a) {
+                    for (int d = 0; d < dim; ++d)
+                        x[d] += coords[i++];
+                    out.emplace_back(x[0] / scale, x[1] / scale, x[2] / scale);
                 }
-                if (i != coords.size())
-                    throw std::invalid_argument("Invalid coordinates");
-                j["coordinates"] = a;
+                if (n && closed)
+                    out.push_back(out.front());
+            };
+            auto parts = [&](auto &out, size_t count, bool closed) {
+                while (count--) {
+                    out.emplace_back();
+                    line(out.back(),
+                         lengths.empty() ? coords.size() / dim
+                                         : lengths.at(b++),
+                         closed);
+                }
+            };
+            const auto count =
+                lengths.empty() ? size_t(!coords.empty()) : lengths.size();
+            switch (k) {
+            case 0:
+                if (!coords.empty()) {
+                    if (coords.size() != size_t(dim))
+                        throw std::invalid_argument("Invalid point");
+                    result.data.emplace<Point>(
+                        coords[0] / scale, coords[1] / scale,
+                        dim == 3 ? coords[2] / scale : 0);
+                    i = dim;
+                }
+                break;
+            case 1:
+                line(result.data.emplace<g::multi_point<double>>(),
+                     coords.size() / dim);
+                break;
+            case 2:
+                line(result.data.emplace<g::line_string<double>>(),
+                     coords.size() / dim);
+                break;
+            case 3:
+                parts(result.data.emplace<g::multi_line_string<double>>(),
+                      count, false);
+                break;
+            case 4:
+                parts(result.data.emplace<g::polygon<double>>(), count, true);
+                break;
+            case 5: {
+                auto &polys = result.data.emplace<g::multi_polygon<double>>();
+                auto n = lengths.empty() ? count : lengths.at(b++);
+                while (n--) {
+                    polys.emplace_back();
+                    parts(polys.back(), lengths.empty() ? 1 : lengths.at(b++),
+                          true);
+                }
             }
+            }
+            if (i != coords.size() || b != lengths.size())
+                throw std::invalid_argument("Invalid coordinate lengths");
         }
-        return j;
+        result.fields = std::move(j);
+        return result;
     }
-    Json decode(const char *p, size_t n)
+    Node decode(const char *p, size_t n)
     {
         R r(p, n);
         while (r.next()) {
