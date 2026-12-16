@@ -1,4 +1,4 @@
-#include <api.hpp>
+#include <accessors.hpp>
 #include <geobuf/index.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -86,6 +86,7 @@ template <int K = 2> nb::object wrap(Node n)
         return wrap<K + 1>(std::move(n));
     throw nb::value_error("Unknown geometry");
 }
+#include "arrays.hpp"
 nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
 constexpr auto ref = nb::rv_policy::reference_internal;
 template <int K> void bind_type(nb::module_ &m)
@@ -129,10 +130,58 @@ template <int K> void bind_type(nb::module_ &m)
             c.def("__init__", [](T *self, nb::args a) {
                 new (self) T(a.size() == 1 ? convert(a[0]) : convert(a));
             });
+        else if constexpr (K == 7)
+            c.def(
+                "__init__",
+                [](T *self, nb::object shell, nb::object holes) {
+                    Json rings = array();
+                    if (!shell.is_none()) {
+                        Json a = nb::isinstance<GeoJSON>(shell)
+                                     ? unbox(batch::node(shell))
+                                           .value()
+                                           .at("coordinates")
+                                     : convert(shell);
+                        if (!a.empty() && a.at(0).is_array() &&
+                            !a.at(0).empty() && a.at(0).at(0).is_number())
+                            rings.push_back(a);
+                        else
+                            rings = std::move(a);
+                    }
+                    if (!holes.is_none())
+                        for (auto h : nb::borrow<nb::iterable>(holes))
+                            rings.push_back(nb::isinstance<GeoJSON>(h)
+                                                ? unbox(batch::node(h))
+                                                      .value()
+                                                      .at("coordinates")
+                                                : convert(h));
+                    for (auto &r : rings.array_range())
+                        if (!r.empty() && r.at(0) != r.at(r.size() - 1)) {
+                            Json start = r.at(0);
+                            r.push_back(start);
+                        }
+                    new (self) T(std::move(rings));
+                },
+                "shell"_a = nb::none(), "holes"_a = nb::none());
         else
             c.def(
                 "__init__",
-                [](T *self, nb::object v) { new (self) T(convert(v)); },
+                [](T *self, nb::object v) {
+                    auto a = convert(v);
+                    if constexpr (K == 3 || K == 4 || K == 5 || K == 6 ||
+                                  K == 8) {
+                        for (auto &item : a.array_range())
+                            if (item.is_object()) {
+                                Json coords = item.at("coordinates");
+                                item = std::move(coords);
+                            }
+                    }
+                    if constexpr (K == 5)
+                        if (!a.empty() && a.at(0) != a.at(a.size() - 1)) {
+                            Json start = a.at(0);
+                            a.push_back(start);
+                        }
+                    new (self) T(std::move(a));
+                },
                 "values"_a = nb::tuple());
         auto key = K == 9 ? "geometries" : K == 11 ? "features" : "coordinates";
         c.def(
@@ -224,6 +273,7 @@ NB_MODULE(_core, m)
         };
         base.def_prop_ro(name, get);
         m.def(name, get);
+        batch::unary(m, name, fn);
     };
     auto binary_op = [&](const char *name, auto fn) {
         auto call = [fn](const GeoJSON &a, const GeoJSON &b) {
@@ -234,7 +284,74 @@ NB_MODULE(_core, m)
         };
         base.def(name, call);
         m.def(name, call);
+        batch::binary_fn(m, name, fn);
     };
+    property("geom_type", ns::geom_type);
+    property("has_z", ns::has_z);
+    property("boundary", ns::boundary);
+    property("is_simple", ns::is_simple);
+    property("is_closed", ns::is_closed);
+    property("is_ccw", ns::is_ccw);
+    property("is_ring", ns::is_ring);
+    base.def_prop_ro("x", [](const GeoJSON &g) { return ns::get_x(g.node); });
+    base.def_prop_ro("y", [](const GeoJSON &g) { return ns::get_y(g.node); });
+    base.def_prop_ro("z", [](const GeoJSON &g) { return ns::get_z(g.node); });
+    base.def_prop_ro("exterior", [](const GeoJSON &g) {
+        return wrap(ns::get_exterior_ring(g.node));
+    });
+    base.def_prop_ro("interiors", [](const GeoJSON &g) {
+        nb::list l;
+        for (int i = 0; i < ns::get_num_interior_rings(g.node); ++i)
+            l.append(wrap(ns::get_interior_ring(g.node, i)));
+        return nb::tuple(l);
+    });
+    base.def_prop_ro("geoms", [](const GeoJSON &g) {
+        nb::list l;
+        for (int i = 0; i < ns::get_num_geometries(g.node); ++i)
+            l.append(wrap(ns::get_geometry(g.node, i)));
+        return nb::tuple(l);
+    });
+    auto indexed = [&](const char *name, auto fn) {
+        m.def(name,
+              [fn](const GeoJSON &g, int i) { return wrap(fn(g.node, i)); });
+    };
+    indexed("get_geometry", ns::get_geometry);
+    indexed("get_point", ns::get_point);
+    indexed("get_interior_ring", ns::get_interior_ring);
+    m.def(
+        "box",
+        [](double a, double b, double c, double d, bool ccw) {
+            return wrap(ns::box(a, b, c, d, ccw));
+        },
+        "xmin"_a, "ymin"_a, "xmax"_a, "ymax"_a, "ccw"_a = true);
+    base.def("reverse",
+             [](const GeoJSON &g) { return wrap(ns::reverse(g.node)); });
+    m.def(
+        "force_3d",
+        [](const GeoJSON &g, double z) {
+            return wrap(ns::force_3d(g.node, z));
+        },
+        "geometry"_a, "z"_a = 0.);
+    m.def(
+        "orient_polygons",
+        [](const GeoJSON &g, bool cw) {
+            return wrap(ns::orient_polygons(g.node, cw));
+        },
+        "geometry"_a, "exterior_cw"_a = false);
+    batch::unary(m, "get_type_id", ns::get_type_id);
+    batch::unary(m, "get_dimensions", ns::get_dimensions);
+    batch::unary(m, "get_coordinate_dimension", ns::get_coordinate_dimension);
+    batch::unary(m, "get_num_geometries", ns::get_num_geometries);
+    batch::unary(m, "get_num_points", ns::get_num_points);
+    batch::unary(m, "get_num_coordinates", ns::get_num_coordinates);
+    batch::unary(m, "get_num_interior_rings", ns::get_num_interior_rings);
+    batch::unary(m, "get_exterior_ring", ns::get_exterior_ring);
+    batch::unary(m, "get_x", ns::get_x);
+    batch::unary(m, "get_y", ns::get_y);
+    batch::unary(m, "get_z", ns::get_z);
+    batch::unary(m, "reverse", ns::reverse);
+    batch::unary(m, "force_2d", ns::force_2d);
+    batch::unary(m, "extract_unique_points", ns::extract_unique_points);
     property("area", ns::area);
     property("length", ns::length);
     property("bounds", ns::bounds);

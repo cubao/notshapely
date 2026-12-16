@@ -1,35 +1,3 @@
-from ._core import Decoder as Decoder
-from ._core import Encoder as Encoder
-from ._core import Feature as Feature
-from ._core import FeatureCollection as FeatureCollection
-from ._core import GeobufIndex as GeobufIndex
-from ._core import GeoJSON as GeoJSON
-from ._core import Geometry as Geometry
-from ._core import GeometryCollection as GeometryCollection
-from ._core import LinearRing as LinearRing
-from ._core import LineString as LineString
-from ._core import MultiLineString as MultiLineString
-from ._core import MultiPoint as MultiPoint
-from ._core import MultiPolygon as MultiPolygon
-from ._core import Point as Point
-from ._core import Polygon as Polygon
-from ._core import area as area
-from ._core import length as length
-from ._core import bounds as bounds
-from ._core import centroid as centroid
-from ._core import envelope as envelope
-from ._core import is_empty as is_empty
-from ._core import is_valid as is_valid
-from ._core import distance as distance
-from ._core import intersects as intersects
-from ._core import disjoint as disjoint
-from ._core import contains as contains
-from ._core import within as within
-from ._core import covers as covers
-from ._core import covered_by as covered_by
-from ._core import equals as equals
-from ._core import intersection as intersection
-from ._core import union as union
-from ._core import difference as difference
-from ._core import symmetric_difference as symmetric_difference
-from ._core import convex_hull as convex_hull
+"""Mapbox geometry and Shapely-style operations implemented in C++."""
+
+from ._core import *  # noqa: F403
