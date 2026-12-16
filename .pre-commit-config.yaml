@@ -1,4 +1,4 @@
-exclude: ^src/notshapely/include/(Eigen|jsoncons|jsoncons_ext|mio|protozero|mapbox/geometry)/|^src/notshapely/include/packedrtree.hpp$
+exclude: ^src/notshapely/include/(boost|Eigen|jsoncons|jsoncons_ext|mio|protozero|mapbox/geometry)/|^src/notshapely/include/packedrtree.hpp$
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.11.0

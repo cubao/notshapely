@@ -19,4 +19,4 @@
 
 ## C++ 与 Python 边界
 
-业务能力在 C++17 头文件中实现，必须能在无 Python 环境下使用。nanobind 仅负责导出接口、类型转换和生命周期管理，Python 包只重导出符号。Geobuf 解码直接填充 Mapbox 容器，禁止通过 JSON 文本中转。新增能力同步维护 tests/native.cpp 和 pytest。
+业务能力在 C++17 头文件中实现，必须能在无 Python 环境下使用。nanobind 仅负责导出接口、类型转换和生命周期管理，Python 包只重导出符号。Geobuf 解码直接填充 Mapbox 容器，禁止通过 JSON 文本中转。新增测试和 benchmark 仅从 Python 侧调用。

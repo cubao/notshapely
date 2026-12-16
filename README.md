@@ -13,7 +13,7 @@
 
 ## 开发与验证
 
-准备 uv、CMake、C++17 编译器。用 `make build` 在 .venv 中安装可编辑包，`make test` 运行独立 C++ 和 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
+准备 uv、CMake、C++17 编译器。用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
 
 ## 使用
 
