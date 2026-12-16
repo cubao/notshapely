@@ -568,11 +568,11 @@ NB_MODULE(_core, m)
     };
     base.def("relate_pattern", mask);
     m.def("relate_pattern", mask);
-    auto near = [](const GeoJSON &a, const GeoJSON &b, double d) {
+    auto within_distance = [](const GeoJSON &a, const GeoJSON &b, double d) {
         return ns::dwithin(a.node, b.node, d);
     };
-    base.def("dwithin", near, "other"_a, "distance"_a);
-    m.def("dwithin", near, "a"_a, "b"_a, "distance"_a);
+    base.def("dwithin", within_distance, "other"_a, "distance"_a);
+    m.def("dwithin", within_distance, "a"_a, "b"_a, "distance"_a);
     m.def(
         "dwithin",
         [](nb::object a, nb::object b, nb::object distance) {
