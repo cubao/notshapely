@@ -11,3 +11,6 @@ readme="README.md"
 build-dir="build/{wheel_tag}"
 wheel.exclude=["**/include/**","**/bindings/**"]
 wheel.license-files = ["docs/licenses/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
