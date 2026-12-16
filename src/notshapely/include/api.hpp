@@ -1,0 +1,78 @@
+#pragma once
+#include <geobuf/geobuf.hpp>
+#include <jsoncons_ext/msgpack/msgpack.hpp>
+#include <filesystem>
+#include <fstream>
+namespace ns {
+using namespace mapbox::geojson;
+namespace fs=std::filesystem;
+inline std::string load_bytes(const fs::path&p){
+ std::ifstream f(p,std::ios::binary);
+ if(!f)throw std::runtime_error("Cannot open "+p.string());
+ return {std::istreambuf_iterator<char>(f),{}};
+}
+inline void dump_bytes(const fs::path&p,const std::string&s){
+ std::ofstream f(p,std::ios::binary);
+ f.exceptions(std::ios::failbit|std::ios::badbit);
+ f.write(s.data(),s.size());f.close();
+}
+inline bool xyz(const Node&n){
+ if(auto c=std::get_if<Node::Children>(&n.data))return std::any_of(c->begin(),c->end(),xyz);
+ return n.xyz;
+}
+template<class T> void flatten(const T&v,std::vector<double>&out){
+ if constexpr(std::is_same_v<T,mapbox::geojson::Point>)out.insert(out.end(),{v.x,v.y,v.z});
+ else if constexpr(std::is_same_v<T,Node>)std::visit([&](auto&a){flatten(a,out);},v.data);
+ else if constexpr(!std::is_same_v<T,std::monostate>)for(auto&child:v)flatten(child,out);
+}
+inline const char* kinds[]={"GeoJSON","Geometry","Point","MultiPoint","LineString","LinearRing","MultiLineString","Polygon","MultiPolygon","GeometryCollection","Feature","FeatureCollection"};
+struct GeoJSON{
+ Node node{Json::null()};
+ int kind=0;
+ GeoJSON()=default;
+ explicit GeoJSON(int k):kind(k){}
+ GeoJSON& assign(Node n){
+ if(kind>=2&&(n.fields.is_null()||n.fields.at("type").as<std::string>()!=kinds[kind]))throw std::invalid_argument("Wrong GeoJSON type");
+ if(kind==1&&(n.fields.contains("features")||n.fields.contains("geometry")))throw std::invalid_argument("Expected geometry");
+ node=std::move(n);return *this;
+ }
+ GeoJSON& from_json(const std::string&s){return assign(Node(Json::parse(s)));}
+ std::string to_json()const{return node.value().to_string();}
+ std::string to_msgpack()const{std::vector<uint8_t> b;jsoncons::msgpack::encode_msgpack(node.value(),b);return {reinterpret_cast<const char*>(b.data()),b.size()};}
+ GeoJSON& from_msgpack(const std::string&s){return assign(Node(jsoncons::msgpack::decode_msgpack<Json>(jsoncons::byte_string_view(reinterpret_cast<const uint8_t*>(s.data()),s.size()))));}
+ std::string to_geobuf()const{return Codec().encode(node.value(),xyz(node)?3:2);}
+ GeoJSON& from_geobuf(const char*p,size_t n){return assign(Node(Codec().decode(p,n)));}
+ GeoJSON& from_geobuf(const std::string&s){return from_geobuf(s.data(),s.size());}
+ static int format(const fs::path&p){
+ auto e=p.extension();
+ if(e==".json"||e==".geojson")return 0;
+ if(e==".msgpack"||e==".mpk")return 1;
+ if(e==".geobuf"||e==".pbf")return 2;
+ throw std::invalid_argument("Unknown extension");
+ }
+ GeoJSON& load(const fs::path&p){auto s=load_bytes(p);switch(format(p)){case 0:return from_json(s);case 1:return from_msgpack(s);default:return from_geobuf(s);}}
+ GeoJSON& dump(const fs::path&p){int f=format(p);dump_bytes(p,f==0?to_json():f==1?to_msgpack():to_geobuf());return *this;}
+ std::vector<double> as_numpy()const{std::vector<double> out;flatten(node,out);return out;}
+ const auto& children()const{return std::get<Node::Children>(node.data);}
+ GeoJSON& replace(const std::string&key,Json v){
+ if(key=="properties"||key=="id"){
+ if(key=="properties"&&!v.is_object()&&!v.is_null())throw std::invalid_argument("Expected properties object");
+ node.fields[key]=std::move(v);return *this;
+ }
+ auto j=node.fields;j[key]=std::move(v);return assign(Node(std::move(j)));
+ }
+};
+struct Geometry:GeoJSON{Geometry():GeoJSON(1){}};
+template<int K>struct Typed:std::conditional_t<(K<10),Geometry,GeoJSON>{
+ explicit Typed(Json v=array()){
+ this->kind=K;
+ Json j;j["type"]=kinds[K];
+ if constexpr(K==10){j["geometry"]=Json::null();j["properties"]=Json();}
+ else j[K==9?"geometries":K==11?"features":"coordinates"]=std::move(v);
+ this->assign(Node(std::move(j)));
+ }
+ explicit Typed(Node n){this->kind=K;this->assign(std::move(n));}
+};
+using Feature=Typed<10>;
+using FeatureCollection=Typed<11>;
+}
