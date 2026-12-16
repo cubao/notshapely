@@ -44,6 +44,7 @@
 #include <memory>
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 #include <map>
 #include <unordered_map>
 

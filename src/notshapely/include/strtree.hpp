@@ -49,18 +49,18 @@ class STRtree
             {"covers", covers},
             {"covered_by", covered_by},
             {"contains_properly", contains_properly}};
-        bool near = predicate == "dwithin";
+        bool is_dwithin = predicate == "dwithin";
         auto fn = funcs.find(predicate);
-        if (!predicate.empty() && !near && fn == funcs.end())
+        if (!predicate.empty() && !is_dwithin && fn == funcs.end())
             throw std::invalid_argument("Invalid spatial predicate");
         std::vector<size_t> hits;
-        if (is_empty(g) || (near && !(d >= 0)))
+        if (is_empty(g) || (is_dwithin && !(d >= 0)))
             return hits;
-        auto test = index::intersects(bbox(g, near ? d : 0));
+        auto test = index::intersects(bbox(g, is_dwithin ? d : 0));
         for (auto it = tree.qbegin(test); it != tree.qend(); ++it) {
             auto k = it->second;
-            if (predicate.empty() ||
-                (near ? dwithin(g, values[k], d) : fn->second(g, values[k])))
+            if (predicate.empty() || (is_dwithin ? dwithin(g, values[k], d)
+                                                 : fn->second(g, values[k])))
                 hits.push_back(k);
         }
         std::sort(hits.begin(), hits.end());

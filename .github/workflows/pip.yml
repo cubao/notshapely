@@ -19,7 +19,7 @@ jobs:
       - uses: pre-commit/action@v3.0.1
 
   python39:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

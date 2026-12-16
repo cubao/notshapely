@@ -32,11 +32,11 @@ inline void bind_tree(nb::module_ &m)
                nb::object d) {
                 InputArray input(x);
                 std::vector<size_t> left, right;
-                bool near = pred == "dwithin";
-                if (near && d.is_none())
+                bool is_dwithin = pred == "dwithin";
+                if (is_dwithin && d.is_none())
                     throw nb::value_error("dwithin requires distance");
                 nb::object limits = nb::none();
-                if (near)
+                if (is_dwithin)
                     limits =
                         batch::numpy()
                             .attr("broadcast_to")(d, input.array.attr("shape"))
@@ -45,7 +45,8 @@ inline void bind_tree(nb::module_ &m)
                     if (auto p = input.values[i]) {
                         for (auto k :
                              t.query(*p, pred.value_or(""),
-                                     near ? nb::cast<double>(limits[i]) : 0)) {
+                                     is_dwithin ? nb::cast<double>(limits[i])
+                                                : 0)) {
                             left.push_back(i);
                             right.push_back(k);
                         }

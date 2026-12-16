@@ -1,6 +1,11 @@
 name: Wheels
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested distributions to PyPI (main only)
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -32,9 +37,26 @@ jobs:
         env:
           CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
           CIBW_SKIP: "*-musllinux* *-win32 *-manylinux_i686"
-          CIBW_TEST_COMMAND: 'python -c "import notshapely as n; assert n.Point(1, 2).x == 1; assert n.extras.Flatbush.load([(1, 2)]).search((1, 2)) == [0]"'
+          CIBW_TEST_REQUIRES: pytest
+          CIBW_TEST_COMMAND: >-
+            python -c "import notshapely as n; assert n.Point(1, 2).x == 1; assert n.extras.Flatbush.load([(1, 2)]).search((1, 2)) == [0]"
+            && python -m pytest -q "{project}/tests/test_typing.py"
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}
           path: wheelhouse/*.whl
           if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: [sdist, wheels]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -9,6 +9,9 @@ execute_process(
 find_package(nanobind CONFIG REQUIRED)
 nanobind_add_module(_core src/notshapely/bindings/main.cpp src/notshapely/bindings/extras.cpp)
 target_include_directories(_core SYSTEM PRIVATE src/notshapely/include)
+if(WIN32)
+    target_compile_definitions(_core PRIVATE NOMINMAX)
+endif()
 install(TARGETS _core LIBRARY DESTINATION notshapely)
 
 nanobind_add_stub(

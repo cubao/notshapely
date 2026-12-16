@@ -114,7 +114,9 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 ### 类型提示和持续集成
 
-构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，不自动发布。
+构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，默认不发布。
+
+首次发布前，在 PyPI 为 `notshapely` 配置 Trusted Publisher，仓库填 `cubao/notshapely`，工作流文件填 `wheels.yml`，环境填 `pypi`。确认 `pyproject.toml` 中的版本尚未发布，且 main 上的测试通过后，在 GitHub Actions 手动运行 Wheels，选择 main 并勾选发布选项。源码包和三平台 wheel 全部构建并通过检查后才会上传。
 
 C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
 
