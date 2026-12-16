@@ -10,3 +10,4 @@ readme="README.md"
 [tool.scikit-build]
 build-dir="build/{wheel_tag}"
 wheel.exclude=["**/include/**","**/bindings/**"]
+wheel.license-files = ["docs/licenses/*"]

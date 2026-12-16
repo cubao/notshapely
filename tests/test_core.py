@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+
 import notshapely as n
 
 ring = [[0, 0], [0, 1], [1, 0], [0, 0]]

@@ -16,7 +16,7 @@ format:
 	uvx pre-commit run --all-files
 lint:
 	uvx ruff check src/notshapely/__init__.py tests
-	uvx clang-format --dry-run --Werror src/notshapely/bindings/*.cpp
-	uvx --with pyyaml --from cmakelang cmake-format --check CMakeLists.txt
+	uvx clang-format --dry-run --Werror src/notshapely/bindings/*.cpp tests/native.cpp src/notshapely/include/api.hpp src/notshapely/include/geobuf/*.hpp src/notshapely/include/mapbox/geojson.hpp
+	uvx --with pyyaml --from cmakelang cmake-format --check CMakeLists.txt tests/CMakeLists.txt
 clean:
 	rm -rf build dist
