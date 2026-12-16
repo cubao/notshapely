@@ -1,0 +1,371 @@
+#pragma once
+#include <accessors.hpp>
+#include <boost/geometry/algorithms/point_on_surface.hpp>
+namespace ns
+{
+inline std::string relate(const Node &a, const Node &b)
+{
+    if (is_empty(a) || is_empty(b)) {
+        std::string m = "FFFFFFFF2";
+        auto mark = [&](const Node &n, int i, int j) {
+            if (is_empty(n))
+                return;
+            int d = get_dimensions(n);
+            m[i] = '0' + d;
+            if (d == 2)
+                m[j] = '1';
+            if (d == 1 && !is_empty(boundary(n)))
+                m[j] = '0';
+        };
+        mark(a, 2, 5);
+        mark(b, 6, 7);
+        return m;
+    }
+    auto matrix = boost::geometry::relation(shape(a), shape(b)).str();
+    // Finite planar inputs always have a two-dimensional common exterior.
+    matrix[8] = '2';
+    return matrix;
+}
+inline bool matches(const std::string &m, const std::string &pat)
+{
+    if (pat.size() != 9 || pat.find_first_not_of("FT012*") != std::string::npos)
+        throw std::invalid_argument("Expected a DE-9IM mask");
+    for (int i = 0; i < 9; ++i)
+        if (pat[i] != '*' && pat[i] != m[i] && !(pat[i] == 'T' && m[i] != 'F'))
+            return false;
+    return true;
+}
+inline bool touches(const Node &a, const Node &b)
+{
+    auto m = relate(a, b);
+    return m[0] == 'F' && (m[1] != 'F' || m[3] != 'F' || m[4] != 'F');
+}
+inline bool overlaps(const Node &a, const Node &b)
+{
+    int d = get_dimensions(a);
+    if (d != get_dimensions(b))
+        return false;
+    return matches(relate(a, b), d == 1 ? "1*T***T**" : "T*T***T**");
+}
+inline bool crosses(const Node &a, const Node &b)
+{
+    int x = get_dimensions(a), y = get_dimensions(b);
+    if (x == y)
+        return x == 1 && matches(relate(a, b), "0********");
+    return matches(relate(a, b), x < y ? "T*T******" : "T*****T**");
+}
+inline bool contains_properly(const Node &a, const Node &b)
+{
+    return matches(relate(a, b), "T**FF*FF*");
+}
+inline bool dwithin(const Node &a, const Node &b, double d)
+{
+    return d >= 0 && distance(a, b) <= d;
+}
+inline bool exact(const Node &a, const Node &b, double tol, bool z = false)
+{
+    auto &l = unbox(a);
+    auto &r = unbox(b);
+    if (l.data.index() != r.data.index() || (z && l.xyz != r.xyz))
+        return false;
+    auto compare = [&](auto &&self, const auto &x, const auto &y) -> bool {
+        using T = std::decay_t<decltype(x)>;
+        if constexpr (std::is_same_v<T, Node>)
+            return exact(x, y, tol, z);
+        else if constexpr (std::is_same_v<T, Position>)
+            return std::hypot(x.x - y.x, x.y - y.y) <= tol &&
+                   (!z || x.z == y.z);
+        else if constexpr (std::is_same_v<T, std::monostate>)
+            return true;
+        else {
+            if (x.size() != y.size())
+                return false;
+            for (size_t i = 0; i < x.size(); ++i)
+                if (!self(self, x[i], y[i]))
+                    return false;
+            return true;
+        }
+    };
+    return std::visit(
+        [&](auto &v) {
+            return compare(compare, v,
+                           std::get<std::decay_t<decltype(v)>>(r.data));
+        },
+        l.data);
+}
+inline bool equals_identical(const Node &a, const Node &b)
+{
+    return exact(a, b, 0, true);
+}
+inline Position interpolate_xy(const Position &a, const Position &b, double t)
+{
+    return {a.x + t * (b.x - a.x), a.y + t * (b.y - a.y),
+            a.z + t * (b.z - a.z)};
+}
+inline double length_xy(const Position &a, const Position &b)
+{
+    return std::hypot(b.x - a.x, b.y - a.y);
+}
+template <class F> void linear_parts(const Node &input, F fn)
+{
+    auto &n = unbox(input);
+    if (auto p = std::get_if<Line>(&n.data))
+        fn(*p);
+    else if (auto p = std::get_if<Ring>(&n.data))
+        fn(*p);
+    else if (auto p = std::get_if<MultiLine>(&n.data)) {
+        for (auto &line : *p)
+            fn(line);
+    } else
+        throw std::invalid_argument("Expected linear geometry");
+}
+inline Node line_interpolate_point(const Node &input, double d, bool normalized)
+{
+    if (std::isnan(d))
+        return missing();
+    double len = length(input);
+    if (normalized)
+        d *= len;
+    if (d < 0)
+        d += len;
+    d = std::clamp(d, 0., len);
+    auto out = op::output("Point");
+    bool done = false;
+    linear_parts(input, [&](auto &l) {
+        if (l.empty() || done)
+            return;
+        for (size_t i = 1; i < l.size(); ++i) {
+            double seg = length_xy(l[i - 1], l[i]);
+            if (d <= seg) {
+                out =
+                    make_node(interpolate_xy(l[i - 1], l[i], seg ? d / seg : 0),
+                              has_z(input));
+                done = true;
+                return;
+            }
+            d -= seg;
+        }
+        out = make_node(l.back(), has_z(input));
+    });
+    return out;
+}
+inline double line_locate_point(const Node &input, const Node &point,
+                                bool normalized)
+{
+    if (is_empty(input) || is_empty(point))
+        return NAN;
+    auto p = std::get_if<Position>(&unbox(point).data);
+    if (!p)
+        throw std::invalid_argument("Expected Point");
+    double best = INFINITY, offset = 0, where = 0;
+    linear_parts(input, [&](auto &l) {
+        for (size_t i = 1; i < l.size(); ++i) {
+            auto &a = l[i - 1];
+            auto &b = l[i];
+            double len = length_xy(a, b);
+            double t = len ? std::clamp(((p->x - a.x) * (b.x - a.x) +
+                                         (p->y - a.y) * (b.y - a.y)) /
+                                            (len * len),
+                                        0., 1.)
+                           : 0;
+            double d = length_xy(*p, interpolate_xy(a, b, t));
+            if (d < best) {
+                best = d;
+                where = offset + t * len;
+            }
+            offset += len;
+        }
+    });
+    return normalized ? (offset ? where / offset : NAN) : where;
+}
+inline Node segmentize(const Node &n, double max_length)
+{
+    if (!(max_length > 0))
+        throw std::invalid_argument("Expected positive segment length");
+    return transform_node(n, [&](Node &v) {
+        std::visit(
+            [&](auto &x) {
+                visit_lines(x, [&](auto &line) {
+                    if (line.empty())
+                        return;
+                    std::decay_t<decltype(line)> out;
+                    out.push_back(line.front());
+                    for (size_t i = 1; i < line.size(); ++i) {
+                        auto &a = line[i - 1];
+                        auto &b = line[i];
+                        double parts = std::ceil(length_xy(a, b) / max_length);
+                        if (parts > std::numeric_limits<int>::max())
+                            throw std::length_error("Too many vertices");
+                        for (int j = 1; j < parts; ++j)
+                            out.push_back(interpolate_xy(a, b, j / parts));
+                        out.push_back(b);
+                    }
+                    line = std::move(out);
+                });
+            },
+            v.data);
+    });
+}
+inline Node remove_repeated_points(const Node &n, double tol)
+{
+    return transform_node(n, [&](Node &v) {
+        std::visit(
+            [&](auto &x) {
+                visit_lines(x, [&](auto &line) {
+                    if (line.size() < 2)
+                        return;
+                    size_t k = 1;
+                    for (size_t i = 1; i < line.size(); ++i)
+                        if (length_xy(line[k - 1], line[i]) > tol)
+                            line[k++] = line[i];
+                    if (k == 1)
+                        line[k++] = line.back();
+                    line.resize(k);
+                });
+            },
+            v.data);
+    });
+}
+inline Node simplify(const Node &n, double tol, bool preserve)
+{
+    if (tol < 0)
+        throw std::invalid_argument("Negative tolerance");
+    auto out = transform_node(n, [&](Node &v) {
+        std::visit(
+            [&](auto &x) {
+                visit_lines(x, [&](auto &line) {
+                    if (line.size() < 3)
+                        return;
+                    op::L l, s;
+                    op::copy_line(l, line);
+                    boost::geometry::simplify(l, s, tol);
+                    if constexpr (std::is_same_v<std::decay_t<decltype(line)>,
+                                                 Ring>) {
+                        if (s.size() < 4 && preserve)
+                            return;
+                    }
+                    auto it = line.begin();
+
+                    std::decay_t<decltype(line)> reduced;
+                    it = line.begin();
+                    for (auto &p : s) {
+                        while (it != line.end() &&
+                               (it->x != p.x() || it->y != p.y()))
+                            ++it;
+                        if (it == line.end())
+                            return;
+                        reduced.push_back(*it++);
+                    }
+                    line = std::move(reduced);
+                });
+            },
+            v.data);
+    });
+    if (preserve && !is_valid(out))
+        return unbox(n);
+    return out;
+}
+inline Node point_on_surface(const Node &n)
+{
+    if (is_empty(n))
+        return op::output("Point");
+    const op::Part *best = nullptr;
+    for (auto &part : shape(n))
+        if (!best || part.index() > best->index())
+            best = &part;
+    op::P p;
+    if (auto a = std::get_if<op::Areas>(best))
+        boost::geometry::point_on_surface(*a, p);
+    else {
+        auto center = centroid(n);
+        auto c = std::get<Position>(center.data);
+        double d = INFINITY;
+        std::visit(
+            [&](auto &v) {
+                boost::geometry::for_each_point(v, [&](auto &pt) {
+                    double dist = length_xy(c, op::point(pt));
+                    if (dist < d) {
+                        p = pt;
+                        d = dist;
+                    }
+                });
+            },
+            *best);
+    }
+    return make_node(op::point(p));
+}
+inline double hausdorff_distance(const Node &a, const Node &b)
+{
+    if (is_empty(a) || is_empty(b))
+        return NAN;
+    double max = 0;
+    auto directed = [&](const Node &x, const Node &y) {
+        visit_points(unbox(x), [&](auto &p) {
+            double d = INFINITY;
+            for (auto &part : shape(y))
+                d = std::min(d, std::visit(
+                                    [&](auto &v) -> double {
+                                        return boost::geometry::distance(
+                                            op::project(p), v);
+                                    },
+                                    part));
+            max = std::max(max, d);
+        });
+    };
+    directed(a, b);
+    directed(b, a);
+    return max;
+}
+inline double frechet_distance(const Node &a, const Node &b)
+{
+    std::vector<Position> x, y;
+    visit_points(unbox(a), [&](auto &p) { x.push_back(p); });
+    visit_points(unbox(b), [&](auto &p) { y.push_back(p); });
+    if (x.empty() || y.empty())
+        return NAN;
+    std::vector<double> prev(y.size() + 1, INFINITY);
+    prev[0] = 0;
+    for (auto &p : x) {
+        double diagonal = prev[0];
+        prev[0] = INFINITY;
+        for (size_t j = 1; j <= y.size(); ++j) {
+            double old = prev[j];
+            prev[j] = std::max(length_xy(p, y[j - 1]),
+                               std::min({diagonal, old, prev[j - 1]}));
+            diagonal = old;
+        }
+    }
+    return prev.back();
+}
+inline Node buffer(const Node &n, double d, int quad_segs)
+{
+    if (std::isnan(d))
+        return missing();
+    if (!std::isfinite(d) || quad_segs < 1 || quad_segs > 100000)
+        throw std::invalid_argument("Invalid buffer parameters");
+    namespace st = boost::geometry::strategy::buffer;
+    int points = quad_segs * 4;
+    op::Areas out;
+    for (auto &part : shape(n)) {
+        if (d <= 0 && part.index() != 2)
+            continue;
+        op::Areas next;
+        std::visit(
+            [&](auto &v) {
+                boost::geometry::buffer(
+                    v, next, st::distance_symmetric<double>(d),
+                    st::side_straight(), st::join_round(points),
+                    st::end_round(points), st::point_circle(points));
+            },
+            part);
+        if (out.empty())
+            out = std::move(next);
+        else {
+            op::Areas merged;
+            boost::geometry::union_(out, next, merged);
+            out = std::move(merged);
+        }
+    }
+    return op::polygons(out);
+}
+} // namespace ns

@@ -1,4 +1,4 @@
-#include <accessors.hpp>
+#include <analysis.hpp>
 #include <geobuf/index.hpp>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -372,6 +372,76 @@ NB_MODULE(_core, m)
     binary_op("union", ns::union_);
     binary_op("difference", ns::difference);
     binary_op("symmetric_difference", ns::symmetric_difference);
+    binary_op("relate", ns::relate);
+    binary_op("touches", ns::touches);
+    binary_op("crosses", ns::crosses);
+    binary_op("overlaps", ns::overlaps);
+    binary_op("contains_properly", ns::contains_properly);
+    binary_op("equals_identical", ns::equals_identical);
+    binary_op("hausdorff_distance", ns::hausdorff_distance);
+    binary_op("frechet_distance", ns::frechet_distance);
+    auto mask = [](const GeoJSON &a, const GeoJSON &b, const std::string &pat) {
+        return ns::matches(ns::relate(a.node, b.node), pat);
+    };
+    base.def("relate_pattern", mask);
+    m.def("relate_pattern", mask);
+    auto near = [](const GeoJSON &a, const GeoJSON &b, double d) {
+        return ns::dwithin(a.node, b.node, d);
+    };
+    base.def("dwithin", near);
+    m.def("dwithin", near);
+    auto exact = [](const GeoJSON &a, const GeoJSON &b, double tol) {
+        return ns::exact(a.node, b.node, tol);
+    };
+    base.def("equals_exact", exact, "other"_a, "tolerance"_a = 0.);
+    m.def("equals_exact", exact, "a"_a, "b"_a, "tolerance"_a = 0.);
+    auto buf = [](const GeoJSON &a, double d, int q) {
+        return wrap(ns::buffer(a.node, d, q));
+    };
+    m.def("buffer", buf, "geometry"_a, "distance"_a, "quad_segs"_a = 8);
+    base.def("buffer", buf, "distance"_a, "quad_segs"_a = 16);
+    auto interp = [](const GeoJSON &a, double d, bool norm) {
+        return wrap(ns::line_interpolate_point(a.node, d, norm));
+    };
+    auto locate = [](const GeoJSON &a, const GeoJSON &b, bool norm) {
+        return ns::line_locate_point(a.node, b.node, norm);
+    };
+    m.def("line_interpolate_point", interp, "line"_a, "distance"_a,
+          "normalized"_a = false);
+    m.def("line_locate_point", locate, "line"_a, "other"_a,
+          "normalized"_a = false);
+    for (auto k : {"interpolate", "line_interpolate_point"})
+        base.def(k, interp, "distance"_a, "normalized"_a = false);
+    for (auto k : {"project", "line_locate_point"})
+        base.def(k, locate, "other"_a, "normalized"_a = false);
+    auto densify = [](const GeoJSON &a, double d) {
+        return wrap(ns::segmentize(a.node, d));
+    };
+    base.def("segmentize", densify);
+    m.def("segmentize", densify, "geometry"_a, "max_segment_length"_a);
+    auto simp = [](const GeoJSON &a, double t, bool preserve) {
+        return wrap(ns::simplify(a.node, t, preserve));
+    };
+    base.def("simplify", simp, "tolerance"_a, "preserve_topology"_a = true);
+    m.def("simplify", simp, "geometry"_a, "tolerance"_a,
+          "preserve_topology"_a = true);
+    m.def(
+        "remove_repeated_points",
+        [](const GeoJSON &g, double t) {
+            return wrap(ns::remove_repeated_points(g.node, t));
+        },
+        "geometry"_a, "tolerance"_a = 0.);
+    batch::unary(m, "point_on_surface", ns::point_on_surface);
+    for (auto k : {"representative_point", "point_on_surface"})
+        base.def(k, [](const GeoJSON &g) {
+            return wrap(ns::point_on_surface(g.node));
+        });
+    m.def("contains_xy", [](const GeoJSON &g, double x, double y) {
+        return ns::contains(g.node, ns::make_node(Position{x, y}));
+    });
+    m.def("intersects_xy", [](const GeoJSON &g, double x, double y) {
+        return ns::intersects(g.node, ns::make_node(Position{x, y}));
+    });
     nb::class_<Encoder>(m, "Encoder")
         .def(nb::init<>())
         .def("encode",
