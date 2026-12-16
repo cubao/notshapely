@@ -9,6 +9,14 @@
 - `make benchmark` 对照 Shapely 的标量运算、数组、STRtree、WKB 与线性参考。输出为本机 7 轮中位数，单位为微秒。面积冷热对照排除构造时间。
 - 不要求顶点起点、环方向、分块顺序、等距候选顺序一致。按接口分别使用拓扑相等、数值误差、类型、索引和字节级断言。
 
+## 上游用例迁移
+
+`reference/shapely/tests` 保存相邻仓库 2.3 开发版的完整测试快照。直接执行其中的原始文件会调用 Shapely 自身，且 2.2.0 缺少部分开发版异常类型。默认 pytest 入口为 tests/。使用 `make test`，或在已构建环境中执行 `.venv/bin/python -m pytest tests/test_wkt_parity.py tests/test_upstream_predicates.py`。
+
+- WKT 差分测试从上游 Python 源码的字符串常量提取有效 XY、XYZ 输入，双方各自调用 from_wkt，逐项检查元数据、度量、谓词、集合操作和几何结果。空点取坐标会报错，本库用 ValueError，Shapely 用 GEOSException。
+- 上游谓词测试复用 test_predicates.py 的参数表和数组断言，额外比较数组的每个值。集合操作测试检查形状、几何类型和拓扑相等。
+- 原始快照不计入通过数。尚未逐项适配所有上游用例，包括 M/ZM、非有限坐标、Multi 几何内的 EMPTY 成员、GEOS 私有异常、绘图和历史 pickle。测试覆盖范围不能视为完全兼容声明。
+
 ## 选用接口
 
 | 用途 | 常用入口 | Python 测试 |

@@ -14,6 +14,10 @@
 - ../flatbush/ @ 0701b9d186499d73fee1ddfcb1f1e0e873de052d — 静态索引和 v3 二进制格式
 - ../rbush/ @ e59712716a84dda2e31f9b471b32faa178d8056f — 动态索引和 JSON 结构
 
+## Shapely 测试来源
+
+- ../shapely/ @ 243d410180d4b1a79464ad057b50348659ef966d — src/shapely/tests 和 LICENSE.txt 原样保存在 reference/shapely/，包含 legacy 数据文件。更新时从相邻仓库用 git archive 导入跟踪文件，并单独提交。测试适配器放在 tests/，保留上游原文。
+
 ## 更新方式
 
 核对相邻仓库的 git rev-parse HEAD 和 git ls-remote origin HEAD。jsoncons 上游为 https://github.com/danielaparker/jsoncons ，本次从 pybind11-jsoncons 随附版本更新到上列上游提交，替换 include/jsoncons 与 include/jsoncons_ext 两棵目录。下次更新也应完整替换，并核对许可证、记录新旧 SHA、独立提交、执行 make test 和 make package。

@@ -28,3 +28,5 @@
 ## 几何运算
 
 以 Mapbox 为存储，Boost.Geometry 仅作内部 XY 运算表示。保持几何值与缓存一致，setter 替换几何节点，禁止绕过 setter 原地改动已缓存坐标。全局函数和对象接口共用 C++ 实现，接受 Geometry 和 Feature，几何结果返回 Mapbox。新增测试和基准在 Python 侧对照 Shapely。运行 make lint_install 安装 hook，make lint 全量检查。禁止格式化或直接修改 include/boost 下的源码。
+
+Shapely 的原始测试保存在 reference/shapely/，不要格式化。差分用例放在 tests/，两边用相同 WKT 独立初始化。修改绑定后检查构建生成的主模块与 extras 类型存根。Geobuf 跨库测试使用 pybind11-geobuf，生产包不依赖它。

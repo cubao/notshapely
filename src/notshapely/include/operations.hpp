@@ -230,6 +230,34 @@ inline double length(const Node &n)
     }
     return a;
 }
+inline int get_type_id(const Node &input)
+{
+    auto &n = unbox(input);
+    if (n.fields.is_null())
+        return -1;
+    constexpr int ids[] = {0, 0, 4, 1, 2, 5, 3, 6, 7};
+    return ids[n.data.index()];
+}
+inline std::string geom_type(const Node &input)
+{
+    auto &n = unbox(input);
+    return n.fields.is_null() ? "" : n.fields.at("type").as<std::string>();
+}
+inline int get_dimensions(const Node &input)
+{
+    auto &n = unbox(input);
+    int id = get_type_id(n);
+    if (id < 0)
+        return -1;
+    if (id != 7) {
+        constexpr int dims[] = {0, 1, 1, 2, 0, 1, 2};
+        return dims[id];
+    }
+    int d = -1;
+    for (auto &child : std::get<Node::Children>(n.data))
+        d = std::max(d, get_dimensions(child));
+    return d;
+}
 inline bool is_empty(const Node &n) { return shape(n).empty(); }
 inline bool is_valid(const Node &n)
 {
@@ -469,8 +497,6 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
 {
     auto &x = shape(a);
     auto &y = shape(b);
-    if (which == SetOp::difference && x.empty())
-        return unbox(a);
     op::Shape out;
     switch (which) {
     case SetOp::intersection:
@@ -585,10 +611,11 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
     if (out.size() == 1)
         return op::unpack(out.front());
     if (out.empty()) {
-        auto dim = [](auto &v) {
-            return v.empty() ? size_t(3) : v.front().index();
-        };
-        auto k = which == SetOp::difference ? dim(x) : std::min(dim(x), dim(y));
+        // Empty shapes have no projected parts. Preserve the dimensionality
+        // of the original operands, including empty collections.
+        auto k = which == SetOp::difference
+                     ? get_dimensions(a)
+                     : std::min(get_dimensions(a), get_dimensions(b));
         if (k == 0)
             return op::output("Point");
         if (k == 1) {

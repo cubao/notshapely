@@ -38,7 +38,27 @@ assert index.query([0, 0], [2, 3]) == {0}
 
 属性无参读取，传值修改并返回自身。读取的几何和属性是副本。as_numpy() 返回只读 float64 N×3 快照，二维坐标补零，复合几何按顺序展开。
 
-to_json()/from_json() 使用字符串，to_msgpack()/from_msgpack() 和 to_geobuf()/from_geobuf() 使用 bytes。文件 load()/dump() 支持 .json、.geojson、.mpk、.msgpack、.pbf 和 .geobuf。Geobuf 使用六位小数精度和统一坐标维度，数字 ID 沿用 pybind11-geobuf 的 int64 编码。LinearRing 作为多边形环使用，Geobuf 没有独立环类型。空间查询返回包围盒相交的要素序号。
+to_json()/from_json() 使用字符串，to_msgpack()/from_msgpack() 和 to_geobuf()/from_geobuf() 使用 bytes。文件 load()/dump() 支持 .json、.geojson、.mpk、.msgpack、.pbf 和 .geobuf。Geobuf 使用统一坐标维度，默认最多保留八位小数，数字 ID 沿用 pybind11-geobuf 的 int64 编码。LinearRing 作为多边形环使用，Geobuf 没有独立环类型。空间查询返回包围盒相交的要素序号。
+
+### Geobuf 精度和纯内存索引
+
+```python
+fc = ns.FeatureCollection([f])
+data = fc.to_geobuf(precision=7, round_z=2)
+idx = ns.GeobufIndex.indexing(data)
+assert isinstance(idx, bytes)
+index = ns.GeobufIndex()
+index.init(idx, data)
+assert index.decode_feature_of_id("7").id() == 7
+```
+
+`to_geobuf` 和 `dump` 的关键字参数为 `precision=8`、`only_xy=False` 和 `round_z=None`。precision 是小数位数上限，取值 0 到 18，坐标缩放后超出可编码范围会报错。only_xy 丢弃 Z，round_z 在编码前单独舍入 Z。独立的 `ns.Encoder(max_precision=10**6)` 与 pybind11-geobuf 一样接受十进制缩放倍数，可传入几何、要素、集合或字典。Geobuf 使用统一维度，混合维度可能补零。跨库测试比较解码值，属性顺序与编码字节可能不同。
+
+`GeobufIndex.indexing_bytes(data)` 和单参数 `indexing(data)` 等价。只用索引查询时可调用 `init(idx)`，随机解码时使用 `init(idx, data)`，C++ 保存数据副本。文件版仍可使用 mmap_init。
+
+### 类型提示和持续集成
+
+构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，不自动发布。
 
 C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
 

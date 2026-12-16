@@ -11,34 +11,6 @@ using MultiLine = g::multi_line_string<double>;
 using MultiPoly = g::multi_polygon<double>;
 using MultiPt = g::multi_point<double>;
 inline Node missing() { return Node(Json::null()); }
-inline int get_type_id(const Node &input)
-{
-    auto &n = unbox(input);
-    if (n.fields.is_null())
-        return -1;
-    constexpr int ids[] = {0, 0, 4, 1, 2, 5, 3, 6, 7};
-    return ids[n.data.index()];
-}
-inline std::string geom_type(const Node &input)
-{
-    auto &n = unbox(input);
-    return n.fields.is_null() ? "" : n.fields.at("type").as<std::string>();
-}
-inline int get_dimensions(const Node &input)
-{
-    auto &n = unbox(input);
-    int id = get_type_id(n);
-    if (id < 0)
-        return -1;
-    if (id != 7) {
-        constexpr int dims[] = {0, 1, 1, 2, 0, 1, 2};
-        return dims[id];
-    }
-    int d = -1;
-    for (auto &child : std::get<Node::Children>(n.data))
-        d = std::max(d, get_dimensions(child));
-    return d;
-}
 inline bool has_z(const Node &n) { return xyz(unbox(n)); }
 inline int get_coordinate_dimension(const Node &n)
 {
