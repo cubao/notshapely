@@ -56,6 +56,17 @@ assert ns.intersection(f, poly).equals(poly)
 - 属性包括 area、length、bounds、centroid、convex_hull、envelope、is_empty、is_valid。
 - 方法包括 distance、intersects、disjoint、contains、within、covers、covered_by、equals、intersection、union、difference、symmetric_difference。
 
-当前支持标量 Geometry 和 Feature，未实现 Shapely 的向量化接口。退化几何、非法输入和浮点精度边界可能与 GEOS 有差异。
+常用度量、谓词、集合运算支持列表和 NumPy 对象数组广播。另有线性参考、缓冲区、空间索引、坐标变换、WKT、WKB、剖分和面覆盖操作。完整范围、参数差异及测试方法见 [Shapely 兼容性](docs/compatibility.md)。
+
+```python
+import notshapely as ns
+
+sites = ns.points([0, 1, 2], [0, 1, 2])
+region = ns.box(-0.5, -0.5, 1.5, 1.5)
+assert ns.contains(region, sites).tolist() == [True, True, False]
+tree = ns.STRtree(sites)
+assert tree.query(region, predicate="contains").tolist() == [0, 1]
+assert ns.from_wkb(region.wkb).equals(region)
+```
 
 首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。计时不包含对象构造，报告七轮中位数。
