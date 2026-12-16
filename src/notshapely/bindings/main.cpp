@@ -88,6 +88,7 @@ template <int K = 2> nb::object wrap(Node n)
 }
 #include "arrays.hpp"
 nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
+#include "io.hpp"
 constexpr auto ref = nb::rv_policy::reference_internal;
 template <int K> void bind_type(nb::module_ &m)
 {
@@ -260,6 +261,7 @@ NB_MODULE(_core, m)
         });
     nb::class_<Geometry, GeoJSON>(m, "Geometry").def(nb::init<>());
     bind_type<2>(m);
+    binding::bind_io(m, base);
     auto property = [&](const char *name, auto fn) {
         auto get = [fn](const GeoJSON &g) {
             using T = decltype(fn(g.node));

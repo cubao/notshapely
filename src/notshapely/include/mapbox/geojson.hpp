@@ -21,6 +21,7 @@ struct Node
     Data data;
     Json fields;
     bool xyz = false;
+    int32_t srid = 0;
     mutable std::shared_ptr<GeometryCache> cache;
     template <class T> T read(const Json &a)
     {
