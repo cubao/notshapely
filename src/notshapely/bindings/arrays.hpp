@@ -2,6 +2,12 @@
 // Use numpy for shape broadcasting; kernels always operate on native nodes.
 namespace batch
 {
+inline size_t signal_interval = 10000;
+inline void signal_check(size_t i)
+{
+    if (i % signal_interval == 0 && PyErr_CheckSignals() != 0)
+        throw nb::python_error();
+}
 inline nb::object numpy() { return nb::module_::import_("numpy"); }
 inline nb::object objects(nb::handle x)
 {
@@ -72,13 +78,17 @@ template <class T, class F> nb::object apply(nb::object a, F fn)
     auto size = nb::cast<size_t>(a.attr("size"));
     if constexpr (std::is_same_v<T, std::array<double, 4>>) {
         auto out = np.attr("empty")(nb::make_tuple(size, 4), dtype);
-        for (size_t i = 0; i < size; i++)
+        for (size_t i = 0; i < size; i++) {
+            signal_check(i);
             out[i] = fn(i);
+        }
         return out.attr("reshape")(dims + nb::make_tuple(4));
     } else {
         auto out = np.attr("empty")(size, dtype);
-        for (size_t i = 0; i < size; i++)
+        for (size_t i = 0; i < size; i++) {
+            signal_check(i);
             out[i] = fn(i);
+        }
         return out.attr("reshape")(dims);
     }
 }

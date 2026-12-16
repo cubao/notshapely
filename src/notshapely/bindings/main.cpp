@@ -91,6 +91,7 @@ template <int K = 2> nb::object wrap(Node n)
 #include "arrays.hpp"
 nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
 #include "collections.hpp"
+#include "coverage.hpp"
 #include "io.hpp"
 #include "ragged.hpp"
 constexpr auto ref = nb::rv_policy::reference_internal;
@@ -267,7 +268,16 @@ NB_MODULE(_core, m)
     bind_type<2>(m);
     binding::bind_io(m, base);
     binding::bind_collections(m);
+    binding::bind_coverage(m, base);
     binding::bind_ragged(m);
+    m.def(
+        "setup_signal_checks",
+        [](int interval) {
+            if (interval <= 0)
+                throw nb::value_error("Expected positive interval");
+            batch::signal_interval = interval;
+        },
+        "interval"_a = 10000);
     auto property = [&](const char *name, auto fn) {
         auto get = [fn](const GeoJSON &g) {
             using T = decltype(fn(g.node));

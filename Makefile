@@ -4,10 +4,10 @@
 build: .venv/bin/python
 	uv pip install -e . pytest
 benchmark: build
-	uv pip install "shapely>=2,<3"
+	uv pip install "shapely==2.2.0"
 	.venv/bin/python benchmarks/geometry.py
 test: build
-	uv pip install "shapely>=2,<3"
+	uv pip install "shapely==2.2.0"
 	.venv/bin/python -m pytest
 package:
 	uv build
