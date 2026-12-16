@@ -97,13 +97,16 @@ template <int K> void bind_type(nb::module_ &m)
             "__init__",
             [](T *self, nb::object g, nb::object p) {
                 T f;
-                f.replace("geometry", convert(g));
+                if (nb::isinstance<GeoJSON>(g))
+                    f.geometry(nb::cast<const GeoJSON &>(g));
+                else
+                    f.replace("geometry", convert(g));
                 if (!p.is_none())
                     f.replace("properties", convert(p));
                 new (self) T(std::move(f));
             },
             "geometry"_a = nb::none(), "properties"_a = nb::none());
-        c.def("geometry", [](T &s) { return wrap(s.children().at(0)); });
+        c.def("geometry", [](T &s) { return wrap(s.geometry()); });
         for (auto k : {"properties", "id"})
             c.def(k, [k](T &s) {
                 return s.node.fields.contains(k) ? python(s.node.fields.at(k))
@@ -113,6 +116,9 @@ template <int K> void bind_type(nb::module_ &m)
             c.def(
                 k,
                 [k](T &s, nb::object v) -> T & {
+                    if (std::string_view(k) == "geometry" &&
+                        nb::isinstance<GeoJSON>(v))
+                        return s.geometry(nb::cast<const GeoJSON &>(v));
                     s.replace(k, convert(v));
                     return s;
                 },

@@ -48,13 +48,30 @@ struct Node
             t == "FeatureCollection") {
             auto &children = data.emplace<Children>();
             if (t == "Feature") {
-                children.emplace_back(fields.at("geometry"));
+                if (fields.contains("properties") &&
+                    !fields.at("properties").is_null() &&
+                    !fields.at("properties").is_object())
+                    throw std::invalid_argument("Invalid properties");
+                auto &geom = fields.at("geometry");
+                if (!geom.is_null() && (geom.at("type") == "Feature" ||
+                                        geom.at("type") == "FeatureCollection"))
+                    throw std::invalid_argument("Invalid geometry");
+                children.emplace_back(geom);
                 fields["geometry"] = Json::null();
             } else {
                 auto key =
                     t == "GeometryCollection" ? "geometries" : "features";
-                for (auto &v : fields.at(key).array_range())
+                if (!fields.at(key).is_array())
+                    throw std::invalid_argument("Expected array");
+                for (auto &v : fields.at(key).array_range()) {
+                    if (!v.is_object() ||
+                        (v.at("type") == "Feature") !=
+                            (t == "FeatureCollection") ||
+                        v.at("type") == "FeatureCollection")
+                        throw std::invalid_argument(
+                            "Invalid collection member");
                     children.emplace_back(v);
+                }
                 fields[key] = Json(jsoncons::json_array_arg);
             }
             return;

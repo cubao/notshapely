@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.18)
+project(native_test LANGUAGES CXX)
+add_executable(native-test native.cpp)
+target_compile_features(native-test PRIVATE cxx_std_17)
+target_include_directories(native-test PRIVATE ../src/notshapely/include)

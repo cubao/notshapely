@@ -4,6 +4,9 @@
 build: .venv/bin/python
 	uv pip install -e . pytest
 test: build
+	cmake -S tests -B build/native
+	cmake --build build/native
+	build/native/native-test
 	.venv/bin/python -m pytest
 package:
 	uv build

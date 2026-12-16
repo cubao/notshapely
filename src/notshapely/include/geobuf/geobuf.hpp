@@ -23,14 +23,24 @@ struct Codec
         if (t == "FeatureCollection") {
             reserved.push_back("features");
             for (auto &f : j.at("features").array_range()) {
+                // protozero rolls back empty submessages, even on commit.
+                if (f.at("geometry").is_null()) {
+                    std::string payload;
+                    W feature(payload);
+                    write(feature, f);
+                    w.add_bytes(1, payload);
+                    continue;
+                }
                 W sub(w, 1);
                 write(sub, f);
+                sub.commit();
             }
         } else if (t == "Feature") {
             reserved = {"type", "geometry", "id", "properties"};
             if (!j.at("geometry").is_null()) {
                 W sub(w, 1);
                 write(sub, j.at("geometry"));
+                sub.commit();
             }
             if (j.contains("id") && !j.at("id").is_null()) {
                 auto &id = j.at("id");
@@ -49,6 +59,7 @@ struct Codec
                 for (auto &g : j.at("geometries").array_range()) {
                     W sub(w, 4);
                     write(sub, g);
+                    sub.commit();
                 }
             } else {
                 reserved.push_back("coordinates");
@@ -149,6 +160,11 @@ struct Codec
             W w(body);
             W sub(w, t == "FeatureCollection" ? 4 : t == "Feature" ? 5 : 6);
             write(sub, j);
+            sub.commit();
+        }
+        if (body.empty()) {
+            W w(body);
+            w.add_bytes(t == "FeatureCollection" ? 4 : 5, "", 0);
         }
         W h(head);
         for (auto &k : keys)

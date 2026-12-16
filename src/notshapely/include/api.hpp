@@ -158,12 +158,67 @@ template <int K> struct Typed : std::conditional_t<(K < 10), Geometry, GeoJSON>
                         : "coordinates"] = std::move(v);
         this->assign(Node(std::move(j)));
     }
+    Typed &geometry(const GeoJSON &g)
+    {
+        static_assert(K == 10);
+        if (g.node.fields.contains("features") ||
+            g.node.fields.contains("geometry"))
+            throw std::invalid_argument("Expected geometry");
+        std::get<Node::Children>(this->node.data).at(0) = g.node;
+        return *this;
+    }
+    const Node &geometry() const
+    {
+        static_assert(K == 10);
+        return this->children().at(0);
+    }
+    Typed &properties(Json v)
+    {
+        static_assert(K == 10);
+        this->replace("properties", std::move(v));
+        return *this;
+    }
+    const Json &properties() const
+    {
+        static_assert(K == 10);
+        return this->node.fields.at("properties");
+    }
+    Typed &id(Json v)
+    {
+        static_assert(K == 10);
+        this->replace("id", std::move(v));
+        return *this;
+    }
+    const Json &id() const
+    {
+        static_assert(K == 10);
+        return this->node.fields.at("id");
+    }
+    Typed &coordinates(Json v)
+    {
+        static_assert(K < 9);
+        this->replace("coordinates", std::move(v));
+        return *this;
+    }
+    Json coordinates() const
+    {
+        static_assert(K < 9);
+        return this->node.value().at("coordinates");
+    }
     explicit Typed(Node n)
     {
         this->kind = K;
         this->assign(std::move(n));
     }
 };
+using Point = Typed<2>;
+using MultiPoint = Typed<3>;
+using LineString = Typed<4>;
+using LinearRing = Typed<5>;
+using MultiLineString = Typed<6>;
+using Polygon = Typed<7>;
+using MultiPolygon = Typed<8>;
+using GeometryCollection = Typed<9>;
 using Feature = Typed<10>;
 using FeatureCollection = Typed<11>;
 } // namespace ns
