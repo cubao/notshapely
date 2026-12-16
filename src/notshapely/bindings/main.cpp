@@ -657,12 +657,55 @@ NB_MODULE(_core, m)
         base.def(k, [](const GeoJSON &g) {
             return wrap(ns::point_on_surface(g.node));
         });
-    m.def("contains_xy", [](const GeoJSON &g, double x, double y) {
-        return ns::contains(g.node, ns::make_node(Position{x, y}));
-    });
-    m.def("intersects_xy", [](const GeoJSON &g, double x, double y) {
-        return ns::intersects(g.node, ns::make_node(Position{x, y}));
-    });
+    for (bool inclusive : {false, true})
+        m.def(
+            inclusive ? "intersects_xy" : "contains_xy",
+            [inclusive](const GeoJSON &g, nb::object x,
+                        nb::object y) -> nb::object {
+                auto q = polygon_query(g.node);
+                auto test = [&](double a, double b) {
+                    if (q)
+                        return q->test(a, b, inclusive);
+                    if (!std::isfinite(a) || !std::isfinite(b))
+                        return false;
+                    auto pt = ns::make_node(Position{a, b});
+                    return inclusive ? ns::intersects(g.node, pt)
+                                     : ns::contains(g.node, pt);
+                };
+                double a, b;
+                if (!y.is_none() && nb::try_cast(x, a) && nb::try_cast(y, b))
+                    return nb::cast(test(a, b));
+                auto np = batch::numpy();
+                nb::object xs, ys;
+                if (y.is_none()) {
+                    auto pts = np.attr("asarray")(x, "float64");
+                    if (nb::cast<int>(pts.attr("ndim")) < 1 ||
+                        nb::cast<int>(
+                            pts.attr("shape").attr("__getitem__")(-1)) != 2)
+                        throw nb::value_error("Expected (..., 2) coordinates");
+                    xs = pts[nb::make_tuple(nb::ellipsis(), 0)];
+                    ys = pts[nb::make_tuple(nb::ellipsis(), 1)];
+                } else {
+                    auto pair = np.attr("broadcast_arrays")(x, y);
+                    xs = pair[0];
+                    ys = pair[1];
+                }
+                using Values =
+                    nb::ndarray<nb::numpy, const double, nb::c_contig>;
+                auto xx = nb::cast<Values>(
+                    np.attr("ascontiguousarray")(xs, "float64"));
+                auto yy = nb::cast<Values>(
+                    np.attr("ascontiguousarray")(ys, "float64"));
+                if (nb::cast<int>(xs.attr("ndim")) == 0)
+                    return nb::cast(test(xx.data()[0], yy.data()[0]));
+                auto result = np.attr("empty")(xs.attr("shape"), "bool");
+                auto dst = nb::cast<nb::ndarray<nb::numpy, bool, nb::c_contig>>(
+                    result);
+                for (size_t k = 0; k < dst.size(); ++k)
+                    dst.data()[k] = test(xx.data()[k], yy.data()[k]);
+                return result;
+            },
+            "geom"_a, "x"_a, "y"_a = nb::none());
     nb::class_<Encoder>(m, "Encoder")
         .def(nb::init<>())
         .def("encode",

@@ -74,6 +74,7 @@ inline void prepare(const Node &n)
 {
     auto &v = unbox(n);
     shape(v);
+    polygon_query(v);
     v.cache->prepared = true;
 }
 inline void destroy_prepared(const Node &n)
@@ -81,6 +82,7 @@ inline void destroy_prepared(const Node &n)
     auto &v = unbox(n);
     if (v.cache) {
         v.cache->geom.reset();
+        v.cache->polygon.reset();
         v.cache->prepared = false;
     }
 }

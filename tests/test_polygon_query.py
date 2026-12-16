@@ -1,0 +1,64 @@
+import numpy as np
+import pytest
+import shapely as sh
+from shapely.geometry import shape
+
+import notshapely as ns
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_crossing(multi):
+    outer = ns.Polygon(
+        [(0, 0), (0, 9), (10, 10), (10, 0)], [[(1, 1), (2, 1), (2, 2), (1, 2)]]
+    )
+    g = ns.MultiPolygon([outer, ns.box(11, 0, 12, 2)]) if multi else outer
+    oracle = shape(g)
+    pts = np.vstack(
+        [
+            np.random.default_rng(42).uniform(-1, 13, (2048, 2)),
+            ns.get_coordinates(g),
+            [
+                [0, 5],
+                [1, 1.5],
+                [1.5, 1.5],
+                [1, 2],
+                [5, 9.5],
+                [5, 0],
+                [5, np.nextafter(0.0, 1.0)],
+            ],
+        ]
+    )
+    f = ns.Feature(g)
+    for fn in ("contains_xy", "intersects_xy"):
+        expected = getattr(sh, fn)(oracle, pts)
+        np.testing.assert_equal(getattr(ns, fn)(f, pts), expected)
+        np.testing.assert_equal(getattr(ns, fn)(g, pts[:, 0], pts[:, 1]), expected)
+    for x, y in pts[-16:]:
+        p = ns.Point(x, y)
+        assert g.contains(p) == p.within(g) == bool(sh.contains_xy(oracle, x, y))
+        assert (
+            p.intersects(f)
+            == f.covers(p)
+            == p.covered_by(g)
+            == bool(sh.intersects_xy(oracle, x, y))
+        )
+
+
+def test_buckets():
+    t = np.arange(4096) * np.pi / 2048
+    r = 2 + np.sin(13 * t)
+    g = ns.Polygon(np.column_stack((r * np.cos(t), r * np.sin(t))))
+    x = np.linspace(-3, 3, 151)
+    y = x[:, None]
+    np.testing.assert_equal(ns.contains_xy(g, x, y), sh.contains_xy(shape(g), x, y))
+    assert not ns.contains_xy(g, np.nan, 0)
+    assert ns.contains_xy(g, np.empty((0, 2))).shape == (0,)
+    assert not ns.intersects_xy(ns.Polygon(), 1, 2)
+    assert ns.intersects_xy(ns.Point(1, 2), [1, 2])
+    assert ns.contains_xy(g, 0, 0)
+    ns.prepare(g)
+    f = ns.Feature(g)
+    g.coordinates(ns.box(5, 5, 7, 7).coordinates())
+    assert not ns.contains_xy(g, 0, 0) and ns.contains_xy(f, 0, 0)
+    ns.destroy_prepared(f)
+    assert ns.contains_xy(f, 0, 0)
