@@ -1,0 +1,151 @@
+#pragma once
+#include <analysis.hpp>
+#include <interchange.hpp>
+namespace ns
+{
+using Inputs = std::vector<const Node *>;
+inline std::array<double, 4> total_bounds(const Inputs &inputs)
+{
+    std::array<double, 4> b = {NAN, NAN, NAN, NAN};
+    for (auto p : inputs)
+        if (p) {
+            auto v = bounds(*p);
+            for (int j = 0; j < 4; ++j)
+                b[j] = j < 2 ? std::fmin(b[j], v[j]) : std::fmax(b[j], v[j]);
+        }
+    return b;
+}
+inline size_t count_coordinates(const Inputs &inputs)
+{
+    size_t count = 0;
+    for (auto p : inputs)
+        if (p)
+            count += get_num_coordinates(*p);
+    return count;
+}
+inline Node reduce(const Inputs &inputs, SetOp op)
+{
+    std::vector<Node> v;
+    for (auto p : inputs)
+        if (p)
+            v.push_back(unbox(*p));
+    if (v.empty())
+        return op::collection();
+    while (v.size() > 1) {
+        size_t next = 0;
+        for (size_t i = 0; i < v.size(); i += 2) {
+            if (i + 1 < v.size())
+                v[next++] = overlay(v[i], v[i + 1], op);
+            else {
+                if (next != i)
+                    v[next] = std::move(v[i]);
+                ++next;
+            }
+        }
+        v.erase(v.begin() + next, v.end());
+    }
+    return std::move(v.front());
+}
+inline Node union_all(const Inputs &v) { return reduce(v, SetOp::unite); }
+inline Node intersection_all(const Inputs &v)
+{
+    return reduce(v, SetOp::intersection);
+}
+inline Node symmetric_difference_all(const Inputs &v)
+{
+    return reduce(v, SetOp::symmetric);
+}
+inline Node clip_by_rect(const Node &n, double x0, double y0, double x1,
+                         double y1)
+{
+    if (x0 >= x1 || y0 >= y1)
+        throw std::invalid_argument("Invalid clipping rectangle");
+    auto out = intersection(n, box(x0, y0, x1, y1));
+    if (is_empty(out) || get_dimensions(out) < get_dimensions(n))
+        return op::collection();
+    return out;
+}
+inline bool is_prepared(const Node &n)
+{
+    auto &v = unbox(n);
+    return v.cache && v.cache->prepared;
+}
+inline void prepare(const Node &n)
+{
+    auto &v = unbox(n);
+    shape(v);
+    v.cache->prepared = true;
+}
+inline void destroy_prepared(const Node &n)
+{
+    auto &v = unbox(n);
+    if (v.cache) {
+        v.cache->geom.reset();
+        v.cache->prepared = false;
+    }
+}
+inline Node set_coordinates(const Node &n, const std::vector<Position> &points,
+                            size_t &offset, bool z)
+{
+    return transform_node(n, [&](Node &v) {
+        visit_points(v, [&](Position &p) {
+            p = points.at(offset++);
+            if (!z || !v.xyz)
+                p.z = 0;
+        });
+        v.xyz &= z;
+    });
+}
+inline std::vector<Node> components(const Node &input, int mode, bool include_z)
+{
+    auto &n = unbox(input);
+    std::vector<Node> out;
+    if (mode == 0) {
+        for (int i = 0; i < get_num_geometries(n); ++i)
+            out.push_back(get_geometry(n, i));
+    } else if (mode == 1) {
+        if (auto rings = std::get_if<Poly>(&n.data))
+            for (auto &r : *rings)
+                out.push_back(make_node(r, n.xyz));
+    } else {
+        if (get_type_id(n) != 1 && get_type_id(n) != 2)
+            throw std::invalid_argument("Expected LineString or LinearRing");
+        linear_parts(n, [&](auto &line) {
+            for (size_t i = 1; i < line.size(); ++i) {
+                auto v = make_node(Line{line[i - 1], line[i]}, n.xyz);
+                out.push_back(include_z ? std::move(v) : force_2d(v));
+            }
+        });
+    }
+    return out;
+}
+inline Node create(int id, Json a)
+{
+    if (id == 7) {
+        Json obj;
+        obj["type"] = "GeometryCollection";
+        obj["geometries"] = std::move(a);
+        return Node(std::move(obj));
+    }
+    if (id == 2 && !a.empty() && a[0] != a[a.size() - 1]) {
+        Json start = a[0];
+        a.push_back(start);
+    }
+    if (id == 3 && !a.empty() && a[0].is_array() && !a[0].empty() &&
+        a[0][0].is_number()) {
+        Json shell = array();
+        shell.push_back(std::move(a));
+        a = std::move(shell);
+    }
+    if (id == 3)
+        for (auto &r : a.array_range())
+            if (!r.empty() && r[0] != r[r.size() - 1]) {
+                Json start = r[0];
+                r.push_back(start);
+            }
+    Json j;
+    j["type"] = io::names[id];
+    j["coordinates"] = std::move(a);
+    return Node(std::move(j));
+}
+} // namespace ns

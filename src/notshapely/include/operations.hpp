@@ -78,6 +78,7 @@ inline void append(Shape &out, const Node &node)
 struct GeometryCache
 {
     std::optional<planar::Shape> geom;
+    bool prepared = false;
 };
 inline const Node &unbox(const Node &n)
 {
