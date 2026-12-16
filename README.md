@@ -4,6 +4,14 @@ notshapely 是一个提供 Shapely 风格 API 的 Python 几何库。你可以�
 
 几何与有序属性存储在定制的 Mapbox GeoJSON 容器中。C++17 实现通过 nanobind 暴露给 Python，按需缓存 Boost.Geometry 运算对象。运行时依赖 NumPy，无需安装 Shapely 或 GEOS。
 
+## 使用教程
+
+[使用教程及 Shapely、pybind11-geobuf 迁移指南](src/notshapely/tutorial.md) 随 Python 包安装。运行 `python3 -m notshapely` 可在终端阅读，也可将原始 Markdown 保存到文件。
+
+```sh
+python3 -m notshapely > tutorial.md
+```
+
 ## Shapely 风格的平面运算
 
 ```python
@@ -98,7 +106,9 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 ## 开发与验证
 
-准备 uv、CMake、C++17 编译器。用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
+运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。仓库只内置 Boost.Geometry，构建时由 `boost-headers` 补齐 Boost.Config、Range 等依赖头文件。安装预编译 wheel 无需安装 Boost。
+
+用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
 
 首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。
 
