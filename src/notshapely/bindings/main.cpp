@@ -299,15 +299,28 @@ NB_MODULE(_core, m)
         return nb::make_tuple(np.attr("array")(nb::cast(x)),
                               np.attr("array")(nb::cast(y)));
     });
-    base.def("__bool__", [](const GeoJSON &g) { return !is_empty(g.node); });
+    base.def("__bool__", [](const GeoJSON &g) {
+        if (g.node.fields.contains("features"))
+            return !g.children().empty();
+        return !is_empty(g.node);
+    });
     base.def(
         "__eq__",
         [](const GeoJSON &a, const GeoJSON &b) {
+            if (a.node.fields.contains("features") ||
+                b.node.fields.contains("features") ||
+                a.node.fields.contains("geometry") ||
+                b.node.fields.contains("geometry"))
+                return a.node.value() == b.node.value();
             return ns::equals_identical(a.node, b.node);
         },
         nb::is_operator());
-    base.def("__str__",
-             [](const GeoJSON &g) { return ns::to_wkt(g.node, -1); });
+    base.def("__str__", [](const GeoJSON &g) {
+        if (g.node.fields.contains("features") ||
+            g.node.fields.contains("geometry") || g.node.fields.is_null())
+            return g.to_json();
+        return ns::to_wkt(g.node, -1);
+    });
     base.def(
         "__and__",
         [](const GeoJSON &a, const GeoJSON &b) {

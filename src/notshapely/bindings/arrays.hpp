@@ -111,6 +111,29 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
         },
         "geometry"_a.none());
 }
+// Keep the flattened list alive while borrowing its geometry references.
+// A scalar operand is unboxed once instead of expanding it to N Python objects.
+struct Operand
+{
+    nb::object storage;
+    const Node *fixed = nullptr;
+    explicit Operand(nb::object obj)
+    {
+        if (nb::isinstance<GeoJSON>(obj))
+            fixed = &node(obj);
+        else
+            storage = obj.attr("ravel")().attr("tolist")();
+    }
+    const Node *get(size_t i) const
+    {
+        if (fixed)
+            return fixed;
+        nb::handle v(PyList_GetItem(storage.ptr(), i));
+        if (!v.is_valid())
+            throw nb::python_error();
+        return v.is_none() ? nullptr : &node(v);
+    }
+};
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
     m.def(
@@ -118,9 +141,44 @@ template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
         [f, key = std::string(name)](nb::object x, nb::object y) {
             using T = decltype(f(std::declval<const Node &>(),
                                  std::declval<const Node &>()));
-            auto pair =
-                numpy().attr("broadcast_arrays")(objects(x), objects(y));
-            nb::object a = pair[0], b = pair[1];
+            bool left = nb::isinstance<GeoJSON>(x),
+                 right = nb::isinstance<GeoJSON>(y);
+            auto a = left ? x : objects(x);
+            auto b = right ? y : objects(y);
+            if (!left && !right) {
+                auto pair = numpy().attr("broadcast_arrays")(a, b);
+                a = pair[0];
+                b = pair[1];
+            }
+            if (left && right)
+                return result(f(node(x), node(y)));
+            auto &layout = left ? b : a;
+            if constexpr (std::is_same_v<T, bool> ||
+                          std::is_same_v<T, double>) {
+                if (nb::cast<int>(layout.attr("ndim")) > 0) {
+                    Operand lhs(a), rhs(b);
+                    auto out = numpy().attr("empty")(
+                        layout.attr("shape"),
+                        std::is_same_v<T, bool> ? "bool" : "float64");
+                    auto dst =
+                        nb::cast<nb::ndarray<nb::numpy, T, nb::c_contig>>(out);
+                    auto size = dst.size();
+                    for (size_t i = 0; i < size; ++i) {
+                        signal_check(i);
+                        auto p = lhs.get(i), q = rhs.get(i);
+                        dst.data()[i] =
+                            p && q ? f(*p, *q)
+                                   : std::numeric_limits<T>::quiet_NaN();
+                    }
+                    return out;
+                }
+            }
+            if (left || right) {
+                auto pair =
+                    numpy().attr("broadcast_arrays")(objects(x), objects(y));
+                a = pair[0];
+                b = pair[1];
+            }
             auto af = a.attr("ravel")(), bf = b.attr("ravel")();
             return apply<T>(a, [&](size_t i) {
                 nb::object u = af[i], v = bf[i];

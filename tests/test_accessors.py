@@ -58,3 +58,17 @@ def test_batch():
     assert ns.union(a, [a, b])[1].equals(a)
     assert ns.area([]).shape == (0,)
     assert ns.get_type_id(None) == -1
+
+
+def test_numeric_broadcast():
+    pts = ns.points(np.arange(12), np.zeros(12))
+    origin = ns.Point(0, 0)
+    np.testing.assert_equal(ns.distance(origin, pts[::-2]), np.arange(12)[::-2])
+    np.testing.assert_equal(
+        ns.distance(pts[:3, None], pts[None, :2]), [[0.0, 1.0], [1.0, 0.0], [2.0, 1.0]]
+    )
+    assert np.isnan(ns.distance(origin, None))
+    assert not ns.contains(None, origin)
+    np.testing.assert_equal(ns.intersects(pts[:2], [None, pts[1]]), [False, True])
+    with pytest.raises((TypeError, RuntimeError)):
+        ns.distance(origin, [1, 2])

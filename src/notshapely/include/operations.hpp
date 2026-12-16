@@ -82,6 +82,8 @@ struct GeometryCache
 };
 inline const Node &unbox(const Node &n)
 {
+    if (!std::holds_alternative<Node::Children>(n.data))
+        return n;
     if (n.fields.contains("features"))
         throw std::invalid_argument("Expected geometry or Feature");
     return n.fields.contains("geometry")
@@ -316,6 +318,25 @@ inline Node centroid(const Node &n)
 }
 inline double distance(const Node &a, const Node &b)
 {
+    auto p = std::get_if<mapbox::geojson::Point>(&unbox(a).data);
+    auto q = std::get_if<mapbox::geojson::Point>(&unbox(b).data);
+    if (p && q)
+        return std::hypot(p->x - q->x, p->y - q->y);
+    if (p || q) {
+        auto &other = shape(p ? b : a);
+        if (other.empty())
+            return NAN;
+        auto pt = op::project(p ? *p : *q);
+        double best = INFINITY;
+        for (auto &part : other)
+            best =
+                std::min(best, std::visit(
+                                   [&](auto &v) -> double {
+                                       return boost::geometry::distance(pt, v);
+                                   },
+                                   part));
+        return best;
+    }
     if (is_empty(a) || is_empty(b))
         return NAN;
     double d = INFINITY;
@@ -345,6 +366,18 @@ template <bool Boundary> inline bool inclusion(const Node &a, const Node &b)
 {
     if (is_empty(a) || is_empty(b))
         return false;
+    if (auto pt = std::get_if<mapbox::geojson::Point>(&unbox(a).data);
+        pt && shape(b).size() == 1) {
+        auto p = op::project(*pt);
+        return std::visit(
+            [&](auto &v) {
+                if constexpr (Boundary)
+                    return boost::geometry::covered_by(p, v);
+                else
+                    return boost::geometry::within(p, v);
+            },
+            shape(b).front());
+    }
     if (shape(a).size() > 1 || shape(b).size() > 1) {
         if constexpr (Boundary)
             return boost::geometry::covered_by(shape(a), shape(b));
