@@ -15,3 +15,15 @@ execute_process(
     OUTPUT_VARIABLE BOOST_SUPPORT
     OUTPUT_STRIP_TRAILING_WHITESPACE)
 target_include_directories(_core SYSTEM PRIVATE "${BOOST_SUPPORT}")
+
+nanobind_add_stub(
+    core_stubs
+    MODULE
+    notshapely._core
+    RECURSIVE
+    INSTALL_TIME
+    PYTHON_PATH
+    .
+    OUTPUT_PATH
+    notshapely)
+install(FILES src/notshapely/py.typed DESTINATION notshapely)
