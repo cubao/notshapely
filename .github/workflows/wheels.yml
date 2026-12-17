@@ -2,6 +2,10 @@ name: Wheels
 on:
   workflow_dispatch:
     inputs:
+      manylinux2014_only:
+        description: Build only manylinux2014 wheels for an existing release
+        type: boolean
+        default: false
       publish:
         description: Publish the tested distributions to PyPI (main only)
         type: boolean
@@ -26,24 +30,26 @@ jobs:
           if-no-files-found: error
 
   wheels:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target == 'manylinux2014' && 'ubuntu-latest' || matrix.target }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        target: ${{ fromJSON(inputs.manylinux2014_only && '["manylinux2014"]' || '["ubuntu-latest","macos-latest","windows-latest","manylinux2014"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: pypa/cibuildwheel@v3.3.0
         env:
           CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
-          CIBW_SKIP: "*-musllinux* *-win32 *-manylinux_i686"
+          CIBW_MANYLINUX_X86_64_IMAGE: ${{ matrix.target == 'manylinux2014' && 'manylinux2014' || 'manylinux_2_28' }}
+          # NumPy's CPython 3.14 wheels require glibc >= 2.27.
+          CIBW_SKIP: "*-musllinux* *-win32 *-manylinux_i686 ${{ matrix.target == 'manylinux2014' && 'cp314-*' || '' }}"
           CIBW_TEST_REQUIRES: pytest
           CIBW_TEST_COMMAND: >-
             python -c "import notshapely as n; assert n.Point(1, 2).x == 1; assert n.extras.Flatbush.load([(1, 2)]).search((1, 2)) == [0]"
             && python -m pytest -q "{project}/tests/test_typing.py"
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.target }}
           path: wheelhouse/*.whl
           if-no-files-found: error
 
@@ -58,5 +64,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: ${{ inputs.manylinux2014_only && 'wheels-manylinux2014' || '*' }}
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
