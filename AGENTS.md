@@ -26,6 +26,10 @@ notshapely 提供 Shapely 风格的平面几何运算、NumPy 批量查询、Geo
 
 构建不能依赖相邻仓库。导入上游源码时保留许可证，在 [依赖清单](docs/dependencies.md) 记录来源、版本和路径。先逐字节复制并独立提交，再单独提交适配和格式化。禁止格式化或直接修改 `src/notshapely/include/boost/` 和 `reference/shapely/` 中的上游快照。
 
+## 分支合入
+
+- 功能和修复分支合入 `main` 前必须通过测试，合入时必须 squash 为一个提交。使用 `gh pr merge --squash` 或 `git merge --squash`，禁止直接快进合入分支提交。
+
 ## 开发与验证
 
 - 首次开发运行 `make lint_install` 安装 Git hook。提交前运行 `make lint` 和 `make test`，分发前运行 `make package`。
