@@ -43,6 +43,7 @@ jobs:
           CIBW_MANYLINUX_X86_64_IMAGE: ${{ matrix.target == 'manylinux2014' && 'manylinux2014' || 'manylinux_2_28' }}
           # NumPy's CPython 3.14 wheels require glibc >= 2.27.
           CIBW_SKIP: "*-musllinux* *-win32 *-manylinux_i686 ${{ matrix.target == 'manylinux2014' && 'cp314-*' || '' }}"
+          CIBW_ENVIRONMENT_LINUX: "PIP_ONLY_BINARY=numpy"
           CIBW_TEST_REQUIRES: pytest
           CIBW_TEST_COMMAND: >-
             python -c "import notshapely as n; assert n.Point(1, 2).x == 1; assert n.extras.Flatbush.load([(1, 2)]).search((1, 2)) == [0]"
