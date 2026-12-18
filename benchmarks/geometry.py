@@ -42,6 +42,7 @@ def run(vertices):
     for name, fn, oracle in [
         ("area", lambda: p.area, lambda: ref.area),
         ("length", lambda: p.length, lambda: ref.length),
+        ("bounds", lambda: p.bounds, lambda: ref.bounds),
         ("centroid", lambda: p.centroid, lambda: ref.centroid),
         ("contains", lambda: p.contains(q), lambda: ref.contains(ref_q)),
         (
@@ -103,3 +104,34 @@ def compare_batch():
 
 if __name__ == "__main__":
     compare_batch()
+
+
+def compare_frames():
+    xyz = np.random.default_rng(42).normal(size=(64, 64, 3))
+    positions = xyz.reshape(-1, 3)
+
+    def build():
+        return ns.FeatureCollection(
+            [ns.Feature(ns.LineString(line), {"line": i}) for i, line in enumerate(xyz)]
+        )
+
+    fc = build()
+
+    def encode(obj):
+        return obj.to_geobuf(precision=3, only_xy=True)
+
+    def reuse():
+        return encode(fc.set_coordinates(positions))
+
+    def rebuild():
+        return encode(build())
+
+    assert reuse() == rebuild()
+    print("64 lines x 64 points, median us/frame")
+    print(f"set_coordinates {measure(lambda: fc.set_coordinates(positions), 100):.3f}")
+    print(f"update + encode {measure(reuse, 20):.3f}")
+    print(f"rebuild + encode {measure(rebuild, 10):.3f}")
+
+
+if __name__ == "__main__":
+    compare_frames()

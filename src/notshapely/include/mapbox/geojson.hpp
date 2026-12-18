@@ -4,12 +4,40 @@
 #include <mapbox/geometry/multi_point.hpp>
 #include <mapbox/geometry/multi_polygon.hpp>
 #include <memory>
+#include <string_view>
 #include <variant>
 namespace mapbox::geojson
 {
 using Json = jsoncons::ojson;
 namespace g = mapbox::geometry;
 using Point = g::point<double>;
+inline constexpr const char *kinds[] = {"GeoJSON",         "Geometry",
+                                        "Point",           "MultiPoint",
+                                        "LineString",      "LinearRing",
+                                        "MultiLineString", "Polygon",
+                                        "MultiPolygon",    "GeometryCollection",
+                                        "Feature",         "FeatureCollection"};
+enum class Kind : uint8_t
+{
+    Null,
+    Point = 2,
+    MultiPoint,
+    LineString,
+    LinearRing,
+    MultiLineString,
+    Polygon,
+    MultiPolygon,
+    GeometryCollection,
+    Feature,
+    FeatureCollection
+};
+inline Kind parse_kind(std::string_view name)
+{
+    for (size_t i = 2; i < std::size(kinds); ++i)
+        if (name == kinds[i])
+            return static_cast<Kind>(i);
+    throw std::invalid_argument("Unknown GeoJSON type");
+}
 struct GeometryCache;
 struct Node
 {
@@ -19,6 +47,26 @@ struct Node
                               g::multi_line_string<double>, g::polygon<double>,
                               g::multi_polygon<double>, Children>;
     Data data;
+    Kind kind = Kind::Null;
+    bool is_feature_like() const
+    {
+        return kind == Kind::Feature || kind == Kind::FeatureCollection;
+    }
+    bool reserved(std::string_view key) const
+    {
+        if (key == "type")
+            return true;
+        switch (kind) {
+        case Kind::Feature:
+            return key == "geometry" || key == "properties" || key == "id";
+        case Kind::FeatureCollection:
+            return key == "features";
+        case Kind::GeometryCollection:
+            return key == "geometries";
+        default:
+            return key == "coordinates";
+        }
+    }
     Json fields;
     bool xyz = false;
     int32_t srid = 0;
@@ -39,6 +87,7 @@ struct Node
                          a.size() == 3 ? a[2].as<double>() : 0);
         } else {
             T result;
+            result.reserve(a.size());
             for (auto &v : a.array_range())
                 result.push_back(read<typename T::value_type>(v));
             return result;
@@ -48,54 +97,55 @@ struct Node
     {
         if (fields.is_null())
             return;
-        auto t = fields.at("type").as<std::string>();
-        if (t == "Feature" || t == "GeometryCollection" ||
-            t == "FeatureCollection") {
+        kind = parse_kind(fields.at("type").as<std::string_view>());
+        if (kind == Kind::Feature || kind == Kind::GeometryCollection ||
+            kind == Kind::FeatureCollection) {
             auto &children = data.emplace<Children>();
-            if (t == "Feature") {
+            if (kind == Kind::Feature) {
                 if (fields.contains("properties") &&
                     !fields.at("properties").is_null() &&
                     !fields.at("properties").is_object())
                     throw std::invalid_argument("Invalid properties");
                 auto &geom = fields.at("geometry");
-                if (!geom.is_null() && (geom.at("type") == "Feature" ||
-                                        geom.at("type") == "FeatureCollection"))
+                children.emplace_back(std::move(geom));
+                if (children.back().is_feature_like())
                     throw std::invalid_argument("Invalid geometry");
-                children.emplace_back(geom);
+
                 fields["geometry"] = Json::null();
             } else {
-                auto key =
-                    t == "GeometryCollection" ? "geometries" : "features";
+                auto key = kind == Kind::GeometryCollection ? "geometries"
+                                                            : "features";
                 if (!fields.at(key).is_array())
                     throw std::invalid_argument("Expected array");
+                children.reserve(fields.at(key).size());
                 for (auto &v : fields.at(key).array_range()) {
-                    if (!v.is_object() ||
-                        (v.at("type") == "Feature") !=
-                            (t == "FeatureCollection") ||
-                        v.at("type") == "FeatureCollection")
+                    auto &child = children.emplace_back(std::move(v));
+                    if (child.kind == Kind::Null ||
+                        child.kind == Kind::FeatureCollection ||
+                        (child.kind == Kind::Feature) !=
+                            (kind == Kind::FeatureCollection))
                         throw std::invalid_argument(
                             "Invalid collection member");
-                    children.emplace_back(v);
                 }
                 fields[key] = Json(jsoncons::json_array_arg);
             }
             return;
         }
         auto &a = fields.at("coordinates");
-        if (t == "Point") {
+        if (kind == Kind::Point) {
             if (!a.is_array() || !a.empty())
                 data = read<Point>(a);
-        } else if (t == "MultiPoint")
+        } else if (kind == Kind::MultiPoint)
             data = read<g::multi_point<double>>(a);
-        else if (t == "LineString")
+        else if (kind == Kind::LineString)
             data = read<g::line_string<double>>(a);
-        else if (t == "LinearRing")
+        else if (kind == Kind::LinearRing)
             data = read<g::linear_ring<double>>(a);
-        else if (t == "Polygon")
+        else if (kind == Kind::Polygon)
             data = read<g::polygon<double>>(a);
-        else if (t == "MultiLineString")
+        else if (kind == Kind::MultiLineString)
             data = read<g::multi_line_string<double>>(a);
-        else if (t == "MultiPolygon")
+        else if (kind == Kind::MultiPolygon)
             data = read<g::multi_polygon<double>>(a);
         else
             throw std::invalid_argument("Unknown geometry type");
@@ -121,12 +171,13 @@ struct Node
             [&](auto const &a) {
                 using T = std::decay_t<decltype(a)>;
                 if constexpr (std::is_same_v<T, Children>) {
-                    if (out.contains("geometry"))
+                    if (kind == Kind::Feature)
                         out["geometry"] = a.at(0).value();
                     else
                         for (auto &v : a)
-                            out.at(out.contains("features") ? "features"
-                                                            : "geometries")
+                            out.at(kind == Kind::FeatureCollection
+                                       ? "features"
+                                       : "geometries")
                                 .push_back(v.value());
                 } else if constexpr (!std::is_same_v<T, std::monostate>)
                     out["coordinates"] = coords(a);
@@ -135,4 +186,15 @@ struct Node
         return out;
     }
 };
+template <class T, class F> void visit_points(T &value, F &&fn)
+{
+    using V = std::decay_t<T>;
+    if constexpr (std::is_same_v<V, Point>)
+        fn(value);
+    else if constexpr (std::is_same_v<V, Node>)
+        std::visit([&](auto &v) { visit_points(v, fn); }, value.data);
+    else if constexpr (!std::is_same_v<V, std::monostate>)
+        for (auto &v : value)
+            visit_points(v, fn);
+}
 } // namespace mapbox::geojson

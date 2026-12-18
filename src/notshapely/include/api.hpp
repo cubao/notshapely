@@ -1,4 +1,5 @@
 #pragma once
+#include <coordinates.hpp>
 #include <filesystem>
 #include <fstream>
 #include <geobuf/geobuf.hpp>
@@ -27,22 +28,6 @@ inline bool xyz(const Node &n)
         return std::any_of(c->begin(), c->end(), xyz);
     return n.xyz;
 }
-template <class T> void flatten(const T &v, std::vector<double> &out)
-{
-    if constexpr (std::is_same_v<T, mapbox::geojson::Point>)
-        out.insert(out.end(), {v.x, v.y, v.z});
-    else if constexpr (std::is_same_v<T, Node>)
-        std::visit([&](auto &a) { flatten(a, out); }, v.data);
-    else if constexpr (!std::is_same_v<T, std::monostate>)
-        for (auto &child : v)
-            flatten(child, out);
-}
-inline const char *kinds[] = {"GeoJSON",         "Geometry",
-                              "Point",           "MultiPoint",
-                              "LineString",      "LinearRing",
-                              "MultiLineString", "Polygon",
-                              "MultiPolygon",    "GeometryCollection",
-                              "Feature",         "FeatureCollection"};
 struct GeoJSON
 {
     Node node{Json::null()};
@@ -51,11 +36,9 @@ struct GeoJSON
     explicit GeoJSON(int k) : kind(k) {}
     GeoJSON &assign(Node n)
     {
-        if (kind >= 2 && (n.fields.is_null() ||
-                          n.fields.at("type").as<std::string>() != kinds[kind]))
+        if (kind >= 2 && int(n.kind) != kind)
             throw std::invalid_argument("Wrong GeoJSON type");
-        if (kind == 1 &&
-            (n.fields.contains("features") || n.fields.contains("geometry")))
+        if (kind == 1 && n.is_feature_like())
             throw std::invalid_argument("Expected geometry");
         node = std::move(n);
         return *this;
@@ -80,8 +63,8 @@ struct GeoJSON
     std::string to_geobuf(int precision = 8, bool only_xy = false,
                           std::optional<int> round_z = {}) const
     {
-        return Codec().encode(node.value(), !only_xy && xyz(node) ? 3 : 2,
-                              precision, round_z);
+        return Codec().encode(node, !only_xy && xyz(node) ? 3 : 2, precision,
+                              round_z);
     }
     GeoJSON &from_geobuf(const char *p, size_t n)
     {
@@ -126,8 +109,71 @@ struct GeoJSON
     std::vector<double> as_numpy() const
     {
         std::vector<double> out;
-        flatten(node, out);
+        out.reserve(3 * get_num_coordinates(node));
+        visit_points(node, [&](const auto &p) {
+            out.insert(out.end(), {p.x, p.y, p.z});
+        });
         return out;
+    }
+    GeoJSON &set_coordinates(const double *data, size_t count, size_t dim,
+                             bool transformed = false)
+    {
+        if ((dim != 2 && dim != 3) || count != get_num_coordinates(node) ||
+            (transformed && dim != 3))
+            throw std::invalid_argument("Invalid coordinate shape");
+        for (size_t i = 0; i < count * dim; ++i)
+            if (!std::isfinite(data[i]))
+                throw std::invalid_argument("Expected finite coordinates");
+        auto mode = transformed ? CoordinateMode::Transform
+                    : dim == 3  ? CoordinateMode::XYZ
+                                : CoordinateMode::XY;
+        assign_buffer(node, data, dim, mode);
+        return *this;
+    }
+    template <class F> GeoJSON &transform(F fn)
+    {
+        // Finish all calls on a snapshot before changing any coordinates.
+        auto data = as_numpy();
+        for (size_t i = 0; i < data.size(); i += 3) {
+            Eigen::Map<Eigen::Vector3d> p(data.data() + i);
+            p = Eigen::Vector3d(fn(Eigen::Vector3d(p)));
+        }
+        return set_coordinates(data.data(), data.size() / 3, 3, true);
+    }
+    GeoJSON &affine(const Eigen::Matrix4d &T)
+    {
+        if (!T.allFinite() || T.row(3) != Eigen::RowVector4d(0, 0, 0, 1))
+            throw std::invalid_argument(
+                "Expected finite affine matrix with last row [0, 0, 0, 1]");
+        return transform([&](const Eigen::Vector3d &p) -> Eigen::Vector3d {
+            return T.topLeftCorner<3, 3>() * p + T.topRightCorner<3, 1>();
+        });
+    }
+    Json custom_properties() const
+    {
+        Json out;
+        if (!node.fields.is_null())
+            for (auto &item : node.fields.object_range())
+                if (!node.reserved(item.key()))
+                    out[item.key()] = item.value();
+        return out;
+    }
+    GeoJSON &custom_properties(const Json &props)
+    {
+        if (!props.is_object() || node.fields.is_null())
+            throw std::invalid_argument(
+                "Expected an object and non-null GeoJSON");
+        Json fields;
+        for (auto &item : node.fields.object_range())
+            if (node.reserved(item.key()))
+                fields[item.key()] = item.value();
+        for (auto &item : props.object_range()) {
+            if (node.reserved(item.key()))
+                throw std::invalid_argument("Reserved GeoJSON key");
+            fields[item.key()] = item.value();
+        }
+        node.fields = std::move(fields);
+        return *this;
     }
     const auto &children() const { return std::get<Node::Children>(node.data); }
     GeoJSON &replace(const std::string &key, Json v)
@@ -166,8 +212,7 @@ template <int K> struct Typed : std::conditional_t<(K < 10), Geometry, GeoJSON>
     Typed &geometry(const GeoJSON &g)
     {
         static_assert(K == 10);
-        if (g.node.fields.contains("features") ||
-            g.node.fields.contains("geometry"))
+        if (g.node.is_feature_like())
             throw std::invalid_argument("Expected geometry");
         std::get<Node::Children>(this->node.data).at(0) = g.node;
         return *this;

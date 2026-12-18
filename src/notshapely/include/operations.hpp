@@ -80,19 +80,21 @@ struct GeometryCache
 {
     std::optional<planar::Shape> geom;
     std::unique_ptr<PolygonQuery> polygon;
+    std::optional<double> area;
+    std::optional<double> length;
+    std::optional<std::array<double, 4>> bounds;
+    std::optional<Point> centroid;
     bool prepared = false;
 };
 inline const Node &unbox(const Node &n)
 {
     if (!std::holds_alternative<Node::Children>(n.data))
         return n;
-    if (n.fields.contains("features"))
+    if (n.kind == Kind::FeatureCollection)
         throw std::invalid_argument("Expected geometry or Feature");
-    return n.fields.contains("geometry")
-               ? std::get<Node::Children>(n.data).at(0)
-               : n;
+    return n.kind == Kind::Feature ? std::get<Node::Children>(n.data).at(0) : n;
 }
-inline const planar::Shape &shape(const Node &n)
+inline GeometryCache &planar_cache(const Node &n)
 {
     auto &v = unbox(n);
     if (!v.cache)
@@ -102,7 +104,11 @@ inline const planar::Shape &shape(const Node &n)
         planar::append(s, v);
         v.cache->geom.emplace(std::move(s));
     }
-    return *v.cache->geom;
+    return *v.cache;
+}
+inline const planar::Shape &shape(const Node &n)
+{
+    return *planar_cache(n).geom;
 }
 inline const PolygonQuery *polygon_query(const Node &n)
 {
@@ -131,11 +137,12 @@ namespace op
 {
 using namespace mapbox::geojson::planar;
 namespace bg = boost::geometry;
-inline Node output(const char *type)
+inline Node output(Kind type)
 {
     Node n(Json::null());
     n.fields = Json();
-    n.fields["type"] = type;
+    n.kind = type;
+    n.fields["type"] = kinds[int(type)];
     n.fields["coordinates"] = array();
     return n;
 }
@@ -159,11 +166,11 @@ inline auto polygon(const A &a)
 inline Node polygons(const Areas &a)
 {
     if (a.size() <= 1) {
-        auto n = output("Polygon");
+        auto n = output(Kind::Polygon);
         n.data = a.empty() ? g::polygon<double>{} : polygon(a[0]);
         return n;
     }
-    auto n = output("MultiPolygon");
+    auto n = output(Kind::MultiPolygon);
     auto &v = n.data.emplace<g::multi_polygon<double>>();
     for (auto &p : a)
         v.push_back(polygon(p));
@@ -175,11 +182,11 @@ inline Node unpack(const Part &part)
         return polygons(*a);
     if (auto p = std::get_if<Points>(&part)) {
         if (p->size() == 1) {
-            auto n = output("Point");
+            auto n = output(Kind::Point);
             n.data = point(p->front());
             return n;
         }
-        auto n = output("MultiPoint");
+        auto n = output(Kind::MultiPoint);
         auto &pts = n.data.emplace<g::multi_point<double>>();
         for (auto &v : *p)
             pts.push_back(point(v));
@@ -193,11 +200,11 @@ inline Node unpack(const Part &part)
         return v;
     };
     if (lines.size() == 1) {
-        auto n = output("LineString");
+        auto n = output(Kind::LineString);
         n.data = line(lines.front());
         return n;
     }
-    auto n = output("MultiLineString");
+    auto n = output(Kind::MultiLineString);
     auto &ls = n.data.emplace<g::multi_line_string<double>>();
     for (auto &v : lines)
         ls.push_back(line(v));
@@ -213,22 +220,28 @@ inline Node collection()
 } // namespace op
 inline double area(const Node &n)
 {
+    auto &cache = planar_cache(n);
+    if (cache.area)
+        return *cache.area;
     double a = 0;
-    for (auto &part : shape(n))
+    for (auto &part : *cache.geom)
         if (auto p = std::get_if<op::Areas>(&part))
             a += boost::geometry::area(*p);
-    return a;
+    return cache.area.emplace(a);
 }
 inline double length(const Node &n)
 {
+    auto &cache = planar_cache(n);
+    if (cache.length)
+        return *cache.length;
     double a = 0;
-    for (auto &part : shape(n)) {
+    for (auto &part : *cache.geom) {
         if (auto p = std::get_if<op::Areas>(&part))
             a += boost::geometry::perimeter(*p);
         if (auto p = std::get_if<op::Lines>(&part))
             a += boost::geometry::length(*p);
     }
-    return a;
+    return cache.length.emplace(a);
 }
 inline int get_type_id(const Node &input)
 {
@@ -241,7 +254,7 @@ inline int get_type_id(const Node &input)
 inline std::string geom_type(const Node &input)
 {
     auto &n = unbox(input);
-    return n.fields.is_null() ? "" : n.fields.at("type").as<std::string>();
+    return n.fields.is_null() ? "" : kinds[int(n.kind)];
 }
 inline int get_dimensions(const Node &input)
 {
@@ -284,28 +297,32 @@ inline bool is_valid(const Node &n)
 }
 inline std::array<double, 4> bounds(const Node &n)
 {
-    if (is_empty(n))
-        return {NAN, NAN, NAN, NAN};
+    auto &cache = planar_cache(n);
+    if (cache.bounds)
+        return *cache.bounds;
+    if (cache.geom->empty())
+        return cache.bounds.emplace(std::array<double, 4>{NAN, NAN, NAN, NAN});
     using Box = boost::geometry::model::box<op::P>;
     Box box;
     boost::geometry::assign_inverse(box);
-    for (auto &part : shape(n))
+    for (auto &part : *cache.geom)
         std::visit(
             [&](auto &v) {
                 boost::geometry::expand(
                     box, boost::geometry::return_envelope<Box>(v));
             },
             part);
-    return {box.min_corner().x(), box.min_corner().y(), box.max_corner().x(),
-            box.max_corner().y()};
+    return cache.bounds.emplace(
+        std::array<double, 4>{box.min_corner().x(), box.min_corner().y(),
+                              box.max_corner().x(), box.max_corner().y()});
 }
 inline Node envelope(const Node &n)
 {
     if (is_empty(n))
-        return op::output("Point");
+        return op::output(Kind::Point);
     auto [a, b, c, d] = bounds(n);
     if (a == c && b == d) {
-        auto p = op::output("Point");
+        auto p = op::output(Kind::Point);
         p.data.emplace<mapbox::geojson::Point>(a, b);
         return p;
     }
@@ -339,10 +356,18 @@ inline Node convex_hull(const Node &n)
 }
 inline Node centroid(const Node &n)
 {
-    auto out = op::output("Point");
+    auto &cache = planar_cache(n);
+    auto out = op::output(Kind::Point);
+    if (cache.geom->empty())
+        return out;
+    // Cache only the position. Every caller owns its mutable Point result.
+    if (cache.centroid) {
+        out.data = *cache.centroid;
+        return out;
+    }
     double x = 0, y = 0, w = 0;
     int dim = -1;
-    for (auto &part : shape(n)) {
+    for (auto &part : *cache.geom) {
         int k = int(part.index());
         if (k < dim)
             continue;
@@ -371,7 +396,7 @@ inline Node centroid(const Node &n)
             part);
     }
     if (w)
-        out.data.emplace<mapbox::geojson::Point>(x / w, y / w);
+        out.data = cache.centroid.emplace(x / w, y / w);
     return out;
 }
 inline double distance(const Node &a, const Node &b)
@@ -618,9 +643,9 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
                      ? get_dimensions(a)
                      : std::min(get_dimensions(a), get_dimensions(b));
         if (k == 0)
-            return op::output("Point");
+            return op::output(Kind::Point);
         if (k == 1) {
-            auto n = op::output("LineString");
+            auto n = op::output(Kind::LineString);
             n.data.emplace<g::line_string<double>>();
             return n;
         }

@@ -83,7 +83,7 @@ template <int K = 2> nb::object wrap(Node n)
 {
     if (n.fields.is_null())
         return nb::none();
-    if (n.fields.at("type").as<std::string>() == kinds[K])
+    if (int(n.kind) == K)
         return nb::cast(Typed<K>(std::move(n)));
     if constexpr (K < 11)
         return wrap<K + 1>(std::move(n));
@@ -220,6 +220,29 @@ template <int K> void bind_type(nb::module_ &m)
     if constexpr (K < 11)
         bind_type<K + 1>(m);
 }
+using DoubleArray = nb::ndarray<nb::numpy, const double, nb::c_contig>;
+GeoJSON &affine(GeoJSON &s, nb::object matrix)
+{
+    auto data = batch::numpy().attr("ascontiguousarray")(matrix, "float64");
+    auto a = nb::cast<DoubleArray>(data);
+    if (a.ndim() != 2 || a.shape(0) != 4 || a.shape(1) != 4)
+        throw nb::value_error("Expected a 4x4 affine matrix");
+    return s.affine(
+        Eigen::Map<const Eigen::Matrix<double, 4, 4, Eigen::RowMajor>>(
+            a.data()));
+}
+GeoJSON &transform_pointwise(GeoJSON &s, nb::callable fn)
+{
+    auto asarray = batch::numpy().attr("asarray");
+    return s.transform([&](const Eigen::Vector3d &p) -> Eigen::Vector3d {
+        auto pt = asarray(nb::make_tuple(p.x(), p.y(), p.z()), "float64");
+        auto result = asarray(fn(pt), "float64", "order"_a = "C");
+        auto a = nb::cast<DoubleArray>(result);
+        if (a.ndim() != 1 || a.shape(0) != 3)
+            throw nb::value_error("Expected a vector of length 3");
+        return Eigen::Map<const Eigen::Vector3d>(a.data());
+    });
+}
 struct Decoder
 {
 };
@@ -264,6 +287,28 @@ NB_MODULE(_core, m)
         .def("to_dict", [](GeoJSON &s) { return python(s.node.value()); })
         .def_prop_ro("__geo_interface__",
                      [](GeoJSON &s) { return python(s.node.value()); })
+        .def("custom_properties",
+             [](GeoJSON &s) { return python(s.custom_properties()); })
+        .def(
+            "custom_properties",
+            [](GeoJSON &s, nb::dict props) -> GeoJSON & {
+                return s.custom_properties(convert(props));
+            },
+            "value"_a, ref)
+        .def("affine", affine, "T"_a, ref)
+        .def("transform", transform_pointwise, "fn"_a, ref)
+        .def("transform", affine, "T"_a, ref)
+        .def(
+            "set_coordinates",
+            [](GeoJSON &s, nb::object coords) -> GeoJSON & {
+                auto data =
+                    batch::numpy().attr("ascontiguousarray")(coords, "float64");
+                auto a = nb::cast<DoubleArray>(data);
+                if (a.ndim() != 2)
+                    throw nb::value_error("Expected an N x 2 or N x 3 array");
+                return s.set_coordinates(a.data(), a.shape(0), a.shape(1));
+            },
+            "coordinates"_a, ref)
         .def("as_numpy", [](GeoJSON &s) {
             auto p = new std::vector<double>(s.as_numpy());
             nb::capsule owner(p, [](void *v) noexcept {
@@ -307,24 +352,20 @@ NB_MODULE(_core, m)
                               np.attr("array")(nb::cast(y)));
     });
     base.def("__bool__", [](const GeoJSON &g) {
-        if (g.node.fields.contains("features"))
+        if (g.node.kind == Kind::FeatureCollection)
             return !g.children().empty();
         return !is_empty(g.node);
     });
     base.def(
         "__eq__",
         [](const GeoJSON &a, const GeoJSON &b) {
-            if (a.node.fields.contains("features") ||
-                b.node.fields.contains("features") ||
-                a.node.fields.contains("geometry") ||
-                b.node.fields.contains("geometry"))
+            if (a.node.is_feature_like() || b.node.is_feature_like())
                 return a.node.value() == b.node.value();
             return ns::equals_identical(a.node, b.node);
         },
         nb::is_operator());
     base.def("__str__", [](const GeoJSON &g) {
-        if (g.node.fields.contains("features") ||
-            g.node.fields.contains("geometry") || g.node.fields.is_null())
+        if (g.node.is_feature_like() || g.node.fields.is_null())
             return g.to_json();
         return ns::to_wkt(g.node, -1);
     });

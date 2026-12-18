@@ -80,23 +80,16 @@ inline void prepare(const Node &n)
 inline void destroy_prepared(const Node &n)
 {
     auto &v = unbox(n);
-    if (v.cache) {
-        v.cache->geom.reset();
-        v.cache->polygon.reset();
-        v.cache->prepared = false;
-    }
+    if (v.cache)
+        *v.cache = GeometryCache{};
 }
 inline Node set_coordinates(const Node &n, const std::vector<Position> &points,
                             size_t &offset, bool z)
 {
-    return transform_node(n, [&](Node &v) {
-        visit_points(v, [&](Position &p) {
-            p = points.at(offset++);
-            if (!z || !v.xyz)
-                p.z = 0;
-        });
-        v.xyz &= z;
-    });
+    Node result = n;
+    auto read = [&]() { return points.at(offset++); };
+    update_coordinates(result, assignment_mode(n, z), read);
+    return result;
 }
 inline std::vector<Node> components(const Node &input, int mode, bool include_z)
 {

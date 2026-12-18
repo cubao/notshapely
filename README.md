@@ -24,7 +24,7 @@ assert f.geometry().contains(ns.Point(1, 1))
 assert ns.intersection(f, poly).equals(poly)
 ```
 
-以下操作同时提供模块函数和对象接口。Feature 自动取其几何，构造结果返回独立的 Mapbox 几何，不携带原 Feature 的属性。运算使用 XY，原始 XYZ 坐标保留。首次运算按需生成 Boost 表示，后续运算复用。替换坐标或几何后重新按需生成，单独修改属性不会清空几何缓存。
+以下操作同时提供模块函数和对象接口。Feature 自动取其几何，构造结果返回独立的 Mapbox 几何，不携带原 Feature 的属性。运算使用 XY，原始 XYZ 坐标保留。首次运算按需生成 Boost 表示。`area`、`length`、`bounds` 和 `centroid` 各自按需缓存结果，同一几何重复读取为 O(1)。每次读取质心都会返回独立的 Point。替换坐标、替换几何或调用 `destroy_prepared` 后按需重建缓存，单独修改属性会保留缓存。
 
 - 属性包括 area、length、bounds、centroid、convex_hull、envelope、is_empty、is_valid。
 - 方法包括 distance、intersects、disjoint、contains、within、covers、covered_by、equals、intersection、union、difference、symmetric_difference。
@@ -62,6 +62,28 @@ assert index.query([0, 0], [2, 3]) == {0}
 属性无参读取，传值修改并返回自身。读取的几何和属性是副本。as_numpy() 返回只读 float64 N×3 快照，二维坐标补零，复合几何按顺序展开。
 
 to_json()/from_json() 使用字符串，to_msgpack()/from_msgpack() 和 to_geobuf()/from_geobuf() 使用 bytes。文件 load()/dump() 支持 .json、.geojson、.mpk、.msgpack、.pbf 和 .geobuf。Geobuf 使用统一坐标维度，默认最多保留八位小数，数字 ID 沿用 pybind11-geobuf 的 int64 编码。LinearRing 作为多边形环使用，Geobuf 没有独立环类型。空间查询返回包围盒相交的要素序号。
+
+### 逐帧更新坐标
+
+Geometry、Feature 和 FeatureCollection 都支持以下对象方法。它们更新自身并返回 `self`，保留要素 ID、属性和集合结构。绝对位姿可以共用一份初始快照，避免逐帧累积变换。
+
+```python
+import numpy as np
+import notshapely as ns
+
+fc = ns.FeatureCollection([ns.Feature(ns.Point(1, 2, 3), {"name": "a"})])
+xyz = fc.as_numpy()
+for dx in (1, 2, 3):
+    T = np.eye(4)
+    T[0, 3] = dx
+    fc.set_coordinates(xyz @ T[:3, :3].T + T[:3, 3])
+    data = fc.to_geobuf(precision=3, only_xy=True)
+```
+
+- `obj.set_coordinates(a)` 按 `as_numpy()` 顺序写入有限的 N×2 或 N×3 坐标，列数决定 XY 或 XYZ。行数必须匹配，包含环的闭合点，调用方需保持首尾一致。全局 `ns.set_coordinates(obj, a)` 对单个对象返回副本，对普通二维几何沿用 Shapely 的规则，忽略第三列。
+- `obj.affine(T)` 和 `obj.transform(T)` 都将当前坐标作为齐次列向量左乘 4×4 矩阵，最后一行必须为 `[0, 0, 0, 1]`。连续调用会累积变换。
+- `obj.transform(lambda pt: pt + [1, 2, 3])` 逐点传入形状为 `(3,)` 的 NumPy 数组，返回三元向量。矩阵和回调都将 XY 的 Z 视为 0，生成非零 Z 时将该几何升为 XYZ。全局 `ns.transform` 仍使用数组回调。
+- `obj.custom_properties()` 读取当前层的扩展属性副本，`obj.custom_properties({"source": "gps"})` 替换整组扩展属性。Feature 的 `properties()` 和 `id()` 独立保存。JSON、MessagePack 和 Geobuf 均保留扩展属性。坐标更新不会重算用户提供的 `bbox`。读取完整要素请用 `from_json`，全局 `ns.from_geojson` 只取几何。
 
 ### Geobuf 精度和纯内存索引
 

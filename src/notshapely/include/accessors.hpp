@@ -16,23 +16,6 @@ inline int get_coordinate_dimension(const Node &n)
 {
     return get_type_id(n) < 0 ? -1 : has_z(n) ? 3 : 2;
 }
-template <class T, class F> void visit_points(T &value, F &&fn)
-{
-    using V = std::decay_t<T>;
-    if constexpr (std::is_same_v<V, Position>)
-        fn(value);
-    else if constexpr (std::is_same_v<V, Node>)
-        std::visit([&](auto &v) { visit_points(v, fn); }, value.data);
-    else if constexpr (!std::is_same_v<V, std::monostate>)
-        for (auto &v : value)
-            visit_points(v, fn);
-}
-inline size_t get_num_coordinates(const Node &n)
-{
-    size_t count = 0;
-    visit_points(unbox(n), [&](auto &) { ++count; });
-    return count;
-}
 inline int get_num_geometries(const Node &n)
 {
     auto &v = unbox(n);
@@ -67,13 +50,13 @@ inline int get_num_interior_rings(const Node &n)
 }
 template <class T> Node make_node(const T &v, bool z = false)
 {
-    constexpr auto name = std::is_same_v<T, Position>    ? "Point"
-                          : std::is_same_v<T, Line>      ? "LineString"
-                          : std::is_same_v<T, Ring>      ? "LinearRing"
-                          : std::is_same_v<T, Poly>      ? "Polygon"
-                          : std::is_same_v<T, MultiPt>   ? "MultiPoint"
-                          : std::is_same_v<T, MultiLine> ? "MultiLineString"
-                                                         : "MultiPolygon";
+    constexpr auto name = std::is_same_v<T, Position>    ? Kind::Point
+                          : std::is_same_v<T, Line>      ? Kind::LineString
+                          : std::is_same_v<T, Ring>      ? Kind::LinearRing
+                          : std::is_same_v<T, Poly>      ? Kind::Polygon
+                          : std::is_same_v<T, MultiPt>   ? Kind::MultiPoint
+                          : std::is_same_v<T, MultiLine> ? Kind::MultiLineString
+                                                         : Kind::MultiPolygon;
     auto n = op::output(name);
     n.data = v;
     n.xyz = z;

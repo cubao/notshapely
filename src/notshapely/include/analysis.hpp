@@ -129,7 +129,7 @@ inline Node line_interpolate_point(const Node &input, double d, bool normalized)
     if (d < 0)
         d += len;
     d = std::clamp(d, 0., len);
-    auto out = op::output("Point");
+    auto out = op::output(Kind::Point);
     bool done = false;
     linear_parts(input, [&](auto &l) {
         if (l.empty() || done)
@@ -268,7 +268,7 @@ inline Node simplify(const Node &n, double tol, bool preserve)
 inline Node point_on_surface(const Node &n)
 {
     if (is_empty(n))
-        return op::output("Point");
+        return op::output(Kind::Point);
     const op::Part *best = nullptr;
     for (auto &part : shape(n))
         if (!best || part.index() > best->index())
