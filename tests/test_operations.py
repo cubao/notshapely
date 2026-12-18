@@ -114,3 +114,65 @@ def test_collection_types():
     assert isinstance(c.convex_hull, ns.LineString)
     assert isinstance(ns.Point().difference(b), ns.Point)
     assert isinstance(square().intersection(square(2)), ns.LineString)
+
+
+def assert_measurements(obj, expected):
+    for name in ("area", "length", "bounds"):
+        value = getattr(expected, name)
+        assert getattr(obj, name) == pytest.approx(value, nan_ok=True)
+        assert getattr(ns, name)(obj) == pytest.approx(value, nan_ok=True)
+    for point in (obj.centroid, ns.centroid(obj)):
+        if expected.is_empty:
+            assert point.is_empty
+        else:
+            assert point.coordinates() == pytest.approx(expected.centroid.coords[0])
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "POINT EMPTY",
+        "LINESTRING (0 0, 3 4, 6 0)",
+        "POLYGON ((0 0, 4 0, 4 4, 0 4, 0 0), (1 1, 1 2, 2 2, 2 1, 1 1))",
+        "GEOMETRYCOLLECTION (POINT (10 9), POLYGON ((0 0, 4 0, 4 4, 0 0)))",
+    ],
+)
+def test_measurement_cache_snapshots(wkt):
+    f = ns.Feature(ns.from_wkt(wkt))
+    expected = sh.from_wkt(wkt)
+    snapshot = f.geometry()
+    assert_measurements(f, expected)
+    assert not ns.is_prepared(f)
+    ns.prepare(f)
+    f.properties({"new": 1}).id(7).custom_properties({"source": "test"})
+    assert ns.is_prepared(snapshot)
+    returned = f.centroid
+    returned.coordinates([99, 100])
+    assert_measurements(snapshot, expected)
+    assert_measurements(f, expected)
+    ns.destroy_prepared(snapshot)
+    assert not ns.is_prepared(f)
+    assert_measurements(f, expected)
+    f.geometry(ns.Point(-1, 2))
+    assert_measurements(f, sh.Point(-1, 2))
+    assert_measurements(snapshot, expected)
+
+
+@pytest.mark.parametrize("method", ["set_coordinates", "affine", "transform"])
+def test_measurements_after_coordinate_update(method):
+    before = "GEOMETRYCOLLECTION (POLYGON ((0 0, 2 0, 2 1, 0 1, 0 0)), POINT (3 1))"
+    after = "GEOMETRYCOLLECTION (POLYGON ((5 1, 9 1, 9 4, 5 4, 5 1)), POINT (11 4))"
+    f = ns.Feature(ns.from_wkt(before))
+    old = f.geometry()
+    ns.prepare(f)
+    assert_measurements(f, sh.from_wkt(before))
+    if method == "set_coordinates":
+        f.set_coordinates(ns.from_wkt(after).as_numpy()[:, :2])
+    elif method == "affine":
+        f.affine([[2, 0, 0, 5], [0, 3, 0, 1], [0, 0, 1, 0], [0, 0, 0, 1]])
+    else:
+        f.transform(lambda p: p * [2, 3, 1] + [5, 1, 0])
+    assert not ns.is_prepared(f)
+    assert ns.is_prepared(old)
+    assert_measurements(f, sh.from_wkt(after))
+    assert_measurements(old, sh.from_wkt(before))

@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cmath>
 #include <mapbox/geojson.hpp>
 #include <optional>
@@ -15,18 +16,21 @@ struct Codec
     int dim = 2;
     double scale = 1e6;
     std::optional<double> z_scale;
-    inline static const std::vector<std::string> types = {
-        "Point",   "MultiPoint",   "LineString",        "MultiLineString",
-        "Polygon", "MultiPolygon", "GeometryCollection"};
-    void write(W &w, const Json &j)
+    inline static constexpr Kind types[] = {Kind::Point,
+                                            Kind::MultiPoint,
+                                            Kind::LineString,
+                                            Kind::MultiLineString,
+                                            Kind::Polygon,
+                                            Kind::MultiPolygon,
+                                            Kind::GeometryCollection};
+    void write(W &w, const Node &node)
     {
-        auto t = j.at("type").as<std::string>();
-        std::vector<std::string> reserved = {"type"};
-        if (t == "FeatureCollection") {
-            reserved.push_back("features");
-            for (auto &f : j.at("features").array_range()) {
+        auto &j = node.fields;
+        auto t = node.kind;
+        if (t == Kind::FeatureCollection) {
+            for (auto &f : std::get<Node::Children>(node.data)) {
                 // protozero rolls back empty submessages, even on commit.
-                if (f.at("geometry").is_null()) {
+                if (std::get<Node::Children>(f.data).at(0).kind == Kind::Null) {
                     std::string payload;
                     W feature(payload);
                     write(feature, f);
@@ -37,11 +41,11 @@ struct Codec
                 write(sub, f);
                 sub.commit();
             }
-        } else if (t == "Feature") {
-            reserved = {"type", "geometry", "id", "properties"};
-            if (!j.at("geometry").is_null()) {
+        } else if (t == Kind::Feature) {
+            auto &geometry = std::get<Node::Children>(node.data).at(0);
+            if (geometry.kind != Kind::Null) {
                 W sub(w, 1);
-                write(sub, j.at("geometry"));
+                write(sub, geometry);
                 sub.commit();
             }
             if (j.contains("id") && !j.at("id").is_null()) {
@@ -52,23 +56,21 @@ struct Codec
                     w.add_int64(12, id.as<int64_t>());
             }
         } else {
-            auto k = std::find(types.begin(), types.end(), t) - types.begin();
-            if (k == 7)
+            auto k = std::find(std::begin(types), std::end(types), t) -
+                     std::begin(types);
+            if (k == std::size(types))
                 throw std::invalid_argument("Unsupported Geobuf geometry");
             w.add_uint32(1, k);
             if (k == 6) {
-                reserved.push_back("geometries");
-                for (auto &g : j.at("geometries").array_range()) {
+                for (auto &g : std::get<Node::Children>(node.data)) {
                     W sub(w, 4);
                     write(sub, g);
                     sub.commit();
                 }
             } else {
-                reserved.push_back("coordinates");
-                auto &a = j.at("coordinates");
                 std::vector<uint32_t> lengths;
                 std::vector<int64_t> coords;
-                auto line = [&](const Json &l, bool closed) {
+                auto line = [&](const auto &l, bool closed) {
                     size_t n = l.size();
                     if (closed && n) {
                         if (l[0] != l[n - 1])
@@ -78,10 +80,10 @@ struct Codec
                     if (k >= 3)
                         lengths.push_back(n);
                     int64_t prev[3] = {};
-                    for (size_t i = 0; i < n; i++)
+                    for (size_t i = 0; i < n; i++) {
+                        double point[] = {l[i].x, l[i].y, l[i].z};
                         for (int d = 0; d < dim; d++) {
-                            double v =
-                                d < int(l[i].size()) ? l[i][d].as<double>() : 0;
+                            double v = point[d];
                             if (d == 2 && z_scale)
                                 v = std::floor(v * *z_scale + 0.5) / *z_scale;
                             v *= scale;
@@ -92,24 +94,40 @@ struct Codec
                             coords.push_back(x - prev[d]);
                             prev[d] = x;
                         }
+                    }
                 };
-                if (k == 0) {
-                    Json l = array();
-                    if (!a.empty())
-                        l.push_back(a);
-                    line(l, false);
-                } else if (k < 3)
-                    line(a, false);
-                else if (k < 5) {
-                    for (auto &l : a.array_range())
-                        line(l, k == 4);
-                } else {
-                    lengths.push_back(a.size());
-                    for (auto &p : a.array_range()) {
+                switch (t) {
+                case Kind::Point:
+                    if (auto pt = std::get_if<Point>(&node.data))
+                        line(std::array<Point, 1>{*pt}, false);
+                    break;
+                case Kind::MultiPoint:
+                    line(std::get<g::multi_point<double>>(node.data), false);
+                    break;
+                case Kind::LineString:
+                    line(std::get<g::line_string<double>>(node.data), false);
+                    break;
+                case Kind::MultiLineString:
+                    for (auto &l :
+                         std::get<g::multi_line_string<double>>(node.data))
+                        line(l, false);
+                    break;
+                case Kind::Polygon:
+                    for (auto &l : std::get<g::polygon<double>>(node.data))
+                        line(l, true);
+                    break;
+                case Kind::MultiPolygon: {
+                    auto &polys = std::get<g::multi_polygon<double>>(node.data);
+                    lengths.push_back(polys.size());
+                    for (auto &p : polys) {
                         lengths.push_back(p.size());
-                        for (auto &l : p.array_range())
+                        for (auto &l : p)
                             line(l, true);
                     }
+                    break;
+                }
+                default:
+                    throw std::invalid_argument("Unsupported Geobuf geometry");
                 }
                 if (!lengths.empty())
                     w.add_packed_uint32(2, lengths.begin(), lengths.end());
@@ -123,8 +141,7 @@ struct Codec
             std::vector<uint32_t> pairs;
             for (auto &it : obj.object_range()) {
                 auto key = std::string(it.key());
-                if (tag == 15 && std::find(reserved.begin(), reserved.end(),
-                                           key) != reserved.end())
+                if (tag == 15 && node.reserved(key))
                     continue;
                 auto pos =
                     std::find(keys.begin(), keys.end(), key) - keys.begin();
@@ -150,7 +167,7 @@ struct Codec
             if (!pairs.empty())
                 w.add_packed_uint32(tag, pairs.begin(), pairs.end());
         };
-        if (t == "Feature" && j.contains("properties") &&
+        if (t == Kind::Feature && j.contains("properties") &&
             !j.at("properties").is_null())
             props(j.at("properties"), 14);
         props(j, 15);
@@ -158,6 +175,13 @@ struct Codec
     std::string encode(const Json &j, int dimensions, int precision = 8,
                        std::optional<int> round_z = {})
     {
+        return encode(Node(j), dimensions, precision, round_z);
+    }
+    std::string encode(const Node &node, int dimensions, int precision = 8,
+                       std::optional<int> round_z = {})
+    {
+        if (dimensions != 2 && dimensions != 3)
+            throw std::invalid_argument("Invalid Geobuf dimension");
         if (precision < 0 || precision > 18 ||
             (round_z && (*round_z < -18 || *round_z > 18)))
             throw std::invalid_argument("Invalid Geobuf precision");
@@ -170,47 +194,32 @@ struct Codec
         int digits = 0;
         // Analyze coordinates only. Numbers in properties must not affect
         // precision.
-        auto analyze = [&](auto &&self, const Json &v) -> void {
-            if (digits == precision || v.is_null())
+        visit_points(node, [&](const Point &p) {
+            if (digits == precision)
                 return;
-            if (v.is_object()) {
-                auto type = v.at("type").as<std::string>();
-                self(self,
-                     v.at(type == "FeatureCollection"    ? "features"
-                          : type == "Feature"            ? "geometry"
-                          : type == "GeometryCollection" ? "geometries"
-                                                         : "coordinates"));
-            } else if (v.is_array() && !v.empty()) {
-                if (v[0].is_number()) {
-                    for (size_t i = 0; i < std::min<size_t>(dim, v.size());
-                         ++i) {
-                        double x = v[i].as<double>();
-                        while (digits < precision &&
-                               std::floor(x * scale + 0.5) / scale != x) {
-                            scale *= 10;
-                            ++digits;
-                        }
-                    }
-                } else
-                    for (auto &child : v.array_range()) {
-                        self(self, child);
-                        if (digits == precision)
-                            break;
-                    }
+            double point[] = {p.x, p.y, p.z};
+            for (int i = 0; i < dim; ++i) {
+                double x = point[i];
+                while (digits < precision &&
+                       std::floor(x * scale + 0.5) / scale != x) {
+                    scale *= 10;
+                    ++digits;
+                }
             }
-        };
-        analyze(analyze, j);
-        auto t = j.at("type").as<std::string>();
+        });
+        int tag = node.kind == Kind::FeatureCollection ? 4
+                  : node.kind == Kind::Feature         ? 5
+                                                       : 6;
         std::string body, head;
         {
             W w(body);
-            W sub(w, t == "FeatureCollection" ? 4 : t == "Feature" ? 5 : 6);
-            write(sub, j);
+            W sub(w, tag);
+            write(sub, node);
             sub.commit();
         }
         if (body.empty()) {
             W w(body);
-            w.add_bytes(t == "FeatureCollection" ? 4 : 5, "", 0);
+            w.add_bytes(tag, "", 0);
         }
         W h(head);
         for (auto &k : keys)
@@ -298,12 +307,16 @@ struct Codec
             } else
                 r.skip();
         }
+        if (kind != 4 && kind != 5 && k >= std::size(types))
+            throw std::invalid_argument("Unknown Geobuf geometry");
+        result.kind = kind == 4   ? Kind::FeatureCollection
+                      : kind == 5 ? Kind::Feature
+                                  : types[k];
+        j["type"] = kinds[int(result.kind)];
         if (kind == 4) {
-            j["type"] = "FeatureCollection";
             j["features"] = array();
             result.data = std::move(children);
         } else if (kind == 5) {
-            j["type"] = "Feature";
             j["properties"] = std::move(props);
             if (children.empty())
                 children.emplace_back(Json::null());
@@ -311,11 +324,9 @@ struct Codec
                 throw std::invalid_argument("Multiple geometries in Feature");
             result.data = std::move(children);
         } else if (k == 6) {
-            j["type"] = types.at(k);
             j["geometries"] = array();
             result.data = std::move(children);
         } else {
-            j["type"] = types.at(k);
             j["coordinates"] = array();
             result.xyz = dim == 3;
             size_t i = 0, b = 0;

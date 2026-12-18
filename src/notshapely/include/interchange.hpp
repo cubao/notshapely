@@ -446,7 +446,7 @@ inline std::string to_wkb(const Node &n, int dim = 3, int order = -1,
 inline Node from_geojson(const std::string &s)
 {
     Node n(Json::parse(s));
-    if (n.fields.contains("features")) {
+    if (n.kind == Kind::FeatureCollection) {
         auto c = op::collection();
         auto &v = std::get<Node::Children>(c.data);
         for (auto &f : std::get<Node::Children>(n.data))
@@ -459,7 +459,7 @@ inline Node from_geojson(const std::string &s)
 inline std::string to_geojson(const Node &n)
 {
     auto j = unbox(n).value();
-    if (j.at("type") == "LinearRing")
+    if (unbox(n).kind == Kind::LinearRing)
         j["type"] = "LineString";
     return j.to_string();
 }

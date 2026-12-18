@@ -121,7 +121,7 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 
 - `as_numpy()` 返回只读 float64 N×3 快照，二维数据补零，复合对象按顺序展开。需要可写数组时用 `.copy()`。需要保留分段和环时用 ragged array 的 offsets。
 - `get_coordinates` 默认返回 N×2。指定 `include_z=True` 时缺失 Z 填 NaN，`return_index=True` 可追踪来源。保留 Z 做变换时也要显式传 `include_z=True`。
-- `set_coordinates` 对单个几何返回新对象，对 NumPy 对象数组可能原地替换元素。要保留原数组，先复制数组。直接设置支持该接口的对象可用 `line.coordinates(new_coords)`。
+- `set_coordinates` 对单个几何返回新对象，对 NumPy 对象数组可能原地替换元素。要保留原数组，先复制数组。Geometry、Feature 和 FeatureCollection 都可用 `obj.set_coordinates(xy_or_xyz)` 按快照顺序更新自身。行数需匹配，包含环的闭合点。
 - `contains_xy` 对面排除边界，`intersects_xy` 包含边界。重复查询同一多边形时复用边缓存。可用 `prepare` 预热、`is_prepared` 检查、`destroy_prepared` 清除。本库的缓存实现与 GEOS 有别。
 - `None` 表示缺失，`ns.Point()` 表示空点。分别用 `is_missing` 和 `is_empty` 检查。读取空点坐标会抛出 ValueError。解析无效 WKT/WKB 时默认抛错，可用 `on_invalid="ignore"` 返回 None。
 
@@ -192,7 +192,8 @@ assert index.decode_feature_of_id("7").properties()["name"] == "A"
 | `gb.Decoder().decode(data)` 返回 JSON 文本 | `ns.Decoder().decode(data)` 和 `decode_to_geojson(data)` 返回对象。需要文本再调用 `.to_json()`。已知类型时可用 `ns.Feature().from_geobuf(data)` |
 | `as_numpy()` 可写视图和 `to_numpy()` 副本 | 统一为只读 `as_numpy()` 快照。可写副本用 `.copy()`，编辑后显式写回，或用 `set_coordinates` |
 | `fc.append(f)`、`fc.extend(items)` 等容器方法 | 用列表批量构造 `ns.FeatureCollection(items)`，或读取 `items = fc.features()`，编辑列表后调用 `fc.features(items)` |
-| `feature.bbox()`、平移和缩放等对象方法 | 外包框用 `feature.bounds`，坐标运算用 `ns.transform(feature, fn)`，需要保留属性时把新几何写回 Feature |
+| `feature.bbox()`、平移和缩放等对象方法 | 外包框用 `feature.bounds`。用 `feature.affine(T)` 左乘 4×4 仿射矩阵，或用 `feature.transform(fn)` 逐点变换三元向量，两者均更新自身并保留属性 |
+| `obj.custom_properties()` | 同名方法读取扩展属性副本，传字典整体替换。Geometry、Feature 和 FeatureCollection 各自保存，独立于要素的 `properties()` |
 | `gb.GeobufIndex.indexing(src, dst)`、`mmap_init(idx, src)` | 文件路径顺序一致。还可直接用 `ns.GeobufIndex.indexing(data)` 生成 bytes，再用 `init(idx, data)` 完成纯内存读取 |
 | 自定义 `feature_id`、`packed_rtree` 选项，`decode_header`、`decode_non_features`、投影工具等 | 未逐项提供同名接口。索引优先取要素 ID，缺少时按属性 id、feature_id、fid 查找。需要自定义键时先显式设置 `f.id(value)` |
 

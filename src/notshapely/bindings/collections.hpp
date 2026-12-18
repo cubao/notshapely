@@ -53,7 +53,7 @@ inline nb::object coordinates(nb::handle x, bool z, bool index)
                         self(self, c);
                     return;
                 }
-                ns::visit_points(v, [&](auto &pt) {
+                visit_points(v, [&](auto &pt) {
                     auto out = buf.data() + dim * k++;
                     out[0] = pt.x;
                     out[1] = pt.y;
@@ -63,7 +63,7 @@ inline nb::object coordinates(nb::handle x, bool z, bool index)
                         ids.push_back(i);
                 });
             };
-            gather(gather, unbox(*p));
+            gather(gather, *p);
         }
     if (index)
         return nb::make_tuple(data, np.attr("asarray")(nb::cast(ids), "intp"));
@@ -79,18 +79,15 @@ inline nb::object assign_coords(nb::object x, nb::object coords)
         buf.shape(0) != ns::count_coordinates(input.values) ||
         (buf.shape(1) != 2 && buf.shape(1) != 3))
         throw nb::value_error("Invalid coordinate shape");
-    std::vector<Position> pts;
-    size_t dim = buf.shape(1);
-    for (size_t i = 0; i < buf.shape(0); ++i) {
-        auto p = buf.data() + dim * i;
-        pts.emplace_back(p[0], p[1], dim == 3 ? p[2] : 0);
-    }
-    size_t offset = 0;
+    const double *src = buf.data();
     auto out = batch::apply<Node>(input.array, [&](size_t i) -> nb::object {
         auto p = input.values.at(i);
         if (!p)
             return nb::none();
-        return wrap(ns::set_coordinates(*p, pts, offset, dim == 3));
+        Node result = *p;
+        assign_buffer(result, src, buf.shape(1),
+                      assignment_mode(*p, buf.shape(1) == 3));
+        return wrap(std::move(result));
     });
     if (nb::isinstance(x, np.attr("ndarray"))) {
         x[nb::ellipsis()] = out;

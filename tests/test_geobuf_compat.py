@@ -106,3 +106,19 @@ def test_encoder_dict():
     assert encoder.round_z() == 1
     assert not encoder.only_xy()
     assert encoder.encode(g.to_dict()) == g.to_geobuf(precision=3, round_z=1)
+
+
+def test_custom_properties_with_legacy():
+    legacy = pytest.importorskip("pybind11_geobuf")
+    point = ns.Point(1, 2, 3).custom_properties({"extra": [1, False, "hi"]})
+    feature = (
+        ns.Feature(point, {"name": "local"})
+        .id(7)
+        .custom_properties({"info": {"a": 3}, "name": "extra"})
+    )
+    fc = ns.FeatureCollection([feature]).custom_properties({"source": "other"})
+    for obj in (point, feature, fc):
+        expected = obj.to_dict()
+        data = legacy.Encoder().encode(expected)
+        assert ns.GeoJSON().from_geobuf(data).to_dict() == expected
+        assert json.loads(legacy.Decoder().decode(obj.to_geobuf())) == expected
