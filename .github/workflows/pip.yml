@@ -28,7 +28,7 @@ jobs:
       # Shapely 2.2 requires Python 3.11. Check the installed package and
       # tutorial on 3.9 with the older Shapely API used by the examples.
       - run: python -m pip install . pytest shapely==2.0.7
-      - run: python -m pytest -q tests/test_core.py tests/test_extras.py tests/test_typing.py tests/test_tutorial.py tests/test_geobuf_compat.py tests/test_collections.py
+      - run: python -m pytest -q tests/test_core.py tests/test_extras.py tests/test_typing.py tests/test_tutorial.py tests/test_geobuf_compat.py tests/test_collections.py tests/test_polyline.py
 
   test:
     runs-on: ${{ matrix.os }}

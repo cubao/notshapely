@@ -90,6 +90,36 @@ def scalar(lib, size):
             measure("from_" + fmt, size, lib, decode)
 
 
+def shared_text(lib, size):
+    # Reuse identical text across implementations regardless of output defaults.
+    t = np.arange(size) * 2 * np.pi / size
+    polygon = s.Polygon(np.column_stack([np.cos(t), np.sin(t)]))
+    wkt = s.to_wkt(polygon, rounding_precision=15)
+    geojson = s.to_geojson(polygon)
+    options = {"crs": None} if lib is g else {}
+
+    def read_wkt():
+        return lib.from_wkt(wkt)
+
+    def read_geojson():
+        return lib.from_geojson(geojson, **options)
+
+    for name, read in [("from_wkt", read_wkt), ("from_geojson", read_geojson)]:
+        np.testing.assert_allclose(read().area, polygon.area, rtol=1e-12)
+        measure("shared." + name, size, lib, read)
+    if lib is n:
+        # A leading foreign member selects the ordered JSON DOM reader.
+        ordered = '{"tag":0.125,' + geojson[1:]
+
+        def read_ordered():
+            return n.GeoJSON().from_json(ordered)
+
+        obj = read_ordered()
+        assert obj.custom_properties()["tag"] == 0.125
+        np.testing.assert_allclose(obj.area, polygon.area, rtol=1e-12)
+        measure("ordered.from_json", size, n, read_ordered)
+
+
 def line(lib, size):
     pts = [(i * 0.001, 0.0) for i in range(size)]
     data = s.LineString(pts).wkb
@@ -288,6 +318,7 @@ if __name__ == "__main__":
         (bent, [4096, 65536]),
         (jumps, [4096, 65536]),
         (scalar, [4, 64, 1024, 4096, 65536]),
+        (shared_text, [4, 4096, 65536]),
         (line, [16, 256, 4096, 65536]),
         (batch, [1, 100, 1000, 10000, 100000]),
         (route, [256, 4096, 65536]),

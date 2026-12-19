@@ -13,7 +13,7 @@ test: build
 package:
 	uv build
 install: package .venv/bin/python
-	uv pip install --reinstall-package notshapely dist/notshapely-0.2.0-*.whl
+	uv pip install --reinstall-package notshapely dist/notshapely-0.3.0-*.whl
 format: lint
 lint:
 	uvx pre-commit run --all-files

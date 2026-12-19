@@ -143,7 +143,7 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 ## 开发与验证
 
-运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。源码包内置 Boost.Geometry 及其所需的 Boost 1.93.0 头文件。从源码构建和安装 wheel 都无需另装 Boost。
+运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。源码包内置 Boost.Geometry 及其所需的 Boost 1.93.0 头文件，并使用随包提供的 fast_float 9.0.1 解析 WKT 和 JSON 浮点数。
 
 用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
 
@@ -157,7 +157,7 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 Linux x86-64 的 CPython 3.9–3.13 另提供 manylinux2014（glibc 2.17 及以上）包，适用于 Ubuntu 16.04 上另行安装的受支持 Python。建议用 `python -m pip install --only-binary=:all: notshapely` 安装，让 pip 选取兼容的 NumPy wheel，避免在旧系统上编译 NumPy。CPython 3.14 的 NumPy 官方 x86-64 wheel 要求 glibc 2.27 及以上。
 
-C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
+C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyline.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
 
 ## 开发参考仓库
 
@@ -170,4 +170,6 @@ C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geo
 - ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
 - ../pybind11-jsoncons/ 提供 Python 值转换参考。
 - ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
+- ../fast_float/ 提供 WKT 和 JSON 的浮点数解析头文件。
+- ../pkgs/gometry/ 提供平面几何及 Google Polyline 的接口和行为参考。
 - ../eigen-core-amalgamate/ 提供合并后的 Eigen 头文件。

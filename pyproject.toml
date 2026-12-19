@@ -3,7 +3,7 @@ requires=["scikit-build-core>=0.10","nanobind>=2.10"]
 build-backend="scikit_build_core.build"
 [project]
 name="notshapely"
-version="0.2.0"
+version="0.3.0"
 requires-python=">=3.9"
 dependencies=["numpy"]
 readme="README.md"
