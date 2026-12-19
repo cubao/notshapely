@@ -1,6 +1,6 @@
 # 平面几何对标与优化建议
 
-本文记录首次对标的基线，保留当时的实现说明和原始数据。后续改动、优化前后配对复测和适用范围见[平面几何优化复测](gometry-optimization.md)。
+本文记录首次对标的基线，保留当时的实现说明和原始数据。后续结果见[平面几何优化复测](gometry-optimization.md)和 [0.3.0 最终对比](gometry-0.3.0.md)。
 
 在 Apple M3、macOS arm64、Python 3.12.10、NumPy 2.5.5 上比较 notshapely 0.2.0（6f564ea）、gometry 4.0.0、Shapely 2.2.0 和 polyline-rs 3.0.2。后两种 Rust 包使用发行 wheel，源码参考 ../pkgs 的 bcc3291a8，版本一致，未证明 wheel 与这一提交逐字节对应。只比较无 CRS 的平面 XY。Polyline 独立测试。
 

@@ -7,7 +7,7 @@
 - `make test` 构建扩展并运行 pytest。安装 pybind11-geobuf 后还会运行跨库索引测试。
 - `tests/test_coverage.py::test_api_inventory` 检查 Shapely 顶层由 inspect.isfunction 识别、名称不以下划线开头的 143 个函数是否均有同名可调用入口。这项检查只统计名称，未验证所有参数、返回类型或行为。
 - `make benchmark` 对照 Shapely 的标量运算、数组、STRtree、WKB 与线性参考。输出为本机 7 轮中位数，单位为微秒。面积冷热对照排除构造时间。
-- `make benchmark_gometry` 安装可选的 gometry 和 polyline-rs，运行[平面接口对照](gometry-comparison.md)和[优化复测](gometry-optimization.md)中的项目。线性参考分开测量首次、第二次和重复投影。
+- `make benchmark_gometry` 安装可选的 gometry 和 polyline-rs，验证[平面接口](gometry-comparison.md)和 Polyline 互读。线性参考分开测量首次、第二次和重复投影。详见[平面优化复测](gometry-optimization.md)和 [0.3.0 最终对比](gometry-0.3.0.md)。
 - 不要求顶点起点、环方向、分块顺序、等距候选顺序一致。按接口分别使用拓扑相等、数值误差、类型、索引和字节级断言。
 
 ## 上游用例迁移

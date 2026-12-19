@@ -1,6 +1,8 @@
 # 平面几何优化复测
 
-以 [0704595 的对标记录](gometry-comparison.md)为基线。参考 `../pkgs/gometry` 的平面实现，在本库的 Mapbox 容器、Boost.Geometry 和 nanobind 上实现。没有导入 Rust 源码或增加运行时依赖。几何计算仍使用 XY，不做 CRS 转换。
+本文记录 `9a1bc6d` 的平面优化，以 [0704595 的对标记录](gometry-comparison.md)为基线。加入 fast_float 和 Polyline 后的数据见 [0.3.0 最终对比](gometry-0.3.0.md)。
+
+参考 `../pkgs/gometry` 的平面实现，在本库的 Mapbox 容器、Boost.Geometry 和 nanobind 上实现。没有导入 Rust 源码或增加运行时依赖。几何计算仍使用 XY，不做 CRS 转换。
 
 ## 复测方法
 
