@@ -21,3 +21,12 @@ lint_install:
 	uvx pre-commit install --install-hooks
 clean:
 	rm -rf build dist
+
+.PHONY: benchmark_gometry
+benchmark_gometry: build
+	uv pip install shapely==2.2.0 gometry==4.0.0 polyline-rs==3.0.2
+	.venv/bin/python -m pytest -q tests/test_gometry.py
+	RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/compare_gometry.py
+	@for lib in notshapely gometry shapely; do \
+		RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/geometry_memory.py $$lib >&2 || exit 1; \
+	done
