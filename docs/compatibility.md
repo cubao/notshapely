@@ -25,6 +25,7 @@
 | 构造、类型、坐标及环 | points、box、get_point、get_geometry、force_3d、orient_polygons | test_accessors、test_collections |
 | 广播与归约 | distance、contains、union_all、intersection_all、total_bounds | test_accessors、test_operations、test_collections |
 | 格式与变换 | from_wkt、to_wkb、from_geojson、to_ragged_array、transform、transform_coordseq | test_interchange、test_ragged |
+| Google Polyline 扩展 | from_polyline、to_polyline、geometry.to_polyline | test_polyline、test_gometry |
 | 谓词与测量 | relate、crosses、touches、minimum_clearance、shortest_line | test_analysis、test_metrics |
 | 构造运算 | buffer、segmentize、simplify、minimum_rotated_rectangle、maximum_inscribed_circle | test_analysis、test_metrics、test_editing |
 | 线网与剖分 | node、polygonize_full、split、make_valid、delaunay_triangles、voronoi_polygons | test_linework、test_triangles |

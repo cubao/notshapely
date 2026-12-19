@@ -92,10 +92,33 @@ assert ns.FeatureCollection().from_json(fc.to_json())[0].properties() == props
 | 纯几何 | `g.wkt`、`g.wkb`、`g.wkb_hex` | `ns.from_wkt(text)`、`ns.from_wkb(data)` |
 | Geo Interface 几何字典 | `ns.mapping(g)` | `ns.shape(obj)` |
 | GeoJSON 几何文本 | `ns.to_geojson(g)` | `ns.from_geojson(text)` |
+| Google Polyline | `ns.to_polyline(g, precision=5)` | `ns.from_polyline(text, precision=5)` |
 | 含属性和 ID 的完整对象 | `f.to_dict()`、`f.to_json()` | `ns.GeoJSON(d)`、`ns.Feature().from_json(text)` |
 | MessagePack 或 Geobuf 字节 | `fc.to_msgpack()`、`fc.to_geobuf()` | `ns.FeatureCollection().from_msgpack(data)`、`ns.FeatureCollection().from_geobuf(data)` |
 
 **保留属性时使用对象的序列化方法。** `ns.to_geojson(feature)`、`ns.mapping(feature)` 和 WKT/WKB 只输出几何。类型未知可用 `ns.GeoJSON()` 接收。文件方法 `obj.dump(path)`、`ns.GeoJSON().load(path)` 根据 .json、.geojson、.mpk、.msgpack、.pbf 或 .geobuf 选择格式。
+
+### Google Polyline
+
+输入为 Point、LineString 或包含它们的 Feature。坐标按本库习惯传入 X、Y，标准二维串按 Y、X 写入差值。经纬度数据中 X 为经度，Y 为纬度。本库不做坐标转换或经纬度范围校验。空点和空线都编码为空串。解码空串得到空 LineString，单个坐标得到 Point，其余得到 LineString。
+
+```python
+import notshapely as ns
+
+line = ns.LineString([(-120.2, 38.5), (-120.95, 40.7), (-126.453, 43.252)])
+encoded = ns.to_polyline(line)
+assert encoded == "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+assert ns.from_polyline(encoded).coordinates() == line.coordinates()
+
+route = ns.Feature(ns.LineString([(121.473701, 31.230401, 4.25), (121.474, 31.231, -2.5)]))
+options = dict(precision=6, z_precision=2)
+text = route.to_polyline(**options)
+assert ns.from_polyline(text, **options).coordinates() == route.geometry().coordinates()
+```
+
+- `precision` 控制 X、Y 的小数位数，默认 5。默认不编码 Z。指定 `z_precision` 时，非空输入必须有 Z，各点依次写入 Y、X、Z 的差值。Z 保留输入单位。这是本库的三维扩展，Google 和 gometry 互操作使用二维模式。
+- 两项精度均可设为 0 到 11 的整数。先乘以 10 的相应次幂，再舍入到最近整数，正好一半时向正无穷舍入。精度为 0 时，-0.5 取 0，0.5 取 1。量化会损失精度，缩放后的值超过双精度能连续表示的整数范围时，相邻量化值可能无法区分。
+- 字符串不携带版本、维度或精度。解码时要传入相同的参数，参数不匹配有时也能解出坐标。编码拒绝非有限值和超出 int64 范围的缩放值或差值。非法字符、截断、超长分组和累加溢出会触发 `ValueError`。
 
 ## 4. 坐标、数组和批量运算
 
@@ -222,6 +245,7 @@ assert json.loads(gb.Decoder().decode(wire)) == point.to_dict()
 | 任务 | 入口 |
 | --- | --- |
 | 创建几何 | Point、LineString、LinearRing、Polygon、MultiPoint、MultiLineString、MultiPolygon、GeometryCollection、box |
+| 几何格式 | from_wkt、to_wkt、from_wkb、to_wkb、from_geojson、to_geojson、from_polyline、to_polyline |
 | 批量构造 | points、linestrings、linearrings、polygons、multipoints、multilinestrings、multipolygons、geometrycollections、empty |
 | 类型和维度 | GeometryType、geom_type、get_type_id、get_dimensions、get_coordinate_dimension、is_geometry、is_valid_input、has_z、has_m、get_x、get_y、get_z、get_m |
 | 遍历组成部分 | get_geometry、get_num_geometries、get_parts、extract_unique_points、get_point、get_num_points、get_segments、get_rings、get_exterior_ring、get_interior_ring、get_num_interior_rings、get_num_coordinates、count_coordinates |

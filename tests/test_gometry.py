@@ -88,6 +88,7 @@ def test_polyline(precision):
         assert encoded == "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
     if precision == 0:
         assert g.from_wkt("LINESTRING (-0.5 0,1 2)").to_polyline(precision=0) == "??CA"
+        assert n.from_wkt("LINESTRING (-0.5 0,1 2)").to_polyline(precision=0) == "??CA"
         assert r.encode([(-0.5, 0), (1, 2)], precision=0) == "?@CC"
     assert (
         g.from_wkt("LINESTRING (-120.2 38.5,-120.95 40.7,-126.453 43.252)").to_polyline(
@@ -99,6 +100,35 @@ def test_polyline(precision):
         g.from_polyline(encoded, precision=precision).coords,
         r.decode(encoded, precision=precision),
     )
+    assert n.LineString(points).to_polyline(precision=precision) == encoded
+    np.testing.assert_array_equal(
+        n.get_coordinates(n.from_polyline(encoded, precision=precision)),
+        g.from_polyline(encoded, precision=precision).coords,
+    )
+
+
+@pytest.mark.parametrize("precision", range(12))
+def test_polyline_both_directions(precision):
+    xy = np.random.default_rng(119).uniform([-180, -90], [180, 90], (512, 2))
+    step = 10.0**-precision
+    xy[:4] = [[-180, -90], [180, 90], [180, 90], [-0.5 * step, 0.5 * step]]
+    for wkt in [
+        "POINT EMPTY",
+        "LINESTRING EMPTY",
+        "POINT (-122.4194 37.7749)",
+        "LINESTRING (0 0,0 0,0 0)",
+        "LINESTRING (" + ",".join(f"{x} {y}" for x, y in xy) + ")",
+    ]:
+        ours, theirs = n.from_wkt(wkt), g.from_wkt(wkt)
+        encoded_n = ours.to_polyline(precision=precision)
+        encoded_g = theirs.to_polyline(precision=precision)
+        assert encoded_n == encoded_g
+        read_g = g.from_polyline(encoded_n, precision=precision)
+        read_n = n.from_polyline(encoded_g, precision=precision)
+        assert read_n.geom_type == read_g.geometry_type
+        np.testing.assert_array_equal(n.get_coordinates(read_n), read_g.coords)
+        assert read_g.to_polyline(precision=precision) == encoded_n
+        assert n.to_polyline(read_n, precision=precision) == encoded_g
 
 
 def test_constructive_options():

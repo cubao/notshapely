@@ -117,19 +117,50 @@ def line(lib, size):
         if label == "locate":
             measure("locate.second", size, lib, fn, lambda: (reset(), locate()))
         measure(label, size, lib, fn)
-    if lib is g:
+    if lib is g or (lib is n and hasattr(n, "from_polyline")):
         payload = r.encode(pts)
         assert obj.to_polyline() == payload
-        for mod, encode, decode in [
-            (g, obj.to_polyline, g.from_polyline),
-            (r, lambda: r.encode(pts), r.decode),
-        ]:
-            result = decode(payload)
-            np.testing.assert_allclose(
-                result.coords if mod is g else result, pts, atol=1e-10
-            )
-            measure("encode", size, mod, encode)
-            measure("decode", size, mod, lambda: decode(payload))
+        result = lib.from_polyline(payload)
+        np.testing.assert_allclose(
+            result.coords if lib is g else n.get_coordinates(result), pts, atol=1e-10
+        )
+        measure("encode", size, lib, obj.to_polyline)
+        measure("decode", size, lib, lambda: lib.from_polyline(payload))
+        if lib is g:
+            np.testing.assert_allclose(r.decode(payload), pts, atol=1e-10)
+            measure("encode", size, r, lambda: r.encode(pts))
+            measure("decode", size, r, lambda: r.decode(payload))
+
+
+def route(lib, size):
+    # Older notshapely baselines and Shapely have no polyline codec.
+    if not hasattr(lib, "from_polyline"):
+        return
+    steps = np.random.default_rng(42).integers(-100, 101, size=(size, 3))
+    xyz = steps.cumsum(axis=0) / np.array([1e6, 1e6, 100])
+    xy = xyz[:, :2]
+    line = lib.from_wkb(s.LineString(xy).wkb)
+    payload = line.to_polyline(precision=6)
+    assert payload == r.encode(xy.tolist(), precision=6)
+    decoded = lib.from_polyline(payload, precision=6)
+    np.testing.assert_array_equal(
+        decoded.coords if lib is g else n.get_coordinates(decoded), xy
+    )
+    measure("route.encode", size, lib, lambda: line.to_polyline(precision=6))
+    measure("route.decode", size, lib, lambda: lib.from_polyline(payload, precision=6))
+    if lib is g:
+        points = xy.tolist()
+        # polyline-rs multiplies by 1e-6 instead of dividing by 1e6.
+        np.testing.assert_array_max_ulp(r.decode(payload, precision=6), xy, maxulp=1)
+        measure("route.encode", size, r, lambda: r.encode(points, precision=6))
+        measure("route.decode", size, r, lambda: r.decode(payload, precision=6))
+    else:
+        line3 = n.from_wkb(s.LineString(xyz).wkb)
+        opts = dict(precision=6, z_precision=2)
+        encoded = line3.to_polyline(**opts)
+        np.testing.assert_array_equal(n.from_polyline(encoded, **opts).as_numpy(), xyz)
+        measure("route.encode_xyz", size, n, lambda: line3.to_polyline(**opts))
+        measure("route.decode_xyz", size, n, lambda: n.from_polyline(encoded, **opts))
 
 
 def batch(lib, size):
@@ -259,6 +290,7 @@ if __name__ == "__main__":
         (scalar, [4, 64, 1024, 4096, 65536]),
         (line, [16, 256, 4096, 65536]),
         (batch, [1, 100, 1000, 10000, 100000]),
+        (route, [256, 4096, 65536]),
     ]:
         for size in sizes:
             for lib in (n, g, s):

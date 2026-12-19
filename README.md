@@ -42,6 +42,21 @@ assert tree.query(region, predicate="contains").tolist() == [0, 1]
 assert ns.from_wkb(region.wkb).equals(region)
 ```
 
+## Google Polyline
+
+`ns.to_polyline` 和 `g.to_polyline()` 接受 Point、LineString 或包装它们的 Feature。默认按 Google 二维格式输出，`precision` 默认为 5。需要保留 Z 时，编解码两端都要提供 `z_precision`。两种精度分别取 0 到 11 的整数。
+
+```python
+import notshapely as ns
+
+line = ns.LineString([(121.473701, 31.230401, 4.25), (121.474, 31.231, -2.5)])
+options = dict(precision=6, z_precision=2)
+text = line.to_polyline(**options)
+assert ns.from_polyline(text, **options).coordinates() == line.coordinates()
+```
+
+二维串按 Y、X 顺序写入。三维串使用本库的 Y、X、Z 扩展，只能与约定相同的解码器互读。串中不记录维度、精度或 CRS。详见[使用教程](src/notshapely/tutorial.md#google-polyline)。
+
 ## GeoJSON 与 Geobuf
 
 ```python

@@ -1,9 +1,49 @@
 #pragma once
 #include <interchange.hpp>
+#include <nanobind/stl/string_view.h>
+#include <nanobind/stl/variant.h>
+#include <polyline.hpp>
 namespace binding
 {
+inline int polyline_digits(nb::int_ value)
+{
+    if (nb::isinstance<nb::bool_>(value))
+        throw nb::type_error("Expected an integer polyline precision");
+    int digits;
+    if (!nb::try_cast(value, digits))
+        throw nb::value_error("Invalid polyline precision");
+    return digits;
+}
+inline std::optional<int> polyline_z(const std::optional<nb::int_> &value)
+{
+    if (value)
+        return polyline_digits(*value);
+    return {};
+}
 inline void bind_io(nb::module_ &m, nb::class_<GeoJSON> &base)
 {
+    auto encode = [](const GeoJSON &g, nb::int_ precision,
+                     const std::optional<nb::int_> &z) {
+        return ns::to_polyline(g.node, polyline_digits(precision),
+                               polyline_z(z));
+    };
+    m.def("to_polyline", encode, "geometry"_a, nb::kw_only(), "precision"_a = 5,
+          "z_precision"_a = nb::none());
+    base.def("to_polyline", encode, nb::kw_only(), "precision"_a = 5,
+             "z_precision"_a = nb::none());
+    m.def(
+        "from_polyline",
+        [](std::string_view data, nb::int_ precision,
+           const std::optional<nb::int_> &z)
+            -> std::variant<Typed<2>, Typed<4>> {
+            auto n = ns::from_polyline(data, polyline_digits(precision),
+                                       polyline_z(z));
+            if (n.kind == Kind::Point)
+                return Typed<2>(std::move(n));
+            return Typed<4>(std::move(n));
+        },
+        "data"_a, nb::kw_only(), "precision"_a = 5,
+        "z_precision"_a = nb::none());
     base.def_prop_ro("wkt",
                      [](const GeoJSON &g) { return ns::to_wkt(g.node, -1); });
     base.def_prop_ro(

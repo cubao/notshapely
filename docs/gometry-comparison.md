@@ -78,10 +78,12 @@
 4. **优化首次计算和 I/O。** operations.hpp 在首次 area 时构建 planar_cache，随后直接复用面积和长度。按本次测量，同一个大面约第六次面积查询开始抵消相对 gometry 的首次成本。考虑从 Mapbox XY 直接累计，避免仅求面积就生成完整 Boost 几何，需验证孔洞方向和数值精度。大面 WKB 解析约慢 26 倍，先分离读字节、容器分配和构造成本，再评估预分配与连续读写。不要将 WKT 默认格式差异归为纯算法性能。
 5. **保留现有热缓存和点面判断。** 固定点重复 contains 四种位置均表现良好。矩形交、并、差也有竞争力。对称差单独落后，先补复杂面、孔洞和碎片数量变化的测试，再决定是否调整。以上没有修改核心算法或增加运行时依赖。
 
-## Polyline 设计草案
+## Polyline 设计草案（首次对标时）
+
+0.3.0 已实现 [Polyline 编解码](../src/notshapely/tutorial.md#google-polyline)，支持独立设置 XY 和 Z 精度。为兼容 gometry，实际接口也接收 Point，并将单个坐标解码成 Point。下文保留首次对标时的设计记录。
 
 建议首版提供 `to_polyline(line, *, precision=5, z_precision=None) -> str` 和 `from_polyline(data, *, precision=5, z_precision=None) -> LineString`。沿用 Geometry / Feature 解包，只接受单条线。默认只编码 XY，串内顺序 Y、X。显式指定 z_precision 时要求输入确有 Z，顺序 Y、X、Z，解码方必须给出相同参数。三维是私有扩展，串本身没有维度标记，不能可靠检测用错参数。Z 保留原单位，不做 CRS 或高程转换。
 
 - 参考 gometry 的 py/functions/polyline.rs，两个精度独立取整数 0 到 11。采用缩放后最近整数，正好一半向正无穷舍入。precision=0 时 (-0.5,0) 到 (1,2) 实测 gometry 输出 `??CA`，polyline-rs 的 encode.rs 采用远离零舍入，输出 `?@CC`。经典 Google 三点样例在两个库一致。
 - 用 C++17 直接读写 Mapbox 坐标，检查非有限值、int64 缩放和差分溢出，用无符号位操作做 ZigZag 和每组 5 位编码。空线对应空串，拒绝单点、非法字符、超长或截断分组、残缺坐标。错误精度和数据抛 ValueError。
-- 65536 点直线编码分别为 gometry 518 µs、polyline-rs 723 µs，解码 381 和 2699 µs。前者使用原生线对象，后者使用 Python 序列，差距含结果分配。两个库的二维结果已验证，首版实现时另补负高程、大正负跳变、独立精度及每轴半个量化单位的往返误差测试。当前未实现编解码接口。
+- 65536 点直线编码分别为 gometry 518 µs、polyline-rs 723 µs，解码 381 和 2699 µs。前者使用原生线对象，后者使用 Python 序列，差距含结果分配。两个库的二维结果已验证，首版实现时另补负高程、大正负跳变、独立精度及每轴半个量化单位的往返误差测试。首次对标时本库尚未实现编解码接口。
