@@ -7,6 +7,8 @@
 - `make test` 构建扩展并运行 pytest。安装 pybind11-geobuf 后还会运行跨库索引测试。
 - `tests/test_coverage.py::test_api_inventory` 检查 Shapely 顶层由 inspect.isfunction 识别、名称不以下划线开头的 143 个函数是否均有同名可调用入口。这项检查只统计名称，未验证所有参数、返回类型或行为。
 - `make benchmark` 对照 Shapely 的标量运算、数组、STRtree、WKB 与线性参考。输出为本机 7 轮中位数，单位为微秒。面积冷热对照排除构造时间。
+- `make benchmark_gometry` 安装可选的 gometry 和 polyline-rs，验证[平面接口](gometry-comparison.md)和 Polyline 互读。线性参考分开测量首次、第二次和重复投影。详见[平面优化复测](gometry-optimization.md)和 [0.3.0 最终对比](gometry-0.3.0.md)。
+- `make benchmark_transforms` 安装可选的 fast-crossing、pybind11-coordtransform 和 mpmath，分别验证[局部坐标和 GCJ-02 转换](coordinate-transforms.md)的精度和速度。
 - 不要求顶点起点、环方向、分块顺序、等距候选顺序一致。按接口分别使用拓扑相等、数值误差、类型、索引和字节级断言。
 
 ## 上游用例迁移
@@ -24,6 +26,8 @@
 | 构造、类型、坐标及环 | points、box、get_point、get_geometry、force_3d、orient_polygons | test_accessors、test_collections |
 | 广播与归约 | distance、contains、union_all、intersection_all、total_bounds | test_accessors、test_operations、test_collections |
 | 格式与变换 | from_wkt、to_wkb、from_geojson、to_ragged_array、transform、transform_coordseq | test_interchange、test_ragged |
+| Google Polyline 扩展 | from_polyline、to_polyline、geometry.to_polyline | test_polyline、test_gometry |
+| extras 与 GeoJSON 坐标转换 | lla2enu_cheap、enu2lla_cheap、wgs84_to_gcj02、gcj02_to_wgs84 | test_coordinate_transforms、test_coordinate_transform_compat |
 | 谓词与测量 | relate、crosses、touches、minimum_clearance、shortest_line | test_analysis、test_metrics |
 | 构造运算 | buffer、segmentize、simplify、minimum_rotated_rectangle、maximum_inscribed_circle | test_analysis、test_metrics、test_editing |
 | 线网与剖分 | node、polygonize_full、split、make_valid、delaunay_triangles、voronoi_polygons | test_linework、test_triangles |

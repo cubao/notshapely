@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import shapely as sh
 import notshapely as ns
@@ -54,3 +56,180 @@ def test_invalid():
             fn(value)
         assert fn(value, on_invalid="ignore") is None
     assert ns.from_wkt(["POINT (1 2)", None])[0].x == 1
+
+
+@pytest.mark.parametrize("order", [0, 1])
+@pytest.mark.parametrize("flavor", ["iso", "extended"])
+@pytest.mark.parametrize("dim", [2, 3])
+def test_wkb_coordinate_blocks(order, flavor, dim):
+    text = "GEOMETRYCOLLECTION Z (LINESTRING Z (0 0 7,1.25 -0 9,-3.125 2 8),POLYGON Z ((0 0 1,3 0 2,3 3 3,0 0 1)),LINESTRING Z EMPTY)"
+    a, b = ns.from_wkt(text), sh.from_wkt(text)
+    opts = dict(byte_order=order, flavor=flavor, output_dimension=dim)
+    expected = sh.to_wkb(b, **opts)
+    assert ns.to_wkb(a, **opts) == expected
+    assert ns.to_wkb(ns.from_wkb(expected), **opts) == expected
+    assert (
+        ns.to_wkb(ns.from_wkb(expected.hex()), hex=True, **opts)
+        == expected.hex().upper()
+    )
+    for end in [1, 10, 28, len(expected) - 1]:
+        with pytest.raises(ValueError):
+            ns.from_wkb(expected[:end])
+
+
+@pytest.mark.parametrize("order", ["little", "big"])
+def test_truncated_wkb_count(order):
+    marker = bytes([order == "little"])
+    for code in [2, 1002, 0x80000002]:
+        data = marker + code.to_bytes(4, order) + b"\xff" * 4
+        with pytest.raises(ValueError, match="Truncated"):
+            ns.from_wkb(data)
+        assert ns.from_wkb(data, on_invalid="ignore") is None
+
+
+def test_wkt_number_options_and_nested_output():
+    text = "\tgeometrycollection (point (+1.5 -2E+1), linestring (-.125 0.25, 1.25e-6 0))\n"
+    ref = sh.from_wkt(text)
+    g = ns.from_wkt(text)
+    assert g.wkb == ref.wkb
+    assert ns.from_wkt(g.wkt).wkb == ref.wkb
+    assert ns.to_wkt(ns.Point(-0.0001, 1.25), 2) == "POINT (0 1.25)"
+    assert (
+        ns.to_wkt(ns.Point(1.5, 0, 3), 2, trim=False, old_3d=True)
+        == "POINT (1.50 0.00 3.00)"
+    )
+    assert ns.to_wkt(ns.Point(0, 2, 4), output_dimension=2) == "POINT (0 2)"
+    huge = ns.Point(-1.7976931348623157e308, 0)
+    assert ns.from_wkt(ns.to_wkt(huge, 100, False)).wkb == huge.wkb
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "POINT (1e 2)",
+        "POINT (+ 2)",
+        "POINT (3)",
+        "POINT (0 1e999)",
+        "POINT (0x1p2 3)",
+        "POINT (-0X1 3)",
+        "POINT (1 2) junk",
+        "LINESTRING (1 2,)",
+        "POINT (1 2\x00)",
+    ],
+)
+def test_invalid_wkt_numbers(text):
+    with pytest.raises(ValueError):
+        ns.from_wkt(text)
+    assert ns.from_wkt(text, on_invalid="ignore") is None
+
+
+def test_geojson_streaming_preserves_foreign_members():
+    data = {
+        "name": '转义"字符',
+        "coordinates": [[[0, 0, 1], [1, 0, 2], [0, 1, 3], [0, 0, 1]]],
+        "extra": {"x": [3, None, False]},
+        "type": "Polygon",
+    }
+    p = ns.from_geojson(json.dumps(data))
+    for text in (p.to_json(), ns.to_geojson(ns.Feature(p))):
+        assert json.loads(text) == data
+        assert list(json.loads(text)) == list(data)
+    ring = p.exterior
+    assert json.loads(ring.to_json())["type"] == "LinearRing"
+    assert json.loads(ns.to_geojson(ring))["type"] == "LineString"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "LineString",
+        "MultiPoint",
+        "LinearRing",
+        "Polygon",
+        "MultiLineString",
+        "MultiPolygon",
+    ],
+)
+def test_geojson_large_coordinates(kind):
+    points = [[i, -i - 0.25, i % 3] for i in range(512)]
+    points.append(points[0])
+    coords = points
+    if kind in ("Polygon", "MultiLineString"):
+        coords = [points, []]
+    elif kind == "MultiPolygon":
+        coords = [[points], [], [points[::-1]]]
+    data = {
+        "type": kind,
+        "coordinates": coords,
+        "attrs": {"nested": [False, None, {"key": "路径"}]},
+        "id": 2**60 + 1,
+        "note": "test",
+        "bbox": [0, -512, 511, 0],
+    }
+    for obj in [data, dict(reversed(data.items()))]:
+        payload = json.dumps(obj, ensure_ascii=False)
+        assert len(payload) > 4096
+        for g in [ns.GeoJSON().from_json(payload), ns.from_geojson(payload)]:
+            assert g.has_z
+            result = json.loads(g.to_json())
+            assert list(result) == list(obj)
+            assert result == obj
+
+
+def test_large_geojson_rejects_malformed_coordinates_and_trailing_data():
+    coords = [[i, -i] for i in range(512)]
+    data = {"type": "LineString", "coordinates": coords}
+    payload = json.dumps(data)
+    assert len(payload) > 4096
+    assert ns.from_geojson(payload + " \n").to_dict() == data
+    invalid = [payload[:-2], payload + "{}", payload + "x"]
+    for point in [None, [1], [1, None], [1, "2"], [1, 2, 3, 4]]:
+        data["coordinates"] = coords + [point]
+        invalid.append(json.dumps(data))
+    for text in invalid:
+        with pytest.raises(ValueError):
+            ns.from_geojson(text)
+        assert ns.from_geojson(text, on_invalid="ignore") is None
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "-0.0",
+        "5e-324",
+        "-2.2250738585072014e-308",
+        "1.7976931348623157e+308",
+        "1.00000000000000011102230246251565404236316680908203125",
+        "1.00000000000000011102230246251565404236316680908203126",
+        "123456789012345678901234567890.125e-25",
+    ],
+)
+def test_decimal_parsing(token):
+    expected = float(token).hex()
+    assert ns.from_wkt(f"POINT ({token} 2)").x.hex() == expected
+    # Exercise both the ordered DOM and the large-coordinate cursor.
+    for pad in ["", "x" * 4096]:
+        data = (
+            '{"type":"LineString","coordinates":[[' + token + ",2],[0,1]],"
+            '"details":{"value":' + token + ',"id":18446744073709551615},'
+            '"pad":"' + pad + '"}'
+        )
+        for g in [ns.from_geojson(data), ns.GeoJSON().from_json(data)]:
+            assert g.as_numpy()[0, 0].hex() == expected
+            attrs = g.custom_properties()
+            assert list(attrs) == ["details", "pad"]
+            assert attrs["details"]["value"].hex() == expected
+            assert attrs["details"]["id"] == 2**64 - 1
+
+
+def test_number_syntax_and_range():
+    assert ns.from_wkt("POINT (+.25 -1.E+2)").coordinates() == [0.25, -100]
+    for token in ["--1", "+-1", "+ 1", "1e-", "1e-9999", "inf", "-nan"]:
+        assert ns.from_wkt(f"POINT ({token} 2)", on_invalid="ignore") is None
+    for token in ["+1", ".25", "1.", "01", "1e-", "NaN", "Infinity"]:
+        text = '{"type":"Point","coordinates":[' + token + ",2]}"
+        assert ns.from_geojson(text, on_invalid="ignore") is None
+    data = '{"type":"Point","coordinates":[-1e-9999,0],"big":1e9999}'
+    point = ns.from_geojson(data)
+    assert point.x.hex() == (-0.0).hex()
+    assert point.custom_properties()["big"] == "1e9999"

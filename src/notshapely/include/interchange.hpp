@@ -1,8 +1,13 @@
 #pragma once
 #include <accessors.hpp>
+#include <charconv>
 #include <cstring>
+#include <fast_float/fast_float.h>
 #include <iomanip>
 #include <sstream>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 namespace ns
 {
 inline int get_srid(const Node &n) { return unbox(n).srid; }
@@ -25,12 +30,26 @@ inline std::string upper(std::string str)
 }
 inline Node empty(int id)
 {
-    if (id == 7)
+    switch (id) {
+    case 0:
+        return op::output(Kind::Point);
+    case 1:
+        return make_node(Line{});
+    case 2:
+        return make_node(Ring{});
+    case 3:
+        return make_node(Poly{});
+    case 4:
+        return make_node(MultiPt{});
+    case 5:
+        return make_node(MultiLine{});
+    case 6:
+        return make_node(MultiPoly{});
+    case 7:
         return op::collection();
-    Json j;
-    j["type"] = names[id];
-    j["coordinates"] = array();
-    return Node(std::move(j));
+    default:
+        throw std::invalid_argument("Invalid geometry type");
+    }
 }
 inline Node group(int id, std::vector<Node> members)
 {
@@ -58,19 +77,35 @@ inline Node group(int id, std::vector<Node> members)
     }
     return n;
 }
+#ifdef __APPLE__
+// Wheels targeting older macOS releases cannot link floating-point charconv.
+// Keep decimal punctuation independent of the process locale there, too.
+inline locale_t wkt_locale()
+{
+    static const std::unique_ptr<std::remove_pointer_t<locale_t>,
+                                 decltype(&freelocale)>
+        locale(newlocale(LC_NUMERIC_MASK, "C", nullptr), &freelocale);
+    if (!locale)
+        throw std::runtime_error("Cannot create WKT number locale");
+    return locale.get();
+}
+#endif
 struct WktReader
 {
-    std::istringstream in;
-    explicit WktReader(const std::string &s) : in(s)
+    std::string_view in;
+    explicit WktReader(const std::string &s) : in(s) {}
+    static bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+    void skip()
     {
-        in.imbue(std::locale::classic());
+        while (!in.empty() && space(in.front()))
+            in.remove_prefix(1);
     }
     bool take(char c)
     {
-        in >> std::ws;
-        if (in.peek() != c)
+        skip();
+        if (in.empty() || in.front() != c)
             return false;
-        in.get();
+        in.remove_prefix(1);
         return true;
     }
     void require(char c)
@@ -80,21 +115,39 @@ struct WktReader
     }
     std::string word()
     {
-        std::string w;
-        in >> std::ws;
-        while (std::isalpha(in.peek()))
-            w.push_back(char(in.get()));
-        return upper(w);
+        skip();
+        size_t k = 0;
+        while (k < in.size() && std::isalpha(static_cast<unsigned char>(in[k])))
+            ++k;
+        std::string w(in.substr(0, k));
+        in.remove_prefix(k);
+        return upper(std::move(w));
+    }
+    double number()
+    {
+        skip();
+        using Format = fast_float::chars_format;
+        constexpr auto format =
+            Format::general | Format::allow_leading_plus | Format::no_infnan;
+        double v;
+        auto result =
+            fast_float::from_chars(in.data(), in.data() + in.size(), v, format);
+        if (result.ec != std::errc{})
+            throw std::invalid_argument("Invalid WKT number");
+        in.remove_prefix(result.ptr - in.data());
+        if (!std::isfinite(v) || (!in.empty() && !space(in.front()) &&
+                                  in.front() != ',' && in.front() != ')'))
+            throw std::invalid_argument("Invalid WKT number");
+        return v;
     }
     Position position(bool &z)
     {
         Position p;
-        if (!(in >> p.x >> p.y))
-            throw std::invalid_argument("Invalid XY");
-        in >> std::ws;
-        if (in.peek() != ',' && in.peek() != ')') {
-            if (!(in >> p.z))
-                throw std::invalid_argument("Invalid Z");
+        p.x = number();
+        p.y = number();
+        skip();
+        if (!in.empty() && in.front() != ',' && in.front() != ')') {
+            p.z = number();
             z = true;
         } else if (z)
             throw std::invalid_argument("Missing Z");
@@ -179,54 +232,95 @@ struct WktWriter
     bool trim;
     int dim;
     bool old;
-    std::string number(double v) const
+    void number(std::string &out, double v) const
     {
-        std::ostringstream out;
-        out.imbue(std::locale::classic());
+#if JSONCONS_HAS_STD_FROM_CHARS ||                                             \
+    _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
+        // Sign, at most 309 integer digits, decimal point and <= 100 decimals.
+        char buf[416];
+        auto result = precision < 0
+                          ? std::to_chars(buf, buf + sizeof(buf), v,
+                                          std::chars_format::general, 17)
+                          : std::to_chars(buf, buf + sizeof(buf), v,
+                                          std::chars_format::fixed, precision);
+        if (result.ec != std::errc{})
+            throw std::invalid_argument("Cannot format WKT number");
+        std::string_view text(buf, result.ptr - buf);
+#elif defined(__APPLE__)
+        char buf[416];
+        int size = precision < 0
+                       ? snprintf_l(buf, sizeof(buf), wkt_locale(), "%.17g", v)
+                       : snprintf_l(buf, sizeof(buf), wkt_locale(), "%.*f",
+                                    precision, v);
+        if (size < 0 || size_t(size) >= sizeof(buf))
+            throw std::invalid_argument("Cannot format WKT number");
+        std::string_view text(buf, size);
+#else
+        std::ostringstream stream;
+        stream.imbue(std::locale::classic());
         if (precision < 0)
-            out << std::setprecision(17) << v;
+            stream << std::setprecision(17) << v;
         else
-            out << std::fixed << std::setprecision(precision) << v;
-        auto s = out.str();
-        if (trim && precision > 0 && s.find('.') != std::string::npos) {
-            while (s.back() == '0')
-                s.pop_back();
-            if (s.back() == '.')
-                s.pop_back();
+            stream << std::fixed << std::setprecision(precision) << v;
+        auto buf = stream.str();
+        std::string_view text(buf);
+#endif
+        if (trim && precision > 0) {
+            while (text.back() == '0')
+                text.remove_suffix(1);
+            if (text.back() == '.')
+                text.remove_suffix(1);
         }
-        return s == "-0" ? "0" : s;
+        out += text == "-0" ? "0" : text;
     }
-    template <class T> std::string part(const T &v, bool z) const
+    template <class T> void part(std::string &out, const T &v, bool z) const
     {
-        if constexpr (std::is_same_v<T, Position>)
-            return number(v.x) + " " + number(v.y) +
-                   (z ? " " + number(v.z) : "");
-        else if constexpr (std::is_same_v<T, Node>)
-            return write(v);
-        else if constexpr (std::is_same_v<T, std::monostate>)
-            return "EMPTY";
-        else {
-            if (v.empty())
-                return "EMPTY";
-            std::string s = "(";
-            for (auto &x : v) {
-                if (s.size() > 1)
-                    s += ", ";
-                if constexpr (std::is_same_v<T, MultiPt>)
-                    s += "(" + part(x, z) + ")";
-                else
-                    s += part(x, z);
+        if constexpr (std::is_same_v<T, Position>) {
+            number(out, v.x);
+            out += ' ';
+            number(out, v.y);
+            if (z) {
+                out += ' ';
+                number(out, v.z);
             }
-            return s + ")";
+        } else if constexpr (std::is_same_v<T, Node>)
+            geometry(out, v);
+        else if constexpr (std::is_same_v<T, std::monostate>)
+            out += "EMPTY";
+        else if (v.empty())
+            out += "EMPTY";
+        else {
+            out += '(';
+            for (size_t i = 0; i < v.size(); ++i) {
+                if (i)
+                    out += ", ";
+                if constexpr (std::is_same_v<T, MultiPt>)
+                    out += '(';
+                part(out, v[i], z);
+                if constexpr (std::is_same_v<T, MultiPt>)
+                    out += ')';
+            }
+            out += ')';
         }
+    }
+    void geometry(std::string &out, const Node &n) const
+    {
+        bool z = dim == 3 && has_z(n);
+        out += upper(geom_type(n));
+        out += z && !old ? " Z " : " ";
+        if (auto p = std::get_if<Position>(&n.data)) {
+            out += '(';
+            part(out, *p, z);
+            out += ')';
+        } else
+            std::visit([&](auto &v) { part(out, v, z); }, n.data);
     }
     std::string write(const Node &n) const
     {
-        bool z = dim == 3 && has_z(n);
-        std::string s = upper(geom_type(n)) + (z && !old ? " Z " : " ");
-        if (auto p = std::get_if<Position>(&n.data))
-            return s + "(" + part(*p, z) + ")";
-        return s + std::visit([&](auto &v) { return part(v, z); }, n.data);
+        std::string out;
+        out.reserve(32 + 24 * get_num_coordinates(n));
+        geometry(out, n);
+        return out;
     }
 };
 inline unsigned hex_digit(char c)
@@ -244,6 +338,7 @@ inline std::string unhex(const std::string &s)
     if (s.size() % 2)
         throw std::invalid_argument("Invalid WKB hex length");
     std::string bytes;
+    bytes.reserve(s.size() / 2);
     for (size_t i = 0; i < s.size(); i += 2)
         bytes += char(16 * hex_digit(s[i]) + hex_digit(s[i + 1]));
     return bytes;
@@ -252,12 +347,23 @@ inline std::string hex(const std::string &s)
 {
     constexpr auto h = "0123456789ABCDEF";
     std::string out;
+    out.reserve(s.size() * 2);
     for (unsigned char c : s) {
         out += h[c >> 4];
         out += h[c & 15];
     }
     return out;
 }
+inline bool little_endian()
+{
+    const uint16_t one = 1;
+    return *reinterpret_cast<const unsigned char *>(&one) != 0;
+}
+// WKB has no alignment guarantee. Copy native-endian doubles as bytes; the
+// Mapbox position stores XYZ consecutively even when the wire format is XY.
+static_assert(sizeof(double) == 8 && std::is_trivially_copyable_v<Position> &&
+              std::is_standard_layout_v<Position> &&
+              sizeof(Position) == 3 * sizeof(double));
 struct WkbReader
 {
     std::string_view buf;
@@ -265,6 +371,12 @@ struct WkbReader
     {
         if (buf.size() < sizeof(T))
             throw std::invalid_argument("Truncated WKB");
+        if (le == little_endian()) {
+            T value;
+            std::memcpy(&value, buf.data(), sizeof(T));
+            buf.remove_prefix(sizeof(T));
+            return value;
+        }
         uint64_t bits = 0;
         for (size_t k = 0; k < sizeof(T); ++k)
             bits |= uint64_t(static_cast<unsigned char>(buf[k]))
@@ -286,6 +398,23 @@ struct WkbReader
     {
         T v;
         auto count = get<uint32_t>(le);
+        if constexpr (std::is_same_v<typename T::value_type, Position>) {
+            size_t width = (z ? 3 : 2) * sizeof(double);
+            if (count > buf.size() / width)
+                throw std::invalid_argument("Truncated WKB coordinates");
+            if (count && le == little_endian()) {
+                v.resize(count);
+                if (z)
+                    std::memcpy(v.data(), buf.data(), count * width);
+                else
+                    for (size_t i = 0; i < count; ++i)
+                        std::memcpy(static_cast<void *>(&v[i]),
+                                    buf.data() + i * width, 2 * sizeof(double));
+                buf.remove_prefix(count * width);
+                return v;
+            }
+            v.reserve(count);
+        }
         while (count--) {
             if constexpr (std::is_same_v<typename T::value_type, Position>)
                 v.push_back(pos(le, z));
@@ -341,8 +470,7 @@ struct WkbWriter
     std::string data;
     template <class T> void put(T value)
     {
-        const uint16_t one = 1;
-        if (le == (*reinterpret_cast<const unsigned char *>(&one) != 0)) {
+        if (le == little_endian()) {
             data.append(reinterpret_cast<const char *>(&value), sizeof(T));
             return;
         }
@@ -363,7 +491,25 @@ struct WkbWriter
     }
     template <class T> void sequence(const T &v, bool z)
     {
+        if (v.size() > UINT32_MAX)
+            throw std::length_error("Too many WKB coordinates");
         put(uint32_t(v.size()));
+        if constexpr (std::is_same_v<typename T::value_type, Position>) {
+            if (le == little_endian() && !v.empty()) {
+                if (z)
+                    data.append(reinterpret_cast<const char *>(v.data()),
+                                v.size() * sizeof(Position));
+                else {
+                    constexpr size_t width = 2 * sizeof(double);
+                    auto offset = data.size();
+                    data.resize(offset + v.size() * width);
+                    for (size_t i = 0; i < v.size(); ++i)
+                        std::memcpy(data.data() + offset + i * width, &v[i],
+                                    width);
+                }
+                return;
+            }
+        }
         for (auto &p : v) {
             if constexpr (std::is_same_v<typename T::value_type, Position>)
                 pos(p, z);
@@ -408,8 +554,8 @@ inline Node from_wkt(const std::string &s)
 {
     io::WktReader reader(s);
     auto n = reader.read();
-    reader.in >> std::ws;
-    if (!reader.in.eof())
+    reader.skip();
+    if (!reader.in.empty())
         throw std::invalid_argument("Trailing WKT data");
     return n;
 }
@@ -433,34 +579,31 @@ inline std::string to_wkb(const Node &n, int dim = 3, int order = -1,
 {
     if (dim < 2 || dim > 3 || order < -1 || order > 1 || (srid && iso))
         throw std::invalid_argument("Invalid WKB options");
-    uint16_t one = 1;
-    io::WkbWriter w{order < 0 ? *reinterpret_cast<unsigned char *>(&one) != 0
-                              : order == 1,
-                    dim,
-                    iso,
-                    {}};
-    w.data.reserve(16 + 8 * dim * get_num_coordinates(n));
+    io::WkbWriter w{order < 0 ? io::little_endian() : order == 1, dim, iso, {}};
+    w.data.reserve(16 +
+                   (dim == 3 && has_z(n) ? 24 : 16) * get_num_coordinates(n));
     w.write(unbox(n), srid);
     return std::move(w.data);
 }
 inline Node from_geojson(const std::string &s)
 {
-    Node n(Json::parse(s));
+    auto n = json_input::parse(s);
     if (n.kind == Kind::FeatureCollection) {
         auto c = op::collection();
         auto &v = std::get<Node::Children>(c.data);
-        for (auto &f : std::get<Node::Children>(n.data))
-            if (!unbox(f).fields.is_null())
-                v.push_back(unbox(f));
+        for (auto &f : std::get<Node::Children>(n.data)) {
+            auto &g = std::get<Node::Children>(f.data).at(0);
+            if (!g.fields.is_null())
+                v.push_back(std::move(g));
+        }
         return c;
     }
-    return unbox(n);
+    if (n.kind == Kind::Feature)
+        return std::move(std::get<Node::Children>(n.data).at(0));
+    return n;
 }
 inline std::string to_geojson(const Node &n)
 {
-    auto j = unbox(n).value();
-    if (unbox(n).kind == Kind::LinearRing)
-        j["type"] = "LineString";
-    return j.to_string();
+    return geometry_json(unbox(n), true);
 }
 } // namespace ns

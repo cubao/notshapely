@@ -92,6 +92,7 @@ template <int K = 2> nb::object wrap(Node n)
 #include "arrays.hpp"
 nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
 #include "collections.hpp"
+#include "coordinate_transforms.hpp"
 #include "coverage.hpp"
 #include "io.hpp"
 #include "ragged.hpp"
@@ -246,10 +247,10 @@ GeoJSON &transform_pointwise(GeoJSON &s, nb::callable fn)
 struct Decoder
 {
 };
-void bind_extras(nb::module_ &parent);
+nb::module_ bind_extras(nb::module_ &parent);
 NB_MODULE(_core, m)
 {
-    bind_extras(m);
+    auto extras = bind_extras(m);
     nb::class_<GeoJSON> base(m, "GeoJSON");
     base.def(
             "__init__",
@@ -319,6 +320,7 @@ NB_MODULE(_core, m)
         });
     nb::class_<Geometry, GeoJSON>(m, "Geometry").def(nb::init<>());
     bind_type<2>(m);
+    binding::bind_coordinate_transforms(extras, base);
     binding::bind_io(m, base);
     binding::bind_collections(m);
     binding::bind_coverage(m, base);

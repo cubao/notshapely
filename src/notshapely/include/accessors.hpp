@@ -139,18 +139,6 @@ inline bool same_xy(const Position &a, const Position &b)
 {
     return a.x == b.x && a.y == b.y;
 }
-template <class L> double signed_area(const L &l)
-{
-    double a = 0;
-    if (l.empty())
-        return 0;
-    for (size_t i = 0; i < l.size(); i++) {
-        auto &p = l[i];
-        auto &q = l[(i + 1) % l.size()];
-        a += (p.x - l[0].x) * (q.y - l[0].y) - (q.x - l[0].x) * (p.y - l[0].y);
-    }
-    return a / 2;
-}
 inline bool is_ccw(const Node &n)
 {
     auto &d = unbox(n).data;

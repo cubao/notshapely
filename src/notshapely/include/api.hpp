@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <geobuf/geobuf.hpp>
+#include <geojson_io.hpp>
 #include <jsoncons_ext/msgpack/msgpack.hpp>
 namespace ns
 {
@@ -45,9 +46,9 @@ struct GeoJSON
     }
     GeoJSON &from_json(const std::string &s)
     {
-        return assign(Node(Json::parse(s)));
+        return assign(json_input::parse(s));
     }
-    std::string to_json() const { return node.value().to_string(); }
+    std::string to_json() const { return geometry_json(node); }
     std::string to_msgpack() const
     {
         std::vector<uint8_t> b;
@@ -163,7 +164,7 @@ struct GeoJSON
         if (!props.is_object() || node.fields.is_null())
             throw std::invalid_argument(
                 "Expected an object and non-null GeoJSON");
-        Json fields;
+        Json fields = node.fields.empty() ? node.materialized_fields() : Json();
         for (auto &item : node.fields.object_range())
             if (node.reserved(item.key()))
                 fields[item.key()] = item.value();
@@ -184,7 +185,7 @@ struct GeoJSON
             node.fields[key] = std::move(v);
             return *this;
         }
-        auto j = node.fields;
+        auto j = node.materialized_fields();
         j[key] = std::move(v);
         return assign(Node(std::move(j)));
     }

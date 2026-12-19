@@ -67,7 +67,19 @@ struct Node
             return key == "coordinates";
         }
     }
+    // Native geometry results with no foreign members need no JSON allocation.
+    // An empty object stands for the canonical type/coordinates layout only.
+    // Parsed objects keep their original field order; null still means missing.
     Json fields;
+    Json materialized_fields() const
+    {
+        if (kind < Kind::Point || kind > Kind::MultiPolygon || !fields.empty())
+            return fields;
+        Json out;
+        out["type"] = kinds[int(kind)];
+        out["coordinates"] = Json(jsoncons::json_array_arg);
+        return out;
+    }
     bool xyz = false;
     int32_t srid = 0;
     double precision = 0;
@@ -166,7 +178,7 @@ struct Node
     }
     Json value() const
     {
-        Json out = fields;
+        Json out = materialized_fields();
         std::visit(
             [&](auto const &a) {
                 using T = std::decay_t<decltype(a)>;

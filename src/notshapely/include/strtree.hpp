@@ -1,35 +1,90 @@
 #pragma once
 #include <aggregate.hpp>
-#include <boost/geometry/index/rtree.hpp>
+#include <boost/core/bit.hpp>
 namespace ns
 {
 namespace index = boost::geometry::index;
 class STRtree
 {
-    using Box = boost::geometry::model::box<op::P>;
-    using Item = std::pair<Box, size_t>;
-    using Tree = index::rtree<Item, index::dynamic_rstar>;
+    using Box = op::Box;
+    using Item = op::BoxItem;
+    using Tree = op::BoxTree;
+    bool points_only = true;
     Tree tree;
     Node::Children values;
+    // Collect only indices from the R-tree's bulk output iterator.
+    struct Indices
+    {
+        using value_type = Item;
+        std::vector<size_t> &hits;
+        void push_back(const Item &entry) { hits.push_back(entry.second); }
+    };
+
+    // Only a closed, hole-free rectangle makes the box test exact for points.
+    static bool rectangle(const Node &g)
+    {
+        auto poly = std::get_if<Poly>(&unbox(g).data);
+        if (!poly || poly->size() != 1 || poly->front().size() != 5)
+            return false;
+        auto &r = poly->front();
+        if (r.front().x != r.back().x || r.front().y != r.back().y)
+            return false;
+        bool vertical = r[0].x == r[1].x;
+        for (size_t i = 0; i < 4; ++i) {
+            auto &a = r[i], &b = r[i + 1];
+            if (!std::isfinite(a.x) || !std::isfinite(a.y) ||
+                (a.x == b.x) != vertical || (a.y == b.y) == vertical)
+                return false;
+            vertical = !vertical;
+        }
+        return true;
+    }
+
+    // Each input has at most one tree entry. Enumerate dense matches in
+    // input order without a comparison sort or a bitmap for sparse queries.
+    void order(std::vector<size_t> &hits) const
+    {
+        if (hits.size() < 256 || hits.size() < values.size() / 64) {
+            std::sort(hits.begin(), hits.end());
+            return;
+        }
+        std::vector<uint64_t> bits((values.size() + 63) / 64);
+        for (auto i : hits)
+            bits[i / 64] |= uint64_t(1) << (i % 64);
+        hits.clear();
+        for (size_t i = 0; i < bits.size(); ++i)
+            for (auto word = bits[i]; word; word &= word - 1)
+                hits.push_back(i * 64 + boost::core::countr_zero(word));
+    }
     static Box bbox(const Node &n, double d = 0)
     {
         auto [x, y, u, v] = bounds(n);
         return {{x - d, y - d}, {u + d, v + d}};
     }
-    static Tree build(const Inputs &inputs, int capacity)
+    static Tree build(const Inputs &inputs, int capacity, bool &points_only)
     {
         if (capacity < 2)
             throw std::invalid_argument("Expected node_capacity >= 2");
         std::vector<Item> items;
-        for (size_t i = 0; i < inputs.size(); ++i)
-            if (inputs[i] && !is_empty(*inputs[i]))
-                items.emplace_back(bbox(*inputs[i]), i);
+        items.reserve(inputs.size());
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            if (!inputs[i] || is_empty(*inputs[i]))
+                continue;
+            auto &g = unbox(*inputs[i]);
+            if (points_only) {
+                auto p = std::get_if<Position>(&g.data);
+                points_only = p && std::isfinite(p->x) && std::isfinite(p->y);
+            }
+            items.emplace_back(bbox(g), i);
+        }
         return Tree(items.begin(), items.end(), index::dynamic_rstar(capacity));
     }
 
   public:
-    STRtree(const Inputs &inputs, int capacity) : tree(build(inputs, capacity))
+    STRtree(const Inputs &inputs, int capacity)
+        : tree(build(inputs, capacity, points_only))
     {
+        values.reserve(inputs.size());
         for (auto p : inputs)
             values.push_back(p ? *p : missing());
     }
@@ -56,14 +111,22 @@ class STRtree
         std::vector<size_t> hits;
         if (is_empty(g) || (is_dwithin && !(d >= 0)))
             return hits;
+        bool box_only = predicate.empty() ||
+                        (points_only &&
+                         (predicate == "intersects" || predicate == "covers") &&
+                         rectangle(g));
         auto test = index::intersects(bbox(g, is_dwithin ? d : 0));
-        for (auto it = tree.qbegin(test); it != tree.qend(); ++it) {
-            auto k = it->second;
-            if (predicate.empty() || (is_dwithin ? dwithin(g, values[k], d)
-                                                 : fn->second(g, values[k])))
-                hits.push_back(k);
-        }
-        std::sort(hits.begin(), hits.end());
+        if (box_only) {
+            Indices out{hits};
+            tree.query(test, std::back_inserter(out));
+        } else
+            for (auto it = tree.qbegin(test); it != tree.qend(); ++it) {
+                auto k = it->second;
+                if (is_dwithin ? dwithin(g, values[k], d)
+                               : fn->second(g, values[k]))
+                    hits.push_back(k);
+            }
+        order(hits);
         return hits;
     }
     std::vector<std::pair<size_t, double>>

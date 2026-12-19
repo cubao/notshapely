@@ -42,6 +42,43 @@ assert tree.query(region, predicate="contains").tolist() == [0, 1]
 assert ns.from_wkb(region.wkb).equals(region)
 ```
 
+## Google Polyline
+
+`ns.to_polyline` 和 `g.to_polyline()` 接受 Point、LineString 或包装它们的 Feature。默认按 Google 二维格式输出，`precision` 默认为 5。需要保留 Z 时，编解码两端都要提供 `z_precision`。两种精度分别取 0 到 11 的整数。
+
+```python
+import notshapely as ns
+
+line = ns.LineString([(121.473701, 31.230401, 4.25), (121.474, 31.231, -2.5)])
+options = dict(precision=6, z_precision=2)
+text = line.to_polyline(**options)
+assert ns.from_polyline(text, **options).coordinates() == line.coordinates()
+```
+
+二维串按 Y、X 顺序写入。三维串使用本库的 Y、X、Z 扩展，只能与约定相同的解码器互读。串中不记录维度、精度或 CRS。详见[使用教程](src/notshapely/tutorial.md#google-polyline)。
+
+## 局部坐标和 GCJ-02
+
+`notshapely.extras` 提供四个转换函数，接收单点、末维为 2 或 3 的坐标数组，也可以传入几何、Feature 或 FeatureCollection。函数返回新数组或新对象。对象上的同名方法更新自身并返回 `self`。
+
+```python
+import numpy as np
+import notshapely as ns
+from notshapely import extras as tf
+
+lla = np.array([[121.5, 31.2, 14.2], [121.505, 31.223, 84.5]])
+anchor = lla[0]
+enu = tf.lla2enu_cheap(lla, anchor_lla=anchor)
+np.testing.assert_allclose(tf.enu2lla_cheap(enu, anchor), lla)
+
+fc = ns.FeatureCollection([ns.Feature(ns.LineString(lla), {"id": 7})])
+local = tf.lla2enu_cheap(fc, anchor)
+local.enu2lla_cheap(anchor).wgs84_to_gcj02().gcj02_to_wgs84()
+np.testing.assert_allclose(local.as_numpy(), fc.as_numpy(), rtol=0, atol=1e-10)
+```
+
+经纬度按经度、纬度排列。局部 ENU 用锚点处的比例换算为东、北、上三个方向的米数，适合小范围使用。GCJ-02 转换逐点计算，不判断是否在中国境内，保留原有 Z。详见[转换约定](src/notshapely/tutorial.md#局部坐标和-gcj-02)和[精度复测](docs/coordinate-transforms.md)。
+
 ## GeoJSON 与 Geobuf
 
 ```python
@@ -128,11 +165,11 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 ## 开发与验证
 
-运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。源码包内置 Boost.Geometry 及其所需的 Boost 1.93.0 头文件。从源码构建和安装 wheel 都无需另装 Boost。
+运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。源码包内置 Boost.Geometry 及其所需的 Boost 1.93.0 头文件，并使用随包提供的 fast_float 9.0.1 解析 WKT 和 JSON 浮点数。
 
 用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
 
-首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。
+首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。`make benchmark_gometry` 另行安装可选依赖，验证平面接口和 Polyline 互读。详见 [0.3.0 性能对比](docs/gometry-0.3.0.md)。
 
 ### 类型提示和持续集成
 
@@ -142,7 +179,7 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 Linux x86-64 的 CPython 3.9–3.13 另提供 manylinux2014（glibc 2.17 及以上）包，适用于 Ubuntu 16.04 上另行安装的受支持 Python。建议用 `python -m pip install --only-binary=:all: notshapely` 安装，让 pip 选取兼容的 NumPy wheel，避免在旧系统上编译 NumPy。CPython 3.14 的 NumPy 官方 x86-64 wheel 要求 glibc 2.27 及以上。
 
-C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
+C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyline.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
 
 ## 开发参考仓库
 
@@ -152,7 +189,10 @@ C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp 和 geo
 - ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
 - ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
 - ../fast-crossing/ 和 ../headers/ 提供点在多边形内判断的实现参考。
+- ../fast-crossing/ 的 cheap-ruler 模式和 ../pybind11_coordtransform/ 提供坐标转换参考。
 - ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
 - ../pybind11-jsoncons/ 提供 Python 值转换参考。
 - ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
+- ../fast_float/ 提供 WKT 和 JSON 的浮点数解析头文件。
+- ../pkgs/gometry/ 提供平面几何及 Google Polyline 的接口和行为参考。
 - ../eigen-core-amalgamate/ 提供合并后的 Eigen 头文件。

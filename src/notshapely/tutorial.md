@@ -28,7 +28,7 @@ assert part.area == 4
 assert ns.from_wkb(part.wkb).equals(part)
 ```
 
-平面运算使用 XY。距离单位与输入坐标一致，面积用该单位的平方。经纬度数据要算米或平方米时，请先投影。`set_srid` 只设置标识，坐标转换可用 `transform` 配合你选择的转换函数。
+平面运算使用 XY。距离单位与输入坐标一致，面积用该单位的平方。经纬度数据要算米或平方米时，请先投影。小范围可用 `extras.lla2enu_cheap` 近似换算。`set_srid` 只设置标识，其他坐标转换可用 `transform` 配合你选择的转换函数。
 
 ## 2. 从 Shapely 迁移
 
@@ -92,10 +92,33 @@ assert ns.FeatureCollection().from_json(fc.to_json())[0].properties() == props
 | 纯几何 | `g.wkt`、`g.wkb`、`g.wkb_hex` | `ns.from_wkt(text)`、`ns.from_wkb(data)` |
 | Geo Interface 几何字典 | `ns.mapping(g)` | `ns.shape(obj)` |
 | GeoJSON 几何文本 | `ns.to_geojson(g)` | `ns.from_geojson(text)` |
+| Google Polyline | `ns.to_polyline(g, precision=5)` | `ns.from_polyline(text, precision=5)` |
 | 含属性和 ID 的完整对象 | `f.to_dict()`、`f.to_json()` | `ns.GeoJSON(d)`、`ns.Feature().from_json(text)` |
 | MessagePack 或 Geobuf 字节 | `fc.to_msgpack()`、`fc.to_geobuf()` | `ns.FeatureCollection().from_msgpack(data)`、`ns.FeatureCollection().from_geobuf(data)` |
 
 **保留属性时使用对象的序列化方法。** `ns.to_geojson(feature)`、`ns.mapping(feature)` 和 WKT/WKB 只输出几何。类型未知可用 `ns.GeoJSON()` 接收。文件方法 `obj.dump(path)`、`ns.GeoJSON().load(path)` 根据 .json、.geojson、.mpk、.msgpack、.pbf 或 .geobuf 选择格式。
+
+### Google Polyline
+
+输入为 Point、LineString 或包含它们的 Feature。坐标按本库习惯传入 X、Y，标准二维串按 Y、X 写入差值。经纬度数据中 X 为经度，Y 为纬度。本库不做坐标转换或经纬度范围校验。空点和空线都编码为空串。解码空串得到空 LineString，单个坐标得到 Point，其余得到 LineString。
+
+```python
+import notshapely as ns
+
+line = ns.LineString([(-120.2, 38.5), (-120.95, 40.7), (-126.453, 43.252)])
+encoded = ns.to_polyline(line)
+assert encoded == "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+assert ns.from_polyline(encoded).coordinates() == line.coordinates()
+
+route = ns.Feature(ns.LineString([(121.473701, 31.230401, 4.25), (121.474, 31.231, -2.5)]))
+options = dict(precision=6, z_precision=2)
+text = route.to_polyline(**options)
+assert ns.from_polyline(text, **options).coordinates() == route.geometry().coordinates()
+```
+
+- `precision` 控制 X、Y 的小数位数，默认 5。默认不编码 Z。指定 `z_precision` 时，非空输入必须有 Z，各点依次写入 Y、X、Z 的差值。Z 保留输入单位。这是本库的三维扩展，Google 和 gometry 互操作使用二维模式。
+- 两项精度均可设为 0 到 11 的整数。先乘以 10 的相应次幂，再舍入到最近整数，正好一半时向正无穷舍入。精度为 0 时，-0.5 取 0，0.5 取 1。量化会损失精度，缩放后的值超过双精度能连续表示的整数范围时，相邻量化值可能无法区分。
+- 字符串不携带版本、维度或精度。解码时要传入相同的参数，参数不匹配有时也能解出坐标。编码拒绝非有限值和超出 int64 范围的缩放值或差值。非法字符、截断、超长分组和累加溢出会触发 `ValueError`。
 
 ## 4. 坐标、数组和批量运算
 
@@ -124,6 +147,38 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 - `set_coordinates` 对单个几何返回新对象，对 NumPy 对象数组可能原地替换元素。要保留原数组，先复制数组。Geometry、Feature 和 FeatureCollection 都可用 `obj.set_coordinates(xy_or_xyz)` 按快照顺序更新自身。行数需匹配，包含环的闭合点。
 - `contains_xy` 对面排除边界，`intersects_xy` 包含边界。重复查询同一多边形时复用边缓存。可用 `prepare` 预热、`is_prepared` 检查、`destroy_prepared` 清除。本库的缓存实现与 GEOS 有别。
 - `None` 表示缺失，`ns.Point()` 表示空点。分别用 `is_missing` 和 `is_empty` 检查。读取空点坐标会抛出 ValueError。解析无效 WKT/WKB 时默认抛错，可用 `on_invalid="ignore"` 返回 None。
+
+### 局部坐标和 GCJ-02
+
+四个函数都在 `notshapely.extras` 中。坐标以 X、Y 或 X、Y、Z 排列，支持单个向量或任意 `(..., 2)`、`(..., 3)` 数组。返回相同形状的独立 float64 数组。对 Geometry、Feature、FeatureCollection 调用函数会得到转换后的副本，直接调用对象方法则更新自身并返回 `self`。
+
+```python
+import numpy as np
+import notshapely as ns
+from notshapely import extras as tf
+
+route = ns.LineString([[121.5, 31.2, 14.2], [121.505, 31.223, 84.5]])
+anchor = route.as_numpy()[0]
+fc = ns.FeatureCollection([ns.Feature(route, {"name": "A"}).id(7)])
+local = tf.lla2enu_cheap(fc)
+np.testing.assert_allclose(local.as_numpy()[1], [476.52178564, 2550.07688581, 70.3])
+assert local.enu2lla_cheap(anchor_lla=anchor) is local
+np.testing.assert_allclose(local.as_numpy(), fc.as_numpy())
+assert local[0].id() == 7 and local[0].properties() == {"name": "A"}
+
+lng, lat = tf.wgs84_to_gcj02(121.473701, 31.230401)
+np.testing.assert_allclose(tf.gcj02_to_wgs84(lng, lat), [121.473701, 31.230401],
+                           rtol=0, atol=1e-10)
+gcj = tf.wgs84_to_gcj02(route)
+np.testing.assert_array_equal(gcj.as_numpy()[:, 2], route.as_numpy()[:, 2])
+np.testing.assert_allclose(gcj.gcj02_to_wgs84().as_numpy(), route.as_numpy(),
+                           rtol=0, atol=1e-10)
+```
+
+- `lla2enu_cheap(llas, anchor_lla=None)` 按锚点纬度计算固定比例，将经纬度差换算为向东和向北的米数。经度在前，纬度在后，单位为度。高程按米相减。省略锚点时，整次调用共用第一个非空坐标，跨 Feature 也不重置。跨批次比较时请明确传入同一个锚点。
+- `enu2lla_cheap(enus, anchor_lla)` 使用同一锚点还原。锚点可用非空 Point、二元或三元向量，省略高程时按零处理。二维输入保持二维。局部近似不处理地球曲率随位置的变化，也不自动跨越 180° 经线。锚点纬度必须在南北两极之间。
+- `wgs84_to_gcj02` 和 `gcj02_to_wgs84` 还接受分开的 `lng, lat` 参数，返回二元组。两者都保留 Z，对所有点应用近似公式，**没有境内判断**。逆向通过迭代求解，往返误差只衡量公式的数值一致性。该模型在极点无定义，靠近极点时反解可能不唯一。
+- 转换保留几何结构、各部件的维度、ID、属性和附加字段。SRID、存储在属性里的坐标以及外部提供的 `bbox` 不会自动更新。对象的新坐标会使内部几何缓存失效，已有快照和索引保持原数据。非有限值、无效锚点或逆向无法收敛会抛出 `ValueError`，原对象保持不变。
 
 ## 5. 如何选空间索引
 
@@ -222,6 +277,7 @@ assert json.loads(gb.Decoder().decode(wire)) == point.to_dict()
 | 任务 | 入口 |
 | --- | --- |
 | 创建几何 | Point、LineString、LinearRing、Polygon、MultiPoint、MultiLineString、MultiPolygon、GeometryCollection、box |
+| 几何格式 | from_wkt、to_wkt、from_wkb、to_wkb、from_geojson、to_geojson、from_polyline、to_polyline |
 | 批量构造 | points、linestrings、linearrings、polygons、multipoints、multilinestrings、multipolygons、geometrycollections、empty |
 | 类型和维度 | GeometryType、geom_type、get_type_id、get_dimensions、get_coordinate_dimension、is_geometry、is_valid_input、has_z、has_m、get_x、get_y、get_z、get_m |
 | 遍历组成部分 | get_geometry、get_num_geometries、get_parts、extract_unique_points、get_point、get_num_points、get_segments、get_rings、get_exterior_ring、get_interior_ring、get_num_interior_rings、get_num_coordinates、count_coordinates |

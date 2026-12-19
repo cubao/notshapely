@@ -8,9 +8,18 @@
 - ../headers/ @ a34a57024dfffd46cb93d5e594ce572f8ff497ff — include/{mio,packedrtree.hpp}
 - ../protozero/ @ c6ea615c70ba6cbad9fdb7f3e67632cf55ce0534 — include/protozero，替换原先来自 ../headers/ 的版本。许可证见 docs/licenses/protozero.md 和 protozero.from_folly。更新时在官方 mapbox/protozero 仓库执行 `git pull --ff-only`，完整同步头文件并用 `diff -qr` 核对。
 
+## fast_float
+
+- [fast_float](https://github.com/fastfloat/fast_float) v9.0.1，`../fast_float/` @ `dd25733fc73159330a883da357632ca517e17703`。原样导入 `include/fast_float/` 至 `src/notshapely/include/fast_float/`。构建只使用仓库内的头文件。
+- 三份可选许可证随包保留在 `docs/licenses/fast_float.LICENSE-APACHE`、`fast_float.LICENSE-BOOST` 和 `fast_float.LICENSE-MIT`。
+- 更新时核对版本和 SHA，完整替换头文件和许可证，用 `diff -qr ../fast_float/include/fast_float src/notshapely/include/fast_float` 核对，原始文件单独提交并排除格式化。
+- WKT 在 `interchange.hpp` 调用 `fast_float::from_chars`。jsoncons 的本地适配集中在 `jsoncons/json_parser.hpp` 的 `read_decimal`，供有序 DOM 与流式读取共用。更新 jsoncons 后需要重新应用此适配。保留整数、超大数标签和属性顺序，浮点下溢保留带符号的零。回归测试见 `tests/test_interchange.py`。
+
 ## 算法和接口参考（构建时无需这些仓库）
 
-- ../fast-crossing/ @ 73d4452087457b8a1f7189efacbceb1dd2b944c7 — 点与多边形
+- ../fast-crossing/ v0.2.0 @ 73d4452087457b8a1f7189efacbceb1dd2b944c7 — 点与多边形、`src/quiver.hpp` 的局部米制坐标，与 `tf.lla2enu`、`tf.enu2lla` 的 `cheap_ruler=True` 路径对照。相关公式见 ../headers/ 的 `include/cubao/crs_transform.hpp`。
+- ../pybind11_coordtransform/ v0.1.3 @ 070051f7027a2c120082417f453f5dbddb328c3a — `src/main.cpp` 的 WGS84 与 GCJ-02 近似模型。对照测试显式关闭上游的地域判断。
+- 两组转换在 `src/notshapely/include/extras/coordinate_transforms.hpp` 中用 C++17 独立实现。两份参考仓库的许可证与随包提供的 `docs/licenses/pybind11-jsoncons` 逐字节相同。参考 wheel 和 mpmath 仅用于对照和基准。
 - ../flatbush/ @ 0701b9d186499d73fee1ddfcb1f1e0e873de052d — 静态索引和 v3 二进制格式
 - ../rbush/ @ e59712716a84dda2e31f9b471b32faa178d8056f — 动态索引和 JSON 结构
 
