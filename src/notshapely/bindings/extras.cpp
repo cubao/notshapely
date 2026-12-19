@@ -213,10 +213,10 @@ struct Dynamic
     }
 };
 } // namespace
-void bind_extras(nb::module_ &parent)
+nb::module_ bind_extras(nb::module_ &parent)
 {
     auto m = parent.def_submodule(
-        "extras", "Packed and mutable two-dimensional spatial indexes.");
+        "extras", "Spatial indexes and coordinate transformations.");
     using namespace ns::extras;
     auto f = nb::class_<Flatbush>(m, "Flatbush");
     f.def(nb::init<size_t, int>(), "num_items"_a, "node_size"_a = 16)
@@ -329,4 +329,5 @@ void bind_extras(nb::module_ &parent)
         r.def(name, [rq](const Dynamic &t, double a, double b, double c,
                          double d) { return rq(t, box(a, b, c, d)); });
     }
+    return m;
 }

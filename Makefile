@@ -30,3 +30,9 @@ benchmark_gometry: build
 	@for lib in notshapely gometry shapely; do \
 		RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/geometry_memory.py $$lib >&2 || exit 1; \
 	done
+
+.PHONY: benchmark_transforms
+benchmark_transforms: build
+	uv pip install fast-crossing==0.2.0 pybind11-coordtransform==0.1.3 mpmath==1.3.0
+	.venv/bin/python -m pytest -q tests/test_coordinate_transforms.py tests/test_coordinate_transform_compat.py
+	.venv/bin/python benchmarks/coordinate_transforms.py

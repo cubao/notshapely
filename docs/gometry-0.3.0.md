@@ -1,6 +1,6 @@
 # notshapely 0.3.0 性能与互操作验证
 
-0.3.0 继续使用 XY 做平面运算。批量点构造、点索引和长线查询采用了[第一轮优化](gometry-optimization.md)。本次加入 Google Polyline 和可选的 Z 扩展，并用 [fast_float 9.0.1](dependencies.md#fast_float) 解析 WKT 和 JSON 浮点数。运行时依赖仍只有 NumPy。
+0.3.0 继续使用 XY 做平面运算。批量点构造、点索引和长线查询采用了[第一轮优化](gometry-optimization.md)。本次加入 Google Polyline 和可选的 Z 扩展，并用 [fast_float 9.0.1](dependencies.md#fast_float) 解析 WKT 和 JSON 浮点数。运行时依赖仍只有 NumPy。局部 ENU 与 GCJ-02 的精度和速度见[坐标转换复测](coordinate-transforms.md)。
 
 - 10 万点构造由 64.22 ms 降到 9.98 ms，高命中矩形相交由 4.48 ms 降到 0.33 ms。建树后进程峰值内存降低 42.6%。
 - 65536 顶点多边形使用同一份输入时，接入 fast_float 后，WKT 读取由 4.22 ms 降到 1.69 ms，GeoJSON 坐标流由 8.34 ms 降到 6.70 ms。

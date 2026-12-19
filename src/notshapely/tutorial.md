@@ -28,7 +28,7 @@ assert part.area == 4
 assert ns.from_wkb(part.wkb).equals(part)
 ```
 
-平面运算使用 XY。距离单位与输入坐标一致，面积用该单位的平方。经纬度数据要算米或平方米时，请先投影。`set_srid` 只设置标识，坐标转换可用 `transform` 配合你选择的转换函数。
+平面运算使用 XY。距离单位与输入坐标一致，面积用该单位的平方。经纬度数据要算米或平方米时，请先投影。小范围可用 `extras.lla2enu_cheap` 近似换算。`set_srid` 只设置标识，其他坐标转换可用 `transform` 配合你选择的转换函数。
 
 ## 2. 从 Shapely 迁移
 
@@ -147,6 +147,38 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 - `set_coordinates` 对单个几何返回新对象，对 NumPy 对象数组可能原地替换元素。要保留原数组，先复制数组。Geometry、Feature 和 FeatureCollection 都可用 `obj.set_coordinates(xy_or_xyz)` 按快照顺序更新自身。行数需匹配，包含环的闭合点。
 - `contains_xy` 对面排除边界，`intersects_xy` 包含边界。重复查询同一多边形时复用边缓存。可用 `prepare` 预热、`is_prepared` 检查、`destroy_prepared` 清除。本库的缓存实现与 GEOS 有别。
 - `None` 表示缺失，`ns.Point()` 表示空点。分别用 `is_missing` 和 `is_empty` 检查。读取空点坐标会抛出 ValueError。解析无效 WKT/WKB 时默认抛错，可用 `on_invalid="ignore"` 返回 None。
+
+### 局部坐标和 GCJ-02
+
+四个函数都在 `notshapely.extras` 中。坐标以 X、Y 或 X、Y、Z 排列，支持单个向量或任意 `(..., 2)`、`(..., 3)` 数组。返回相同形状的独立 float64 数组。对 Geometry、Feature、FeatureCollection 调用函数会得到转换后的副本，直接调用对象方法则更新自身并返回 `self`。
+
+```python
+import numpy as np
+import notshapely as ns
+from notshapely import extras as tf
+
+route = ns.LineString([[121.5, 31.2, 14.2], [121.505, 31.223, 84.5]])
+anchor = route.as_numpy()[0]
+fc = ns.FeatureCollection([ns.Feature(route, {"name": "A"}).id(7)])
+local = tf.lla2enu_cheap(fc)
+np.testing.assert_allclose(local.as_numpy()[1], [476.52178564, 2550.07688581, 70.3])
+assert local.enu2lla_cheap(anchor_lla=anchor) is local
+np.testing.assert_allclose(local.as_numpy(), fc.as_numpy())
+assert local[0].id() == 7 and local[0].properties() == {"name": "A"}
+
+lng, lat = tf.wgs84_to_gcj02(121.473701, 31.230401)
+np.testing.assert_allclose(tf.gcj02_to_wgs84(lng, lat), [121.473701, 31.230401],
+                           rtol=0, atol=1e-10)
+gcj = tf.wgs84_to_gcj02(route)
+np.testing.assert_array_equal(gcj.as_numpy()[:, 2], route.as_numpy()[:, 2])
+np.testing.assert_allclose(gcj.gcj02_to_wgs84().as_numpy(), route.as_numpy(),
+                           rtol=0, atol=1e-10)
+```
+
+- `lla2enu_cheap(llas, anchor_lla=None)` 按锚点纬度计算固定比例，将经纬度差换算为向东和向北的米数。经度在前，纬度在后，单位为度。高程按米相减。省略锚点时，整次调用共用第一个非空坐标，跨 Feature 也不重置。跨批次比较时请明确传入同一个锚点。
+- `enu2lla_cheap(enus, anchor_lla)` 使用同一锚点还原。锚点可用非空 Point、二元或三元向量，省略高程时按零处理。二维输入保持二维。局部近似不处理地球曲率随位置的变化，也不自动跨越 180° 经线。锚点纬度必须在南北两极之间。
+- `wgs84_to_gcj02` 和 `gcj02_to_wgs84` 还接受分开的 `lng, lat` 参数，返回二元组。两者都保留 Z，对所有点应用近似公式，**没有境内判断**。逆向通过迭代求解，往返误差只衡量公式的数值一致性。该模型在极点无定义，靠近极点时反解可能不唯一。
+- 转换保留几何结构、各部件的维度、ID、属性和附加字段。SRID、存储在属性里的坐标以及外部提供的 `bbox` 不会自动更新。对象的新坐标会使内部几何缓存失效，已有快照和索引保持原数据。非有限值、无效锚点或逆向无法收敛会抛出 `ValueError`，原对象保持不变。
 
 ## 5. 如何选空间索引
 

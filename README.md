@@ -57,6 +57,28 @@ assert ns.from_polyline(text, **options).coordinates() == line.coordinates()
 
 二维串按 Y、X 顺序写入。三维串使用本库的 Y、X、Z 扩展，只能与约定相同的解码器互读。串中不记录维度、精度或 CRS。详见[使用教程](src/notshapely/tutorial.md#google-polyline)。
 
+## 局部坐标和 GCJ-02
+
+`notshapely.extras` 提供四个转换函数，接收单点、末维为 2 或 3 的坐标数组，也可以传入几何、Feature 或 FeatureCollection。函数返回新数组或新对象。对象上的同名方法更新自身并返回 `self`。
+
+```python
+import numpy as np
+import notshapely as ns
+from notshapely import extras as tf
+
+lla = np.array([[121.5, 31.2, 14.2], [121.505, 31.223, 84.5]])
+anchor = lla[0]
+enu = tf.lla2enu_cheap(lla, anchor_lla=anchor)
+np.testing.assert_allclose(tf.enu2lla_cheap(enu, anchor), lla)
+
+fc = ns.FeatureCollection([ns.Feature(ns.LineString(lla), {"id": 7})])
+local = tf.lla2enu_cheap(fc, anchor)
+local.enu2lla_cheap(anchor).wgs84_to_gcj02().gcj02_to_wgs84()
+np.testing.assert_allclose(local.as_numpy(), fc.as_numpy(), rtol=0, atol=1e-10)
+```
+
+经纬度按经度、纬度排列。局部 ENU 用锚点处的比例换算为东、北、上三个方向的米数，适合小范围使用。GCJ-02 转换逐点计算，不判断是否在中国境内，保留原有 Z。详见[转换约定](src/notshapely/tutorial.md#局部坐标和-gcj-02)和[精度复测](docs/coordinate-transforms.md)。
+
 ## GeoJSON 与 Geobuf
 
 ```python
@@ -167,6 +189,7 @@ C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyl
 - ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
 - ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
 - ../fast-crossing/ 和 ../headers/ 提供点在多边形内判断的实现参考。
+- ../fast-crossing/ 的 cheap-ruler 模式和 ../pybind11_coordtransform/ 提供坐标转换参考。
 - ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
 - ../pybind11-jsoncons/ 提供 Python 值转换参考。
 - ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
