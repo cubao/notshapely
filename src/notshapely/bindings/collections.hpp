@@ -8,18 +8,15 @@ struct InputArray
     ns::Inputs values;
     explicit InputArray(nb::handle x) : array(batch::objects(x))
     {
-        auto flat = array.attr("ravel")();
-        size_t count = nb::len(flat);
+        batch::Operand flat(array);
+        size_t count = nb::cast<size_t>(array.attr("size"));
         values.reserve(count);
-        for (size_t i = 0; i < count; ++i) {
-            nb::object item = flat[i];
-            values.push_back(item.is_none() ? nullptr : &batch::node(item));
-        }
+        for (size_t i = 0; i < count; ++i)
+            values.push_back(flat.get(i));
     }
 };
 inline nb::object many(nb::handle x, int mode, bool z, bool index)
 {
-    auto np = batch::numpy();
     InputArray a(x);
     nb::list result;
     std::vector<size_t> ids;
@@ -33,7 +30,7 @@ inline nb::object many(nb::handle x, int mode, bool z, bool index)
         }
     auto data = batch::objects(result);
     if (index)
-        return nb::make_tuple(data, np.attr("asarray")(nb::cast(ids), "intp"));
+        return nb::make_tuple(data, batch::index_array(ids));
     return data;
 }
 inline nb::object coordinates(nb::handle x, bool z, bool index)
@@ -66,7 +63,7 @@ inline nb::object coordinates(nb::handle x, bool z, bool index)
             gather(gather, *p);
         }
     if (index)
-        return nb::make_tuple(data, np.attr("asarray")(nb::cast(ids), "intp"));
+        return nb::make_tuple(data, batch::index_array(ids));
     return data;
 }
 inline nb::object assign_coords(nb::object x, nb::object coords)
@@ -95,10 +92,53 @@ inline nb::object assign_coords(nb::object x, nb::object coords)
     }
     return out;
 }
+inline nb::object point_array(nb::handle input)
+{
+    auto np = batch::numpy();
+    // A noncontiguous view or an integer array needs at most one numeric
+    // conversion. Keep the original shape, including zero-sized batch axes.
+    using Buffer = nb::ndarray<nb::numpy, const double, nb::c_contig>;
+    Buffer a;
+    if (!nb::try_cast(input, a, false) ||
+        reinterpret_cast<uintptr_t>(a.data()) % alignof(double) != 0) {
+        auto data =
+            np.attr("require")(input, "float64", nb::make_tuple("C", "A"));
+        a = nb::cast<Buffer>(data);
+    }
+    auto dim = a.shape(a.ndim() - 1);
+    if (dim != 2 && dim != 3)
+        throw nb::value_error("Expected XY or XYZ");
+    size_t count = a.size() / dim;
+    auto out = np.attr("empty")(count, "object");
+    batch::ObjectBuffer result(out, true);
+    for (size_t i = 0; i < count; ++i) {
+        batch::signal_check(i);
+        auto p = a.data() + dim * i;
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
+            (dim == 3 && !std::isfinite(p[2])))
+            throw nb::value_error("Non-finite value");
+        result.set(i, wrap(make_node(Position{p[0], p[1], dim == 3 ? p[2] : 0},
+                                     dim == 3)));
+    }
+    if (a.ndim() == 2)
+        return out;
+    auto shape = nb::cast<std::vector<size_t>>(input.attr("shape"));
+    shape.pop_back();
+    return out.attr("reshape")(nb::cast(shape));
+}
 inline nb::object factory(nb::object input, int id, int rank)
 {
     if (input.is_none())
         return nb::none();
+    // Subclasses (notably masked arrays) may give tolist() special meaning.
+    // Preserve the existing empty-point constructor for zero-column rows.
+    if (id == 0 && input.type().is(batch::numpy().attr("ndarray"))) {
+        nb::tuple shape = nb::cast<nb::tuple>(input.attr("shape"));
+        auto kind = nb::cast<std::string>(input.attr("dtype").attr("kind"));
+        if (shape.size() >= 2 && nb::cast<size_t>(shape[shape.size() - 1]) &&
+            (kind == "f" || kind == "i" || kind == "u"))
+            return point_array(input);
+    }
     if (nb::isinstance<GeoJSON>(input))
         input = python(unbox(batch::node(input)).value().at("coordinates"));
     Json a = convert(input);

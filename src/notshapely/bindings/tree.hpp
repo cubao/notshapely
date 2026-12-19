@@ -5,12 +5,14 @@ namespace binding
 inline nb::object indices(const std::vector<size_t> &left,
                           const std::vector<size_t> &right, bool scalar)
 {
-    auto np = batch::numpy();
-    auto r = np.attr("asarray")(nb::cast(right), "intp");
     if (scalar)
-        return r;
-    return np.attr("stack")(
-        nb::make_tuple(np.attr("asarray")(nb::cast(left), "intp"), r));
+        return batch::index_array(right);
+    auto out =
+        batch::numpy().attr("empty")(nb::make_tuple(2, right.size()), "intp");
+    auto dst = nb::cast<nb::ndarray<nb::numpy, intptr_t, nb::c_contig>>(out);
+    std::copy(left.begin(), left.end(), dst.data());
+    std::copy(right.begin(), right.end(), dst.data() + right.size());
+    return out;
 }
 inline void bind_tree(nb::module_ &m)
 {
@@ -30,11 +32,15 @@ inline void bind_tree(nb::module_ &m)
             "query",
             [](const T &t, nb::object x, std::optional<std::string> pred,
                nb::object d) {
-                InputArray input(x);
-                std::vector<size_t> left, right;
                 bool is_dwithin = pred == "dwithin";
                 if (is_dwithin && d.is_none())
                     throw nb::value_error("dwithin requires distance");
+                auto predicate = pred.value_or("");
+                if (!is_dwithin && nb::isinstance<GeoJSON>(x))
+                    return batch::index_array(
+                        t.query(batch::node(x), predicate, 0));
+                InputArray input(x);
+                std::vector<size_t> left, right;
                 nb::object limits = nb::none();
                 if (is_dwithin)
                     limits =
@@ -43,13 +49,11 @@ inline void bind_tree(nb::module_ &m)
                             .attr("ravel")();
                 for (size_t i = 0; i < input.values.size(); ++i)
                     if (auto p = input.values[i]) {
-                        for (auto k :
-                             t.query(*p, pred.value_or(""),
-                                     is_dwithin ? nb::cast<double>(limits[i])
-                                                : 0)) {
-                            left.push_back(i);
-                            right.push_back(k);
-                        }
+                        auto hits = t.query(
+                            *p, predicate,
+                            is_dwithin ? nb::cast<double>(limits[i]) : 0);
+                        left.insert(left.end(), hits.size(), i);
+                        right.insert(right.end(), hits.begin(), hits.end());
                     }
                 return indices(left, right,
                                nb::cast<int>(input.array.attr("ndim")) == 0);
@@ -61,8 +65,16 @@ inline void bind_tree(nb::module_ &m)
             [](const T &t, nb::object x) -> nb::object {
                 if (!t.size())
                     return nb::none();
+                if (nb::isinstance<GeoJSON>(x)) {
+                    auto &g = batch::node(x);
+                    if (is_empty(g))
+                        throw nb::value_error("Missing or empty geometry");
+                    return nb::cast(
+                        t.nearest(g, INFINITY, false, false).at(0).first);
+                }
                 InputArray input(x);
                 std::vector<size_t> ids;
+                ids.reserve(input.values.size());
                 for (auto p : input.values) {
                     if (!p || is_empty(*p))
                         throw nb::value_error("Missing or empty geometry");
@@ -71,9 +83,8 @@ inline void bind_tree(nb::module_ &m)
                 }
                 if (!nb::cast<int>(input.array.attr("ndim")))
                     return nb::cast(ids.at(0));
-                return batch::numpy()
-                    .attr("asarray")(nb::cast(ids), "intp")
-                    .attr("reshape")(input.array.attr("shape"));
+                return batch::index_array(ids).attr("reshape")(
+                    input.array.attr("shape"));
             },
             "geometry"_a.none())
         .def(
@@ -91,15 +102,16 @@ inline void bind_tree(nb::module_ &m)
                                                   exclude, all)) {
                             left.push_back(i);
                             right.push_back(hit.first);
-                            d.push_back(hit.second);
+                            if (distances)
+                                d.push_back(hit.second);
                         }
                     }
                 auto ids = indices(
                     left, right, nb::cast<int>(input.array.attr("ndim")) == 0);
                 if (!distances)
                     return ids;
-                return nb::make_tuple(ids, batch::numpy().attr("asarray")(
-                                               nb::cast(d), "float64"));
+                return nb::make_tuple(
+                    ids, batch::numeric_array<double>(d, "float64"));
             },
             "geometry"_a.none(), "max_distance"_a = nb::none(),
             "return_distance"_a = false, "exclusive"_a = false,

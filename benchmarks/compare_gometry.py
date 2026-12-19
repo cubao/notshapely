@@ -55,7 +55,8 @@ def scalar(lib, size):
         nonlocal p
         p = lib.from_wkb(data)
 
-    measure("area.first", size, lib, lambda: p.area, reset)
+    for field in ("area", "length", "bounds"):
+        measure(field + ".first", size, lib, lambda: getattr(p, field), reset)
     for key, wkt in [
         ("inside", "0 0"),
         ("edge", "1 0"),
@@ -113,6 +114,8 @@ def line(lib, size):
     np.testing.assert_allclose([locate(), interp().x], [d, d])
     for label, fn in [("locate", locate), ("interpolate", interp)]:
         measure(label + ".first", size, lib, fn, reset)
+        if label == "locate":
+            measure("locate.second", size, lib, fn, lambda: (reset(), locate()))
         measure(label, size, lib, fn)
     if lib is g:
         payload = r.encode(pts)
@@ -142,6 +145,16 @@ def batch(lib, size):
     measure("points", size, lib, lambda: lib.points(xy))
     measure("distance", size, lib, dist)
     measure("points+distance", size, lib, lambda: lib.distance(lib.points(xy), q))
+    for field, expected_values in [
+        ("bounds", np.column_stack([xy, xy])),
+        ("is_empty", np.zeros(size, dtype=bool)),
+    ]:
+
+        def values(field=field):
+            return getattr(a, field) if lib is g else getattr(lib, field)(a)
+
+        np.testing.assert_array_equal(values(), expected_values)
+        measure("points." + field, size, lib, values)
     if size <= 10000:
 
         def loop():
@@ -175,10 +188,16 @@ def batch(lib, size):
             measure(f"{'query' if exact else 'bbox'}.{end}", size, lib, query)
 
 
-def bent(lib, size):
-    x = np.arange(size) * 0.001
-    data = s.LineString(np.column_stack([x, np.sin(x * 10)])).wkb
-    line = lib.from_wkb(data)
+def projection(lib, xy, label):
+    size = len(xy)
+    data = s.LineString(xy).wkb
+    line = None
+
+    def reset():
+        nonlocal line
+        line = lib.from_wkb(data)
+
+    reset()
     ref = s.from_wkb(data)
     q = lib.from_wkt("POINT (1.25 0.1)")
 
@@ -196,8 +215,20 @@ def bent(lib, size):
         [locate(), interp().x],
         [ref.project(s.Point(1.25, 0.1)), ref.interpolate(0.8, normalized=True).x],
     )
-    measure("bent.locate", size, lib, locate)
-    measure("bent.interpolate", size, lib, interp)
+    measure(label + ".locate.first", size, lib, locate, reset)
+    measure(label + ".locate.second", size, lib, locate, lambda: (reset(), locate()))
+    measure(label + ".locate", size, lib, locate)
+    measure(label + ".interpolate", size, lib, interp)
+
+
+def bent(lib, size):
+    x = np.arange(size) * 0.001
+    projection(lib, np.column_stack([x, np.sin(x * 10)]), "bent")
+
+
+def jumps(lib, size):
+    # Consecutive segments have highly overlapping envelopes.
+    projection(lib, np.random.default_rng(42).normal(size=(size, 2)), "jumps")
 
 
 def overlay(lib, size):
@@ -224,6 +255,7 @@ if __name__ == "__main__":
     for test, sizes in [
         (overlay, [4]),
         (bent, [4096, 65536]),
+        (jumps, [4096, 65536]),
         (scalar, [4, 64, 1024, 4096, 65536]),
         (line, [16, 256, 4096, 65536]),
         (batch, [1, 100, 1000, 10000, 100000]),

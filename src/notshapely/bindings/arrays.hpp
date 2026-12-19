@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 // Use numpy for shape broadcasting; kernels always operate on native nodes.
 namespace batch
 {
@@ -9,6 +10,19 @@ inline void signal_check(size_t i)
         throw nb::python_error();
 }
 inline nb::object numpy() { return nb::module_::import_("numpy"); }
+// Allocate the final NumPy buffer once, without boxing every C++ element.
+template <class T, class U>
+nb::object numeric_array(const std::vector<U> &values, const char *dtype)
+{
+    auto out = numpy().attr("empty")(values.size(), dtype);
+    auto dst = nb::cast<nb::ndarray<nb::numpy, T, nb::c_contig>>(out);
+    std::copy(values.begin(), values.end(), dst.data());
+    return out;
+}
+inline nb::object index_array(const std::vector<size_t> &values)
+{
+    return numeric_array<intptr_t>(values, "intp");
+}
 inline nb::object objects(nb::handle x)
 {
     auto np = numpy();
@@ -52,16 +66,22 @@ template <class T> nb::object result(T x)
     else
         return nb::cast(x);
 }
-template <class T> nb::object absent(const std::string &name)
+template <class T> T missing_value(const std::string &name)
 {
     if constexpr (std::is_same_v<T, bool>)
-        return nb::cast(false);
-    if constexpr (std::is_same_v<T, std::array<double, 4>>)
-        return nb::make_tuple(NAN, NAN, NAN, NAN);
-    if constexpr (std::is_integral_v<T>)
-        return nb::cast(name.find("get_num_") == 0 ? 0 : -1);
-    if constexpr (std::is_floating_point_v<T>)
-        return nb::cast(double(NAN));
+        return false;
+    else if constexpr (std::is_same_v<T, std::array<double, 4>>)
+        return {NAN, NAN, NAN, NAN};
+    else if constexpr (std::is_integral_v<T>)
+        return name.find("get_num_") == 0 ? 0 : -1;
+    else
+        return std::numeric_limits<T>::quiet_NaN();
+}
+template <class T> nb::object absent(const std::string &name)
+{
+    if constexpr (std::is_arithmetic_v<T> ||
+                  std::is_same_v<T, std::array<double, 4>>)
+        return result(missing_value<T>(name));
     return nb::none();
 }
 template <class T, class F> nb::object apply(nb::object a, F fn)
@@ -92,6 +112,93 @@ template <class T, class F> nb::object apply(nb::object a, F fn)
         return out.attr("reshape")(dims);
     }
 }
+// NumPy object arrays export PyObject* slots as PEP 3118 format O. Keep
+// the exporter alive for the whole traversal, including temporary ravel copies.
+// memcpy also permits unaligned slots.
+class ObjectBuffer
+{
+    Py_buffer view{};
+    char *slot(size_t i) const
+    {
+        return static_cast<char *>(view.buf) + i * sizeof(PyObject *);
+    }
+
+  public:
+    explicit ObjectBuffer(nb::handle flat, bool writable = false)
+    {
+        int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT;
+        if (writable)
+            flags |= PyBUF_WRITABLE;
+        if (PyObject_GetBuffer(flat.ptr(), &view, flags) < 0)
+            throw nb::python_error();
+        if (view.itemsize != sizeof(PyObject *) || !view.format ||
+            std::string_view(view.format) != "O") {
+            PyBuffer_Release(&view);
+            throw nb::type_error("Expected an object array");
+        }
+    }
+    ObjectBuffer(const ObjectBuffer &) = delete;
+    ObjectBuffer &operator=(const ObjectBuffer &) = delete;
+    ~ObjectBuffer() { PyBuffer_Release(&view); }
+    PyObject *get(size_t i) const
+    {
+        PyObject *p;
+        std::memcpy(&p, slot(i), sizeof(p));
+        return p;
+    }
+    // Only used on a new object array, whose slots initially contain None.
+    void set(size_t i, nb::object value)
+    {
+        auto old = get(i);
+        auto p = value.release().ptr();
+        std::memcpy(slot(i), &p, sizeof(p));
+        Py_XDECREF(old);
+    }
+};
+struct Operand
+{
+    std::optional<ObjectBuffer> storage;
+    const Node *fixed = nullptr;
+    explicit Operand(nb::handle obj)
+    {
+        if (nb::isinstance<GeoJSON>(obj))
+            fixed = &node(obj);
+        else
+            storage.emplace(obj.attr("ravel")());
+    }
+    const Node *get(size_t i) const
+    {
+        if (fixed)
+            return fixed;
+        nb::handle v(storage->get(i));
+        return !v.is_valid() || v.is_none() ? nullptr : &node(v);
+    }
+};
+// Unary and binary numeric kernels write into the final array. Python scalar
+// and object-valued calls keep their existing conversion rules.
+template <class T, class F> nb::object numeric_apply(nb::handle layout, F fn)
+{
+    constexpr bool bounds = std::is_same_v<T, std::array<double, 4>>;
+    using Scalar = std::conditional_t<bounds, double, T>;
+    const char *dtype = std::is_same_v<T, bool>  ? "bool"
+                        : std::is_same_v<T, int> ? "int32"
+                                                 : "float64";
+    nb::object dims = layout.attr("shape");
+    if constexpr (bounds)
+        dims = dims + nb::make_tuple(4);
+    auto out = numpy().attr("empty")(dims, dtype);
+    auto dst = nb::cast<nb::ndarray<nb::numpy, Scalar, nb::c_contig>>(out);
+    size_t count = dst.size() / (bounds ? 4 : 1);
+    for (size_t i = 0; i < count; ++i) {
+        signal_check(i);
+        if constexpr (bounds) {
+            auto box = fn(i);
+            std::copy(box.begin(), box.end(), dst.data() + i * 4);
+        } else
+            dst.data()[i] = fn(i);
+    }
+    return out;
+}
 template <class F> void unary(nb::module_ &m, const char *name, F f)
 {
     m.def(
@@ -103,6 +210,18 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
             if (nb::isinstance<GeoJSON>(x))
                 return result(f(node(x)));
             auto a = objects(x);
+            if constexpr (std::is_same_v<T, int> || std::is_same_v<T, double> ||
+                          std::is_same_v<T, bool> ||
+                          std::is_same_v<T, std::array<double, 4>>) {
+                if (nb::cast<int>(a.attr("ndim")) > 0) {
+                    Operand values(a);
+                    auto missing = missing_value<T>(key);
+                    return numeric_apply<T>(a, [&](size_t i) {
+                        auto p = values.get(i);
+                        return p ? f(*p) : missing;
+                    });
+                }
+            }
             auto flat = a.attr("ravel")();
             return apply<T>(a, [&](size_t i) {
                 nb::object v = flat[i];
@@ -111,29 +230,6 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
         },
         "geometry"_a.none());
 }
-// Keep the flattened list alive while borrowing its geometry references.
-// A scalar operand is unboxed once instead of expanding it to N Python objects.
-struct Operand
-{
-    nb::object storage;
-    const Node *fixed = nullptr;
-    explicit Operand(nb::object obj)
-    {
-        if (nb::isinstance<GeoJSON>(obj))
-            fixed = &node(obj);
-        else
-            storage = obj.attr("ravel")().attr("tolist")();
-    }
-    const Node *get(size_t i) const
-    {
-        if (fixed)
-            return fixed;
-        nb::handle v(PyList_GetItem(storage.ptr(), i));
-        if (!v.is_valid())
-            throw nb::python_error();
-        return v.is_none() ? nullptr : &node(v);
-    }
-};
 template <class F>
 nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
 {
@@ -170,20 +266,11 @@ template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
                           std::is_same_v<T, double>) {
                 if (nb::cast<int>(layout.attr("ndim")) > 0) {
                     Operand lhs(a), rhs(b);
-                    auto out = numpy().attr("empty")(
-                        layout.attr("shape"),
-                        std::is_same_v<T, bool> ? "bool" : "float64");
-                    auto dst =
-                        nb::cast<nb::ndarray<nb::numpy, T, nb::c_contig>>(out);
-                    auto size = dst.size();
-                    for (size_t i = 0; i < size; ++i) {
-                        signal_check(i);
+                    return numeric_apply<T>(layout, [&](size_t i) {
                         auto p = lhs.get(i), q = rhs.get(i);
-                        dst.data()[i] =
-                            p && q ? f(*p, *q)
-                                   : std::numeric_limits<T>::quiet_NaN();
-                    }
-                    return out;
+                        return p && q ? f(*p, *q)
+                                      : std::numeric_limits<T>::quiet_NaN();
+                    });
                 }
             }
             if (left || right) {

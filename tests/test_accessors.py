@@ -72,3 +72,62 @@ def test_numeric_broadcast():
     np.testing.assert_equal(ns.intersects(pts[:2], [None, pts[1]]), [False, True])
     with pytest.raises((TypeError, RuntimeError)):
         ns.distance(origin, [1, 2])
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "area",
+        "length",
+        "bounds",
+        "is_empty",
+        "is_valid",
+        "has_z",
+        "get_x",
+        "get_type_id",
+        "get_num_geometries",
+    ],
+)
+def test_numpy_numeric_results(name):
+    data = [
+        "POINT Z (1 2 3)",
+        "LINESTRING (1 2, 4 6)",
+        "POLYGON ((0 0, 0 2, 2 2, 2 0, 0 0))",
+        "POINT (4 5)" if name == "get_x" else "POINT EMPTY",
+        "GEOMETRYCOLLECTION EMPTY",
+        None,
+    ]
+
+    def objects(lib):
+        out = np.empty(len(data), dtype=object)
+        for i, wkt in enumerate(data):
+            out[i] = lib.from_wkt(wkt) if wkt else None
+        out.flags.writeable = False
+        return out.reshape(2, 3)[:, ::-1].T
+
+    a, ref = objects(ns), objects(sh)
+    for x, y in [(a, ref), (a[:0], ref[:0])]:
+        result, expected = getattr(ns, name)(x), getattr(sh, name)(y)
+        np.testing.assert_equal(result, expected)
+        assert result.dtype == expected.dtype
+
+
+def test_object_array_references():
+    # Use non-contiguous views and then discard the original arrays.
+    a = ns.points(np.arange(24).reshape(3, 4, 2))[:, ::-1]
+    a[1, 2] = None
+    a.setflags(write=False)
+    tree = ns.STRtree(a)
+    expected = ns.get_coordinates(a)
+    for _ in range(3):
+        np.testing.assert_equal(
+            ns.distance(a, a), np.where(ns.is_missing(a), np.nan, 0)
+        )
+    del a
+    np.testing.assert_equal(ns.get_coordinates(tree.geometries), expected)
+    # A failure partway through construction must release the partial array.
+    with pytest.raises(ValueError):
+        ns.points(np.array([[1.0, 2.0], [np.nan, 0.0]]))
+    for lib, error in [(ns, ValueError), (sh, sh.errors.GEOSException)]:
+        with pytest.raises(error, match="empty Point"):
+            lib.get_x([lib.from_wkt("POINT (1 2)"), lib.from_wkt("POINT EMPTY")])

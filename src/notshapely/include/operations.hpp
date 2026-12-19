@@ -3,6 +3,7 @@
 #include <boost/geometry.hpp>
 #include <boost/geometry/geometries/adapted/std_variant.hpp>
 #include <boost/geometry/geometries/geometry_collection.hpp>
+#include <boost/geometry/index/rtree.hpp>
 #include <optional>
 #include <polygon_query.hpp>
 namespace mapbox::geojson
@@ -18,6 +19,9 @@ using Lines = bg::model::multi_linestring<L>;
 using Areas = bg::model::multi_polygon<A>;
 using Part = std::variant<Points, Lines, Areas>;
 using Shape = bg::model::geometry_collection<Part>;
+using Box = bg::model::box<P>;
+using BoxItem = std::pair<Box, size_t>;
+using BoxTree = bg::index::rtree<BoxItem, bg::index::dynamic_rstar>;
 
 inline P project(const Point &p) { return {p.x, p.y}; }
 template <class T, class U> void copy_line(T &out, const U &in)
@@ -76,8 +80,15 @@ inline void append(Shape &out, const Node &node)
         node.data);
 }
 } // namespace planar
+// No pointers into the source line: a snapshot may outlive its original.
+struct LineIndex
+{
+    std::vector<double> offsets;
+    std::optional<planar::BoxTree> blocks;
+};
 struct GeometryCache
 {
+    std::unique_ptr<LineIndex> line;
     std::optional<planar::Shape> geom;
     std::unique_ptr<PolygonQuery> polygon;
     std::optional<double> area;
@@ -94,17 +105,22 @@ inline const Node &unbox(const Node &n)
         throw std::invalid_argument("Expected geometry or Feature");
     return n.kind == Kind::Feature ? std::get<Node::Children>(n.data).at(0) : n;
 }
+inline GeometryCache &geometry_cache(const Node &v)
+{
+    if (!v.cache)
+        v.cache = std::make_shared<GeometryCache>();
+    return *v.cache;
+}
 inline GeometryCache &planar_cache(const Node &n)
 {
     auto &v = unbox(n);
-    if (!v.cache)
-        v.cache = std::make_shared<GeometryCache>();
-    if (!v.cache->geom) {
+    auto &cache = geometry_cache(v);
+    if (!cache.geom) {
         planar::Shape s;
         planar::append(s, v);
-        v.cache->geom.emplace(std::move(s));
+        cache.geom.emplace(std::move(s));
     }
-    return *v.cache;
+    return cache;
 }
 inline const planar::Shape &shape(const Node &n)
 {
@@ -116,18 +132,16 @@ inline const PolygonQuery *polygon_query(const Node &n)
     if (!std::holds_alternative<g::polygon<double>>(v.data) &&
         !std::holds_alternative<g::multi_polygon<double>>(v.data))
         return nullptr;
-    if (!v.cache)
-        v.cache = std::make_shared<GeometryCache>();
-    if (!v.cache->polygon)
-        v.cache->polygon = std::make_unique<PolygonQuery>(v);
-    return v.cache->polygon.get();
+    auto &polygon = geometry_cache(v).polygon;
+    if (!polygon)
+        polygon = std::make_unique<PolygonQuery>(v);
+    return polygon.get();
 }
 inline Node snapshot(const Node &n)
 {
     // Share only the cache of the current value. Setters replace the whole
     // node.
-    if (!n.cache)
-        n.cache = std::make_shared<GeometryCache>();
+    geometry_cache(n);
     return n;
 }
 } // namespace mapbox::geojson
@@ -142,8 +156,6 @@ inline Node output(Kind type)
     Node n(Json::null());
     n.fields = Json();
     n.kind = type;
-    n.fields["type"] = kinds[int(type)];
-    n.fields["coordinates"] = array();
     return n;
 }
 inline mapbox::geojson::Point point(const P &p) { return {p.x(), p.y()}; }
@@ -217,31 +229,112 @@ inline Node collection()
     j["geometries"] = array();
     return Node(std::move(j));
 }
+// Work on nonempty native parts. Preserve the same empty-shell semantics as
+// planar::append, but avoid copying, orienting and closing rings for metrics.
+template <class F> bool any_part(const Node &n, const F &fn)
+{
+    return std::visit(
+        [&](const auto &x) {
+            using T = std::decay_t<decltype(x)>;
+            if constexpr (std::is_same_v<T, std::monostate>)
+                return false;
+            else if constexpr (std::is_same_v<T, mapbox::geojson::Point>)
+                return fn(x);
+            else if constexpr (std::is_same_v<T, Node::Children>) {
+                for (auto &child : x)
+                    if (any_part(child, fn))
+                        return true;
+                return false;
+            } else if constexpr (std::is_same_v<T, g::multi_polygon<double>> ||
+                                 std::is_same_v<T,
+                                                g::multi_line_string<double>>) {
+                for (auto &part : x) {
+                    if (part.empty())
+                        continue;
+                    if constexpr (std::is_same_v<T, g::multi_polygon<double>>)
+                        if (part.front().empty())
+                            continue;
+                    if (fn(part))
+                        return true;
+                }
+                return false;
+            } else if constexpr (std::is_same_v<T, g::polygon<double>>)
+                return !x.empty() && !x.front().empty() && fn(x);
+            else
+                return !x.empty() && fn(x);
+        },
+        n.data);
+}
 } // namespace op
+template <class L> double signed_area(const L &l)
+{
+    // Translate to the first vertex so a large common origin cancels before
+    // multiplication. The two edges touching the origin contribute zero.
+    double a = 0;
+    for (size_t i = 2; i < l.size(); ++i) {
+        auto &p = l[i - 1], &q = l[i];
+        a += (p.x - l[0].x) * (q.y - l[0].y) - (q.x - l[0].x) * (p.y - l[0].y);
+    }
+    return a / 2;
+}
 inline double area(const Node &n)
 {
-    auto &cache = planar_cache(n);
-    if (cache.area)
-        return *cache.area;
-    double a = 0;
-    for (auto &part : *cache.geom)
-        if (auto p = std::get_if<op::Areas>(&part))
-            a += boost::geometry::area(*p);
-    return cache.area.emplace(a);
+    auto &v = unbox(n);
+    if (v.kind != Kind::Polygon && v.kind != Kind::MultiPolygon &&
+        v.kind != Kind::GeometryCollection)
+        return 0;
+    auto &cached = geometry_cache(v).area;
+    if (cached)
+        return *cached;
+    double sum = 0;
+    op::any_part(v, [&](const auto &part) {
+        using T = std::decay_t<decltype(part)>;
+        if constexpr (std::is_same_v<T, g::polygon<double>>) {
+            double a = std::abs(signed_area(part.front()));
+            for (size_t i = 1; i < part.size(); ++i)
+                a -= std::abs(signed_area(part[i]));
+            sum += a;
+        }
+        return false;
+    });
+    return cached.emplace(sum);
+}
+// Prefix lengths, per-segment projection and total length must use the
+// same rounding. Scale via hypot if squaring the deltas would lose range.
+inline double segment_length(const mapbox::geojson::Point &a,
+                             const mapbox::geojson::Point &b)
+{
+    double dx = b.x - a.x, dy = b.y - a.y;
+    double square = dx * dx + dy * dy;
+    return std::isnormal(square) ? std::sqrt(square) : std::hypot(dx, dy);
 }
 inline double length(const Node &n)
 {
-    auto &cache = planar_cache(n);
-    if (cache.length)
-        return *cache.length;
-    double a = 0;
-    for (auto &part : *cache.geom) {
-        if (auto p = std::get_if<op::Areas>(&part))
-            a += boost::geometry::perimeter(*p);
-        if (auto p = std::get_if<op::Lines>(&part))
-            a += boost::geometry::length(*p);
-    }
-    return cache.length.emplace(a);
+    auto &v = unbox(n);
+    if (v.kind == Kind::Point || v.kind == Kind::MultiPoint)
+        return 0;
+    auto &cached = geometry_cache(v).length;
+    if (cached)
+        return *cached;
+    double sum = 0;
+    auto line = [&](const auto &l) {
+        for (size_t i = 1; i < l.size(); ++i)
+            sum += segment_length(l[i - 1], l[i]);
+    };
+    op::any_part(v, [&](const auto &part) {
+        using T = std::decay_t<decltype(part)>;
+        if constexpr (std::is_same_v<T, g::polygon<double>>) {
+            for (auto &ring : part) {
+                line(ring);
+                if (!ring.empty())
+                    sum += segment_length(ring.front(), ring.back());
+            }
+        } else if constexpr (std::is_same_v<T, g::line_string<double>> ||
+                             std::is_same_v<T, g::linear_ring<double>>)
+            line(part);
+        return false;
+    });
+    return cached.emplace(sum);
 }
 inline int get_type_id(const Node &input)
 {
@@ -271,7 +364,13 @@ inline int get_dimensions(const Node &input)
         d = std::max(d, get_dimensions(child));
     return d;
 }
-inline bool is_empty(const Node &n) { return shape(n).empty(); }
+inline bool is_empty(const Node &n)
+{
+    auto &v = unbox(n);
+    if (v.cache && v.cache->geom)
+        return v.cache->geom->empty();
+    return !op::any_part(v, [](const auto &) { return true; });
+}
 inline bool is_valid(const Node &n)
 {
     for (auto &part : shape(n)) {
@@ -297,24 +396,30 @@ inline bool is_valid(const Node &n)
 }
 inline std::array<double, 4> bounds(const Node &n)
 {
-    auto &cache = planar_cache(n);
-    if (cache.bounds)
-        return *cache.bounds;
-    if (cache.geom->empty())
-        return cache.bounds.emplace(std::array<double, 4>{NAN, NAN, NAN, NAN});
-    using Box = boost::geometry::model::box<op::P>;
-    Box box;
-    boost::geometry::assign_inverse(box);
-    for (auto &part : *cache.geom)
-        std::visit(
-            [&](auto &v) {
-                boost::geometry::expand(
-                    box, boost::geometry::return_envelope<Box>(v));
-            },
-            part);
-    return cache.bounds.emplace(
-        std::array<double, 4>{box.min_corner().x(), box.min_corner().y(),
-                              box.max_corner().x(), box.max_corner().y()});
+    auto &v = unbox(n);
+    if (auto p = std::get_if<mapbox::geojson::Point>(&v.data))
+        return {p->x, p->y, p->x, p->y};
+    auto &cached = geometry_cache(v).bounds;
+    if (cached)
+        return *cached;
+    std::array<double, 4> box{INFINITY, INFINITY, -INFINITY, -INFINITY};
+    auto extend = [&](const auto &p) {
+        box[0] = std::min(box[0], p.x);
+        box[1] = std::min(box[1], p.y);
+        box[2] = std::max(box[2], p.x);
+        box[3] = std::max(box[3], p.y);
+    };
+    op::any_part(v, [&](const auto &part) {
+        if constexpr (std::is_same_v<std::decay_t<decltype(part)>,
+                                     g::polygon<double>>)
+            visit_points(part.front(), extend);
+        else
+            visit_points(part, extend);
+        return false;
+    });
+    if (box[0] > box[2])
+        box.fill(NAN);
+    return cached.emplace(box);
 }
 inline Node envelope(const Node &n)
 {
@@ -523,6 +628,31 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
 {
     auto &x = shape(a);
     auto &y = shape(b);
+    // Polygon overlays stay areal except for intersections, where touching
+    // edges and vertices must survive as lines and points.
+    if (which != SetOp::intersection && x.size() == 1 && y.size() == 1) {
+        auto p = std::get_if<op::Areas>(&x.front());
+        auto q = std::get_if<op::Areas>(&y.front());
+        if (p && q) {
+            op::Areas result;
+            if (which == SetOp::unite)
+                boost::geometry::union_(*p, *q, result);
+            else if (which == SetOp::difference)
+                boost::geometry::difference(*p, *q, result);
+            else {
+                // A\B and B\A can round the same crossing differently.
+                // Union and intersection use the same operand order, so
+                // subtracting the shared area keeps matching vertices.
+                op::Areas joined, shared;
+                boost::geometry::union_(*p, *q, joined);
+                boost::geometry::intersection(*p, *q, shared);
+                if (shared.empty())
+                    return op::polygons(joined);
+                boost::geometry::difference(joined, shared, result);
+            }
+            return op::polygons(result);
+        }
+    }
     op::Shape out;
     switch (which) {
     case SetOp::intersection:

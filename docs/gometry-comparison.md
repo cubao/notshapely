@@ -1,5 +1,7 @@
 # 平面几何对标与优化建议
 
+本文记录首次对标的基线，保留当时的实现说明和原始数据。后续改动、优化前后配对复测和适用范围见[平面几何优化复测](gometry-optimization.md)。
+
 在 Apple M3、macOS arm64、Python 3.12.10、NumPy 2.5.5 上比较 notshapely 0.2.0（6f564ea）、gometry 4.0.0、Shapely 2.2.0 和 polyline-rs 3.0.2。后两种 Rust 包使用发行 wheel，源码参考 ../pkgs 的 bcc3291a8，版本一致，未证明 wheel 与这一提交逐字节对应。只比较无 CRS 的平面 XY。Polyline 独立测试。
 
 运行 `make benchmark_gometry` 安装可选依赖并验证。单独运行 `RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/compare_gometry.py > results.csv` 导出[完整数据](gometry-results.csv)。固定种子 42，限制 Rayon 为一个线程，未限制其他线程池。每项七轮，表中为每次调用的中位微秒，CSV 另存极值、每轮次数和吞吐量。短调用包含 Python 调度开销。first 在每轮计时前从 WKB 新建对象，只测第一次计算。其余复用对象，含返回值释放。建树也含析构。未显式 prepare Shapely，不能推断手动预处理后的性能。

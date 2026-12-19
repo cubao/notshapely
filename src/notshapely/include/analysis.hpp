@@ -119,64 +119,214 @@ template <class F> void linear_parts(const Node &input, F fn)
     } else
         throw std::invalid_argument("Expected linear geometry");
 }
+namespace op
+{
+// Index single long lines only. MultiLineString offsets must never include
+// a fictitious segment between two components.
+using Path = std::vector<Position>;
+inline const Path *single_line(const Node &v)
+{
+    const Path *p = std::get_if<Line>(&v.data);
+    return p ? p : std::get_if<Ring>(&v.data);
+}
+constexpr size_t line_index_threshold = 128;
+inline LineIndex &line_index(const Node &v)
+{
+    auto &idx = geometry_cache(v).line;
+    if (!idx)
+        idx = std::make_unique<LineIndex>();
+    return *idx;
+}
+inline const std::vector<double> &line_offsets(const Node &v, const Path &line)
+{
+    auto &offsets = line_index(v).offsets;
+    if (offsets.empty()) {
+        offsets.resize(line.size());
+        double sum = 0;
+        for (size_t i = 1; i < line.size(); ++i) {
+            sum += segment_length(line[i - 1], line[i]);
+            offsets[i] = sum;
+        }
+        v.cache->length = sum;
+    }
+    return offsets;
+}
+// Index consecutive runs of segments. Adjacent blocks share an endpoint.
+constexpr size_t block_size = 16;
+inline const BoxTree &line_blocks(LineIndex &idx, const Path &line)
+{
+    if (!idx.blocks) {
+        std::vector<BoxItem> items;
+        items.reserve((line.size() - 2) / block_size + 1);
+        Box extent;
+        bg::assign_inverse(extent);
+        for (size_t first = 0; first + 1 < line.size(); first += block_size) {
+            auto p = project(line[first]);
+            Box box(p, p);
+            auto last = std::min(first + block_size, line.size() - 1);
+            for (size_t i = first + 1; i <= last; ++i)
+                bg::expand(box, project(line[i]));
+            bg::expand(extent, box);
+            items.emplace_back(box, first);
+        }
+        // Jumping between distant vertices can make nearly every block cover
+        // the same region. Remember an empty tree to keep scanning in order.
+        auto &lo = extent.min_corner(), &hi = extent.max_corner();
+        P center(lo.x() / 2 + hi.x() / 2, lo.y() / 2 + hi.y() / 2);
+        size_t overlap =
+            std::count_if(items.begin(), items.end(), [&](const auto &item) {
+                return bg::covered_by(center, item.first);
+            });
+        if (overlap * 2 > items.size())
+            idx.blocks.emplace(bg::index::dynamic_rstar(8));
+        else
+            idx.blocks.emplace(items.begin(), items.end(),
+                               bg::index::dynamic_rstar(8));
+    }
+    return *idx.blocks;
+}
+} // namespace op
 inline Node line_interpolate_point(const Node &input, double d, bool normalized)
 {
     if (std::isnan(d))
         return missing();
-    double len = length(input);
+    auto &v = unbox(input);
+    auto line = op::single_line(v);
+    auto offsets = line && line->size() >= op::line_index_threshold
+                       ? &op::line_offsets(v, *line)
+                       : nullptr;
+    double len = offsets ? offsets->back() : length(v);
     if (normalized)
         d *= len;
     if (d < 0)
         d += len;
     d = std::clamp(d, 0., len);
+    if (offsets && std::isfinite(len)) {
+        auto &s = *offsets;
+        if (d <= 0 || len == 0)
+            return make_node(line->front(), v.xyz);
+        if (d >= len)
+            return make_node(line->back(), v.xyz);
+        size_t i = std::lower_bound(s.begin() + 1, s.end(), d) - s.begin();
+        if (d == s[i])
+            return make_node((*line)[i], v.xyz);
+        double t = (d - s[i - 1]) / (s[i] - s[i - 1]);
+        return make_node(interpolate_xy((*line)[i - 1], (*line)[i], t), v.xyz);
+    }
     auto out = op::output(Kind::Point);
     bool done = false;
-    linear_parts(input, [&](auto &l) {
+    linear_parts(v, [&](auto &l) {
         if (l.empty() || done)
             return;
         for (size_t i = 1; i < l.size(); ++i) {
-            double seg = length_xy(l[i - 1], l[i]);
+            double seg = segment_length(l[i - 1], l[i]);
             if (d <= seg) {
-                out =
-                    make_node(interpolate_xy(l[i - 1], l[i], seg ? d / seg : 0),
-                              has_z(input));
+                out = make_node(
+                    interpolate_xy(l[i - 1], l[i], seg ? d / seg : 0), v.xyz);
                 done = true;
                 return;
             }
             d -= seg;
         }
-        out = make_node(l.back(), has_z(input));
+        out = make_node(l.back(), v.xyz);
     });
     return out;
 }
 inline double line_locate_point(const Node &input, const Node &point,
                                 bool normalized)
 {
-    if (is_empty(input) || is_empty(point))
+    auto &v = unbox(input);
+    auto line = op::single_line(v);
+    if (line ? line->empty() : is_empty(v))
         return NAN;
-    auto p = std::get_if<Position>(&unbox(point).data);
-    if (!p)
+    auto &probe = unbox(point);
+    auto p = std::get_if<Position>(&probe.data);
+    if (!p) {
+        if (is_empty(probe))
+            return NAN;
         throw std::invalid_argument("Expected Point");
+    }
+    bool indexable = line && line->size() >= op::line_index_threshold;
     double best = INFINITY, offset = 0, where = 0;
-    linear_parts(input, [&](auto &l) {
-        for (size_t i = 1; i < l.size(); ++i) {
-            auto &a = l[i - 1];
-            auto &b = l[i];
-            double len = length_xy(a, b);
-            double t = len ? std::clamp(((p->x - a.x) * (b.x - a.x) +
-                                         (p->y - a.y) * (b.y - a.y)) /
-                                            (len * len),
-                                        0., 1.)
-                           : 0;
-            double d = length_xy(*p, interpolate_xy(a, b, t));
-            if (d < best) {
-                best = d;
-                where = offset + t * len;
-            }
-            offset += len;
+    auto consider = [&](const Position &a, const Position &b, double start) {
+        double len = segment_length(a, b);
+        double dx = b.x - a.x, dy = b.y - a.y;
+        double x = p->x - a.x, y = p->y - a.y;
+        double square = dx * dx + dy * dy;
+        bool scaled = !std::isnormal(square);
+        if (scaled && len) {
+            dx /= len;
+            dy /= len;
+            square = len;
         }
-    });
-    return normalized ? (offset ? where / offset : NAN) : where;
+        // Distance to the supporting line bounds distance to the segment.
+        // Allow for cancellation in the cross product near a collinear edge.
+        double lhs = x * dy, rhs = y * dx;
+        double cross = std::abs(lhs - rhs);
+        constexpr double eps = 8 * std::numeric_limits<double>::epsilon();
+        if (!scaled &&
+            cross > best * len + eps * (std::abs(lhs) + std::abs(rhs)))
+            return len;
+        // Independently rounded products keep retraced segments comparable.
+        double dot = x * dx + y * dy;
+        double t, d;
+        if (dot <= 0 || !len) {
+            t = 0;
+            d = segment_length(*p, a);
+        } else if (dot >= square) {
+            t = 1;
+            d = segment_length(*p, b);
+        } else {
+            t = dot / square;
+            d = scaled ? cross : (cross / square) * len;
+        }
+        // Tree traversal can encounter equal-distance segments out of order.
+        if (d < best) {
+            best = d;
+            where = start + t * len;
+        } else if (d == best)
+            where = std::min(where, start + t * len);
+        return len;
+    };
+    if (indexable && v.cache && v.cache->length &&
+        std::isfinite(*v.cache->length) && std::isfinite(p->x) &&
+        std::isfinite(p->y)) {
+        if (*v.cache->length == 0)
+            return 0;
+        auto &tree = op::line_blocks(op::line_index(v), *line);
+        if (!tree.empty()) {
+            auto &offsets = op::line_offsets(v, *line);
+            auto xy = op::project(*p);
+            op::Box query(xy, xy);
+            auto nearest = boost::geometry::index::nearest(query, tree.size());
+            for (auto it = tree.qbegin(nearest); it != tree.qend(); ++it) {
+                // The box and segment distances may round an exact tie in
+                // opposite directions. Do not prune an earlier segment.
+                double bound = boost::geometry::distance(query, it->first);
+                if (std::isfinite(bound) &&
+                    bound > std::nextafter(best, INFINITY))
+                    break;
+                size_t first = it->second;
+                auto last = std::min(first + op::block_size, line->size() - 1);
+                for (size_t i = first; i < last; ++i)
+                    consider((*line)[i], (*line)[i + 1], offsets[i]);
+            }
+            return normalized ? where / offsets.back() : where;
+        }
+    }
+    // A one-off projection computes the length for free. Only build the
+    // index when a subsequent query can reuse it.
+    auto scan = [&](const op::Path &l) {
+        for (size_t i = 1; i < l.size(); ++i)
+            offset += consider(l[i - 1], l[i], offset);
+    };
+    if (line)
+        scan(*line);
+    else
+        linear_parts(v, scan);
+    if (indexable)
+        geometry_cache(v).length = offset;
+    return normalized && offset ? where / offset : where;
 }
 inline Node segmentize(const Node &n, double max_length)
 {

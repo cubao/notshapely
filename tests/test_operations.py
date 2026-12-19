@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pytest
 import shapely as sh
 from shapely.geometry import shape
@@ -176,3 +177,66 @@ def test_measurements_after_coordinate_update(method):
     assert ns.is_prepared(old)
     assert_measurements(f, sh.from_wkt(after))
     assert_measurements(old, sh.from_wkt(before))
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "POLYGON ((1000000000 1000000000,1000000000 1000000004,1000000004 1000000004,1000000004 1000000000,1000000000 1000000000),(1000000001 1000000001,1000000001 1000000002,1000000002 1000000002,1000000002 1000000001,1000000001 1000000001))",
+        "GEOMETRYCOLLECTION (POINT EMPTY,LINESTRING EMPTY,POLYGON EMPTY)",
+        "GEOMETRYCOLLECTION (MULTILINESTRING ((0 0,1 1),(2 3,3 4)),MULTIPOLYGON (((1 1,1 3,3 4,1 1)),((4 5,6 7,7 5,4 5))),POINT (-2 -3))",
+    ],
+)
+def test_measure_without_prepared_shape(wkt):
+    feature, expected = ns.Feature(ns.from_wkt(wkt)), sh.from_wkt(wkt)
+    for op in (lambda x: None, ns.prepare, ns.destroy_prepared):
+        op(feature)
+        assert feature.is_empty == expected.is_empty
+        assert feature.area == pytest.approx(expected.area)
+        assert feature.length == pytest.approx(expected.length)
+        np.testing.assert_allclose(feature.bounds, expected.bounds)
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        "POLYGON ((1 0,.7071067811865476 -.7071067811865475,0 -1,-.7071067811865475 -.7071067811865476,-1 0,-.7071067811865477 .7071067811865475,0 1,.7071067811865474 .7071067811865477,1 0))",
+        "POLYGON ((-1 -1,-1 1,1 1,1 -1,-1 -1),(-.5 -.5,.5 -.5,.5 .5,-.5 .5,-.5 -.5))",
+        "MULTIPOLYGON (((0 0,0 1,1 1,1 0,0 0)),((2 0,2 1,3 1,3 0,2 0)))",
+    ],
+)
+def test_areal_overlays_match_shared_crossings(left):
+    for right in [
+        "POLYGON ((1.2 .1,1.2 1.1,.2 1.1,.2 .1,1.2 .1))",
+        "POLYGON ((1 0,1 1,2 1,2 0,1 0))",
+        left,
+    ]:
+        a, b = map(ns.from_wkt, [left, right])
+        p, q = map(sh.from_wkt, [left, right])
+        for op in ["union", "difference", "symmetric_difference"]:
+            actual = sh.from_wkb(getattr(ns, op)(ns.Feature(a), b).wkb)
+            expected = getattr(sh, op)(p, q)
+            assert actual.is_valid
+            assert actual.symmetric_difference(expected).area < 1e-12
+
+
+def test_symmetric_difference_many_crossings():
+    rng = np.random.default_rng(31203)
+
+    def polygon(center, directions):
+        radii = rng.uniform(0.5, 1, (len(directions), 1))
+        ring = center + radii * directions
+        coords = ", ".join(f"{x} {y}" for x, y in np.vstack([ring, ring[0]]))
+        return f"POLYGON (({coords}))"
+
+    for _ in range(32):
+        count = rng.integers(5, 30)
+        offset = rng.uniform(-0.75, 0.75, size=2)
+        angle = np.arange(count) * (2 * np.pi / count)
+        directions = np.column_stack((np.sin(angle), np.cos(angle)))
+        pair = [polygon(0, directions), polygon(offset, directions)]
+        a, b = map(ns.from_wkt, pair)
+        left, right = map(sh.from_wkt, pair)
+        result = sh.from_wkb((a ^ b).wkb)
+        assert result.is_valid
+        assert result.symmetric_difference(left ^ right).area < 1e-9
