@@ -367,6 +367,8 @@ inline int get_dimensions(const Node &input)
 inline bool is_empty(const Node &n)
 {
     auto &v = unbox(n);
+    if (std::holds_alternative<mapbox::geojson::Point>(v.data))
+        return false;
     if (v.cache && v.cache->geom)
         return v.cache->geom->empty();
     return !op::any_part(v, [](const auto &) { return true; });
@@ -394,6 +396,17 @@ inline bool is_valid(const Node &n)
     }
     return true;
 }
+namespace op
+{
+inline void expand_bounds(std::array<double, 4> &b,
+                          const mapbox::geojson::Point &p)
+{
+    b[0] = std::min(b[0], p.x);
+    b[1] = std::min(b[1], p.y);
+    b[2] = std::max(b[2], p.x);
+    b[3] = std::max(b[3], p.y);
+}
+} // namespace op
 inline std::array<double, 4> bounds(const Node &n)
 {
     auto &v = unbox(n);
@@ -403,18 +416,37 @@ inline std::array<double, 4> bounds(const Node &n)
     if (cached)
         return *cached;
     std::array<double, 4> box{INFINITY, INFINITY, -INFINITY, -INFINITY};
-    auto extend = [&](const auto &p) {
-        box[0] = std::min(box[0], p.x);
-        box[1] = std::min(box[1], p.y);
-        box[2] = std::max(box[2], p.x);
-        box[3] = std::max(box[3], p.y);
+    auto scan = [&](const auto &line) {
+        // Four independent min/max chains. Merge contiguous chunks in
+        // input order to preserve the sign of the first tied zero.
+        size_t i = 0;
+        if (line.size() >= 32) {
+            auto b = box, c = box, d = box;
+            size_t step = line.size() / 4;
+            for (; i < step; ++i) {
+                op::expand_bounds(box, line[i]);
+                op::expand_bounds(b, line[i + step]);
+                op::expand_bounds(c, line[i + 2 * step]);
+                op::expand_bounds(d, line[i + 3 * step]);
+            }
+            for (auto part : {b, c, d}) {
+                for (int j = 0; j < 4; ++j)
+                    box[j] = j < 2 ? std::min(box[j], part[j])
+                                   : std::max(box[j], part[j]);
+            }
+            i = 4 * step;
+        }
+        for (; i < line.size(); ++i)
+            op::expand_bounds(box, line[i]);
     };
     op::any_part(v, [&](const auto &part) {
-        if constexpr (std::is_same_v<std::decay_t<decltype(part)>,
-                                     g::polygon<double>>)
-            visit_points(part.front(), extend);
+        using T = std::decay_t<decltype(part)>;
+        if constexpr (std::is_same_v<T, g::polygon<double>>)
+            scan(part.front());
+        else if constexpr (std::is_same_v<T, mapbox::geojson::Point>)
+            op::expand_bounds(box, part);
         else
-            visit_points(part, extend);
+            scan(part);
         return false;
     });
     if (box[0] > box[2])
@@ -504,12 +536,17 @@ inline Node centroid(const Node &n)
         out.data = cache.centroid.emplace(x / w, y / w);
     return out;
 }
+inline double point_distance(const mapbox::geojson::Point &a,
+                             const mapbox::geojson::Point &b)
+{
+    return std::hypot(a.x - b.x, a.y - b.y);
+}
 inline double distance(const Node &a, const Node &b)
 {
     auto p = std::get_if<mapbox::geojson::Point>(&unbox(a).data);
     auto q = std::get_if<mapbox::geojson::Point>(&unbox(b).data);
     if (p && q)
-        return std::hypot(p->x - q->x, p->y - q->y);
+        return point_distance(*p, *q);
     if (p || q) {
         auto &other = shape(p ? b : a);
         if (other.empty())

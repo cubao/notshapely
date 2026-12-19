@@ -178,6 +178,22 @@ def route(lib, size):
     )
     measure("route.encode", size, lib, lambda: line.to_polyline(precision=6))
     measure("route.decode", size, lib, lambda: lib.from_polyline(payload, precision=6))
+    if size == 65536:
+        # Exercise the one-group case and the two/three-group transition
+        # separately from the mixed one/two-group trajectory above.
+        for name, step in [("short", 8), ("jumps", 1024)]:
+            rng = np.random.default_rng(45)
+            coords = rng.integers(-step, step + 1, size=(size, 2)).cumsum(0) / 1e6
+            path = lib.from_wkb(s.LineString(coords).wkb)
+            assert path.to_polyline(precision=6) == r.encode(
+                coords.tolist(), precision=6
+            )
+            measure(
+                "route.encode." + name,
+                size,
+                lib,
+                lambda: path.to_polyline(precision=6),
+            )
     if lib is g:
         points = xy.tolist()
         # polyline-rs multiplies by 1e-6 instead of dividing by 1e6.
@@ -225,12 +241,22 @@ def batch(lib, size):
         measure("loop", size, lib, loop)
     if size < 1000:
         return
+    for label, limit in [
+        ("scalar", 0.9),
+        ("array", np.linspace(0, 1, size)),
+    ]:
+
+        def within():
+            return lib.dwithin(a, q, limit)
+
+        np.testing.assert_array_equal(within(), expected <= limit)
+        measure("dwithin." + label, size, lib, within)
     cls = g.SpatialIndex if lib is g else lib.STRtree
     tree = cls(a)
     measure("build", size, lib, lambda: cls(a))
     assert np.asarray(tree.nearest(q)).item() == expected.argmin()
     measure("nearest", size, lib, lambda: tree.nearest(q))
-    for end in [0.01, 0.9]:
+    for end in [0.01, 0.1, 0.9]:
         box = lib.from_wkt(f"POLYGON ((0 0,{end} 0,{end} {end},0 {end},0 0))")
         for exact in [False, True]:
 
@@ -247,6 +273,127 @@ def batch(lib, size):
                 np.sort(query()), np.flatnonzero((xy <= end).all(axis=1))
             )
             measure(f"{'query' if exact else 'bbox'}.{end}", size, lib, query)
+
+    # Uniform query points, independent of the indexed points. Verify all
+    # results against a brute force scan outside the measured region.
+    probes = np.random.default_rng(43).random((128, 2))
+    queries = lib.points(probes)
+
+    def nearest_batch():
+        return tree.nearest(queries)
+
+    ids = np.asarray(nearest_batch()).reshape(-1)
+    expected_ids = [np.argmin(np.square(xy - p).sum(axis=1)) for p in probes]
+    np.testing.assert_array_equal(ids, expected_ids)
+    measure("nearest.128", size, lib, nearest_batch)
+
+    for label, radius in [("query.dwithin.small", 0.01), ("query.dwithin", 0.9)]:
+
+        def radial():
+            return tree.query(q, predicate="dwithin", distance=radius)
+
+        np.testing.assert_array_equal(
+            np.sort(radial()), np.flatnonzero(expected <= radius)
+        )
+        measure(label, size, lib, radial)
+    hole = lib.from_wkt(
+        "POLYGON ((0 0,1 0,1 1,0 1,0 0),(0.2 0.2,0.2 0.8,0.8 0.8,0.8 0.2,0.2 0.2))"
+    )
+
+    def contains():
+        return tree.query(hole, predicate="contains")
+
+    inside = ((xy > 0) & (xy < 1)).all(axis=1)
+    inside &= ~((xy >= 0.2) & (xy <= 0.8)).all(axis=1)
+    np.testing.assert_array_equal(np.sort(contains()), np.flatnonzero(inside))
+    measure("query.hole", size, lib, contains)
+
+    if size == 100000:
+        # A fresh polygon outside the index should require bounds only.
+        theta = np.arange(65536) * (2 * np.pi / 65536)
+        data = s.Polygon(np.column_stack([4 + np.cos(theta), np.sin(theta)])).wkb
+        outside = None
+
+        def reset():
+            nonlocal outside
+            outside = lib.from_wkb(data)
+
+        def disjoint():
+            return tree.query(outside, predicate="intersects")
+
+        reset()
+        assert len(disjoint()) == 0
+        measure("query.disjoint.first", size, lib, disjoint, reset)
+
+        # Request a separate container in input order. Only notshapely also
+        # needs to provide independent, mutable geometry objects.
+        def snapshot():
+            if lib is g:
+                return list(tree.values())
+            if lib is s:
+                return tree.geometries.copy()
+            return tree.geometries
+
+        items = snapshot()
+        assert len(items) == len(xy)
+        np.testing.assert_array_equal([(p.x, p.y) for p in items], xy)
+        del items
+        measure("tree.geometries", size, lib, snapshot)
+
+
+def clustered(lib, size):
+    # A remote outlier and four tight clusters exercise low-resolution
+    # spatial sort keys. Query inside a cluster, not in the empty space.
+    rng = np.random.default_rng(44)
+    xy = rng.random((size, 2)) * 1e-4 + rng.integers(0, 2, (size, 2))
+    xy[-1] = 1e10
+    points = lib.points(xy)
+    cls = g.SpatialIndex if lib is g else lib.STRtree
+    tree = cls(points)
+    q = lib.from_wkt("POINT (0.00003 0.00007)")
+    expected = np.argmin(np.square(xy - [3e-5, 7e-5]).sum(axis=1))
+    assert np.asarray(tree.nearest(q)).item() == expected
+    measure("cluster.build", size, lib, lambda: cls(points))
+    measure("cluster.nearest", size, lib, lambda: tree.nearest(q))
+
+
+def binary_line(lib, size):
+    xyz = np.random.default_rng(17).normal(size=(size, 3))
+    ref = s.LineString(xyz)
+    for order in (0, 1):
+        data = s.to_wkb(ref, byte_order=order)
+        obj = lib.from_wkb(data)
+        np.testing.assert_array_equal(
+            obj.coords if lib is g else lib.get_coordinates(obj, include_z=True),
+            xyz,
+        )
+        measure(f"from_wkb.xyz.{order}", size, lib, lambda: lib.from_wkb(data))
+        if order or lib is not g:
+
+            def write():
+                if lib is g:
+                    return obj.to_wkb()
+                return lib.to_wkb(obj) if order else lib.to_wkb(obj, byte_order=0)
+
+            if not order:
+                assert write() == data
+            np.testing.assert_array_equal(
+                s.get_coordinates(s.from_wkb(write()), include_z=True), xyz
+            )
+            measure("to_wkb.xyz" if order else "to_wkb.xyz.0", size, lib, write)
+
+
+def binary_multipoint(lib, size):
+    xy = np.random.default_rng(17).normal(size=(size, 2))
+    data = s.MultiPoint(xy).wkb
+    obj = lib.from_wkb(data)
+
+    def write():
+        return obj.to_wkb() if lib is g else lib.to_wkb(obj)
+
+    assert write() == data
+    measure("from_wkb.multipoint", size, lib, lambda: lib.from_wkb(data))
+    measure("to_wkb.multipoint", size, lib, write)
 
 
 def projection(lib, xy, label):
@@ -321,6 +468,9 @@ if __name__ == "__main__":
         (shared_text, [4, 4096, 65536]),
         (line, [16, 256, 4096, 65536]),
         (batch, [1, 100, 1000, 10000, 100000]),
+        (clustered, [10000, 100000]),
+        (binary_line, [4096, 65536]),
+        (binary_multipoint, [4096, 65536]),
         (route, [256, 4096, 65536]),
     ]:
         for size in sizes:

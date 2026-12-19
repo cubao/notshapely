@@ -20,6 +20,18 @@ inline std::optional<int> polyline_z(const std::optional<nb::int_> &value)
         return polyline_digits(*value);
     return {};
 }
+inline nb::bytes wkb_bytes(const Node &n, int dim = 3, int order = -1,
+                           bool srid = false, bool iso = false)
+{
+    nb::bytes out;
+    ns::io::WkbWriter::encode(n, dim, order, srid, iso, [&](size_t size) {
+        if (size > PY_SSIZE_T_MAX)
+            throw std::length_error("WKB too large for Python");
+        out = nb::bytes(nullptr, size);
+        return PyBytes_AsString(out.ptr());
+    });
+    return out;
+}
 inline void bind_io(nb::module_ &m, nb::class_<GeoJSON> &base)
 {
     auto encode = [](const GeoJSON &g, nb::int_ precision,
@@ -46,8 +58,7 @@ inline void bind_io(nb::module_ &m, nb::class_<GeoJSON> &base)
         "z_precision"_a = nb::none());
     base.def_prop_ro("wkt",
                      [](const GeoJSON &g) { return ns::to_wkt(g.node, -1); });
-    base.def_prop_ro(
-        "wkb", [](const GeoJSON &g) { return binary(ns::to_wkb(g.node)); });
+    base.def_prop_ro("wkb", [](const GeoJSON &g) { return wkb_bytes(g.node); });
     base.def_prop_ro("wkb_hex", [](const GeoJSON &g) {
         return ns::io::hex(ns::to_wkb(g.node));
     });
@@ -64,10 +75,10 @@ inline void bind_io(nb::module_ &m, nb::class_<GeoJSON> &base)
            std::string flavor) -> nb::object {
             if (flavor != "iso" && flavor != "extended")
                 throw nb::value_error("Unknown WKB flavor");
-            auto data = ns::to_wkb(g.node, dim, order, srid, flavor == "iso");
             if (hex)
-                return nb::cast(ns::io::hex(data));
-            return binary(data);
+                return nb::cast(ns::io::hex(
+                    ns::to_wkb(g.node, dim, order, srid, flavor == "iso")));
+            return wkb_bytes(g.node, dim, order, srid, flavor == "iso");
         },
         "geometry"_a, "hex"_a = false, "output_dimension"_a = 3,
         "byte_order"_a = -1, "include_srid"_a = false, "flavor"_a = "extended");

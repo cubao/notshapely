@@ -22,7 +22,8 @@ inline double factor(int precision)
     return powers[precision];
 }
 
-inline void append(char *&out, double value, double scale, int64_t &prev)
+// Return the new cursor so each group can be written using a local pointer.
+inline char *write_delta(char *out, double value, double scale, int64_t &prev)
 {
     const double scaled = value * scale;
     if (!(scaled >= -0x1p63 && scaled < 0x1p63))
@@ -31,17 +32,33 @@ inline void append(char *&out, double value, double scale, int64_t &prev)
     // flooring can round a value immediately below the tie to the wrong side.
     const double lower = std::floor(scaled);
     const int64_t current = int64_t(lower) + (scaled - lower >= .5);
+    int64_t delta;
+#if defined(__GNUC__) || defined(__clang__)
+    if (__builtin_sub_overflow(current, prev, &delta))
+        throw std::invalid_argument("Polyline delta overflow");
+#else
     if ((prev > 0 && current < INT64_MIN + prev) ||
         (prev < 0 && current > INT64_MAX + prev))
         throw std::invalid_argument("Polyline delta overflow");
-    const int64_t delta = current - prev;
+    delta = current - prev;
+#endif
     prev = current;
     uint64_t bits = (uint64_t(delta) << 1) ^ (delta < 0 ? UINT64_MAX : 0);
-    while (bits >= 32) {
+    while (bits >= 1024) {
         *out++ = char(63 + 32 + (bits & 31));
         bits >>= 5;
     }
-    *out++ = char(63 + bits);
+    // Finish the last one or two groups without a hard-to-predict
+    // branch on short route deltas. For one group overwrite the prefix.
+    *out = char(63 + 32 + (bits & 31));
+    out += (bits >= 32);
+    *out++ = char(63 + (bits >= 32 ? bits >> 5 : bits));
+    return out;
+}
+
+inline void append(char *&out, double value, double scale, int64_t &prev)
+{
+    out = write_delta(out, value, scale, prev);
 }
 
 inline double read(const char *&pos, const char *end, double scale,

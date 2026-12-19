@@ -169,7 +169,7 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
 
-首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。`make benchmark_gometry` 另行安装可选依赖，验证平面接口和 Polyline 互读。详见 [0.3.0 性能对比](docs/gometry-0.3.0.md)。
+首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。`make benchmark_gometry` 另行安装可选依赖，验证平面接口和 Polyline 互读。最新的[平面性能对比](docs/planar-performance.md)覆盖点索引、批量距离判断、范围和几何读写，另有 [0.3.0 基准记录](docs/gometry-0.3.0.md)。
 
 C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyline.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
 

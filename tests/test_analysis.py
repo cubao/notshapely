@@ -214,3 +214,24 @@ def test_projection_revisiting_segments():
         assert (
             ref.interpolate(cold).distance(ref.interpolate(ref.project(target))) < 1e-10
         )
+
+
+@pytest.mark.parametrize("size", [127, 128, 129, 144, 145, 146])
+def test_projection_block_extrema(size):
+    # Both ends of each 16-segment block can be the only extremum. Check
+    # initial scan, index construction and repeated queries on the same line.
+    xy = np.column_stack((np.arange(size), np.zeros(size)))
+    xy[::32, 1] = 100
+    xy[16::32, 1] = -100
+    xy[-1, 1] = 150
+    text = "LINESTRING (" + ",".join(f"{x} {y}" for x, y in xy) + ")"
+    line, ref = ns.from_wkt(text), sh.from_wkt(text)
+    for query in [
+        "POINT (16 -101)",
+        "POINT (32 101)",
+        f"POINT ({size - 1} 151)",
+        "POINT (79.5 -54.2)",
+    ] * 2:
+        p, q = ns.from_wkt(query), sh.from_wkt(query)
+        assert line.project(p) == pytest.approx(ref.project(q))
+        assert line.project(p, True) == pytest.approx(ref.project(q, normalized=True))

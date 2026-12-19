@@ -1,40 +1,91 @@
 #pragma once
+#include <charconv>
 #include <coordinates.hpp>
 #include <jsoncons/json_cursor.hpp>
 #include <jsoncons/json_decoder.hpp>
 namespace ns
 {
-// Stream coordinate arrays directly. Retain jsoncons number formatting and
-// the order of all foreign members rather than building a JSON node per point.
+// Stream directly into the output string. Coordinate numbers need to
+// round-trip as doubles, including integral values. Leave foreign members
+// (including large integers and escaped keys) entirely to jsoncons.
 inline std::string geometry_json(const Node &n, bool ring_as_line = false)
 {
     if (n.kind < Kind::Point || n.kind > Kind::MultiPolygon)
         return n.value().to_string();
     std::string out;
-    out.reserve(48 + 24 * get_num_coordinates(n));
-    jsoncons::compact_json_string_encoder encoder(out);
+    out.reserve(48 + (n.xyz ? 64 : 44) * get_num_coordinates(n));
+#if JSONCONS_HAS_STD_FROM_CHARS ||                                             \
+    _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
+    auto number = [&](double v) {
+        if (!std::isfinite(v)) {
+            out += "null";
+            return;
+        }
+        // Force a decimal point for integers in the ordinary fixed range.
+        // 32 bytes also fit the longest shortest scientific representation.
+        char buf[32];
+        bool integer = std::abs(v) < 1e17 && v == std::trunc(v);
+        auto result = std::to_chars(buf, buf + sizeof(buf), v == 0 ? 0 : v,
+                                    integer ? std::chars_format::fixed
+                                            : std::chars_format::general);
+        if (result.ec != std::errc{})
+            throw std::invalid_argument("Cannot format GeoJSON number");
+        out.append(buf, result.ptr);
+        if (integer)
+            out += ".0";
+    };
+#else
+    jsoncons::write_double format(jsoncons::float_chars_format::general, 0);
+    auto number = [&](double v) {
+        if (std::isfinite(v))
+            format(v, out);
+        else
+            out += "null";
+    };
+#endif
     auto coordinates = [&](auto &&self, const auto &v) -> void {
         using T = std::decay_t<decltype(v)>;
-        encoder.begin_array();
         if constexpr (std::is_same_v<T, mapbox::geojson::Point>) {
-            encoder.double_value(v.x);
-            encoder.double_value(v.y);
-            if (n.xyz)
-                encoder.double_value(v.z);
+            number(v.x);
+            out += ',';
+            number(v.y);
+            if (n.xyz) {
+                out += ',';
+                number(v.z);
+            }
         } else if constexpr (!std::is_same_v<T, std::monostate> &&
-                             !std::is_same_v<T, Node::Children>)
-            for (auto &part : v)
-                self(self, part);
-        encoder.end_array();
+                             !std::is_same_v<T, Node::Children>) {
+            for (size_t i = 0; i < v.size(); ++i) {
+                if (i)
+                    out += ',';
+                out += '[';
+                self(self, v[i]);
+                out += ']';
+            }
+        }
     };
-    auto fields = n.materialized_fields();
+    auto write = [&] {
+        std::visit([&](auto &v) { coordinates(coordinates, v); }, n.data);
+    };
+    bool line = ring_as_line && n.kind == Kind::LinearRing;
+    if (n.fields.empty()) {
+        out += R"({"type":")";
+        out += line ? "LineString" : kinds[int(n.kind)];
+        out += R"(","coordinates":[)";
+        write();
+        out += "]}";
+        return out;
+    }
+    jsoncons::compact_json_string_encoder encoder(out);
     encoder.begin_object();
-    for (auto &field : fields.object_range()) {
+    for (auto &field : n.fields.object_range()) {
         encoder.key(field.key());
-        if (field.key() == "coordinates")
-            std::visit([&](auto &v) { coordinates(coordinates, v); }, n.data);
-        else if (ring_as_line && n.kind == Kind::LinearRing &&
-                 field.key() == "type")
+        if (field.key() == "coordinates") {
+            encoder.begin_array();
+            encoder.flush();
+            write();
+            encoder.end_array();
+        } else if (line && field.key() == "type")
             encoder.string_value("LineString");
         else
             field.value().dump(encoder);

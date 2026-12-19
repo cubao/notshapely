@@ -161,11 +161,12 @@ inline const BoxTree &line_blocks(LineIndex &idx, const Path &line)
         Box extent;
         bg::assign_inverse(extent);
         for (size_t first = 0; first + 1 < line.size(); first += block_size) {
-            auto p = project(line[first]);
-            Box box(p, p);
+            auto &p = line[first];
+            std::array<double, 4> b{p.x, p.y, p.x, p.y};
             auto last = std::min(first + block_size, line.size() - 1);
             for (size_t i = first + 1; i <= last; ++i)
-                bg::expand(box, project(line[i]));
+                expand_bounds(b, line[i]);
+            Box box{{b[0], b[1]}, {b[2], b[3]}};
             bg::expand(extent, box);
             items.emplace_back(box, first);
         }

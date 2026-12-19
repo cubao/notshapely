@@ -92,6 +92,27 @@ inline nb::object assign_coords(nb::object x, nb::object coords)
     }
     return out;
 }
+// Materialize independent Python values directly in a fresh object array.
+// This also avoids building a second C++ snapshot for STRtree.geometries.
+template <class F> nb::object geometry_array(nb::handle np, size_t count, F get)
+{
+    auto out = np.attr("empty")(count, "object");
+    batch::ObjectBuffer result(out, true);
+    auto type = nb::type<ns::Point>();
+    for (size_t i = 0; i < count; ++i) {
+        batch::signal_check(i);
+        Node value = get(i);
+        if (value.kind != Kind::Point || value.fields.is_null()) {
+            result.set(i, wrap(std::move(value)));
+            continue;
+        }
+        auto point = nb::inst_alloc(type);
+        new (nb::inst_ptr<ns::Point>(point)) ns::Point(std::move(value));
+        nb::inst_mark_ready(point);
+        result.set(i, std::move(point));
+    }
+    return out;
+}
 inline nb::object point_array(nb::handle input)
 {
     auto np = batch::numpy();
@@ -108,18 +129,13 @@ inline nb::object point_array(nb::handle input)
     auto dim = a.shape(a.ndim() - 1);
     if (dim != 2 && dim != 3)
         throw nb::value_error("Expected XY or XYZ");
-    size_t count = a.size() / dim;
-    auto out = np.attr("empty")(count, "object");
-    batch::ObjectBuffer result(out, true);
-    for (size_t i = 0; i < count; ++i) {
-        batch::signal_check(i);
+    auto out = geometry_array(np, a.size() / dim, [&](size_t i) {
         auto p = a.data() + dim * i;
         if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
             (dim == 3 && !std::isfinite(p[2])))
             throw nb::value_error("Non-finite value");
-        result.set(i, wrap(make_node(Position{p[0], p[1], dim == 3 ? p[2] : 0},
-                                     dim == 3)));
-    }
+        return make_node(Position{p[0], p[1], dim == 3 ? p[2] : 0}, dim == 3);
+    });
     if (a.ndim() == 2)
         return out;
     auto shape = nb::cast<std::vector<size_t>>(input.attr("shape"));

@@ -158,6 +158,7 @@ class ObjectBuffer
 struct Operand
 {
     std::optional<ObjectBuffer> storage;
+    nb::handle point_type = nb::type<ns::Point>();
     const Node *fixed = nullptr;
     explicit Operand(nb::handle obj)
     {
@@ -171,7 +172,12 @@ struct Operand
         if (fixed)
             return fixed;
         nb::handle v(storage->get(i));
-        return !v.is_valid() || v.is_none() ? nullptr : &node(v);
+        if (!v.is_valid() || v.is_none())
+            return nullptr;
+        // Only the exact, initialized Point type has this known C++ layout.
+        if (v.type().is(point_type) && nb::inst_ready(v))
+            return &nb::inst_ptr<ns::Point>(v)->node;
+        return &node(v);
     }
 };
 // Unary and binary numeric kernels write into the final array. Python scalar
@@ -230,18 +236,40 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
         },
         "geometry"_a.none());
 }
+inline bool scalar_limit(nb::handle limit, double &value)
+{
+    return (nb::isinstance<nb::float_>(limit) ||
+            nb::isinstance<nb::int_>(limit)) &&
+           nb::try_cast(limit, value);
+}
 template <class F>
 nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
 {
-    auto triple =
-        numpy().attr("broadcast_arrays")(objects(x), objects(y), limit);
+    auto np = numpy();
+    bool left = nb::isinstance<GeoJSON>(x), right = nb::isinstance<GeoJSON>(y);
+    auto triple = np.attr("broadcast_arrays")(objects(x), objects(y), limit);
     nb::object a = triple[0], b = triple[1], t = triple[2];
-    Operand lhs(a), rhs(b);
+    Operand lhs(left ? x : a), rhs(right ? y : b);
+    // Read scalar or contiguous limits without boxing them for every pair.
+    // Keep lazy conversion for unusual dtypes and missing operands.
+    auto apply_limit = [&](auto at) {
+        auto test = [&](size_t i) {
+            auto p = lhs.get(i), q = rhs.get(i);
+            return p && q && fn(*p, *q, at(i));
+        };
+        if (!nb::cast<int>(a.attr("ndim")))
+            return nb::cast(test(0));
+        return numeric_apply<bool>(a, test);
+    };
+    double scalar;
+    if (scalar_limit(limit, scalar))
+        return apply_limit([&](size_t) { return scalar; });
+    nb::ndarray<nb::numpy, const double, nb::c_contig> data;
+    if (nb::try_cast(t, data, false) &&
+        reinterpret_cast<uintptr_t>(data.data()) % alignof(double) == 0)
+        return apply_limit([&](size_t i) { return data.data()[i]; });
     auto limits = t.attr("ravel")();
-    return apply<bool>(a, [&](size_t i) {
-        auto p = lhs.get(i), q = rhs.get(i);
-        return nb::cast(p && q && fn(*p, *q, nb::cast<double>(limits[i])));
-    });
+    return apply_limit([&](size_t i) { return nb::cast<double>(limits[i]); });
 }
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
