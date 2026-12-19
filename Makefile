@@ -12,6 +12,13 @@ test: build
 	.venv/bin/python -m pytest
 package:
 	uv build
+
+.PHONY: release_to_pypi
+MANYLINUX2014_ONLY ?= false
+release_to_pypi:
+	gh workflow run wheels.yml --repo cubao/notshapely --ref main \
+		-f publish=true -f manylinux2014_only="$(MANYLINUX2014_ONLY)"
+
 install: package .venv/bin/python
 	uv pip install --reinstall-package notshapely dist/notshapely-0.3.0-*.whl
 format: lint

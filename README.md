@@ -171,15 +171,25 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。`make benchmark_gometry` 另行安装可选依赖，验证平面接口和 Polyline 互读。详见 [0.3.0 性能对比](docs/gometry-0.3.0.md)。
 
+C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyline.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
+
 ### 类型提示和持续集成
 
 构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，默认不发布。
 
-首次发布前，在 PyPI 为 `notshapely` 配置 Trusted Publisher，仓库填 `cubao/notshapely`，工作流文件填 `wheels.yml`，环境填 `pypi`。确认 `pyproject.toml` 中的版本和 main 上的测试结果后，在 GitHub Actions 手动运行 Wheels，选择 main 并勾选发布选项。默认构建源码包和三平台 wheel，通过检查后才会上传。为已有版本补包时，勾选 `manylinux2014_only` 可只构建这一组 wheel，源码包仍会检查但不会上传。重复发布会跳过 PyPI 已存在的同名文件。仅补充同版本缺少的平台包时可复用版本号，修改包代码时必须升级版本。
+### 发布到 PyPI
+
+首次发布前，在 PyPI 为 `notshapely` 配置 Trusted Publisher，仓库填 `cubao/notshapely`，工作流文件填 `wheels.yml`，环境填 `pypi`。用 `gh auth login` 登录 GitHub CLI，确认远端 `main` 上的 `pyproject.toml` 版本和测试结果后，在仓库根目录执行以下命令。
+
+```sh
+make release_to_pypi
+```
+
+该命令通过 [GitHub CLI](https://cli.github.com/manual/gh_workflow_run) 触发远端 `main` 的 [Wheels 工作流](https://github.com/cubao/notshapely/actions/workflows/wheels.yml)，等同于在 Actions 中选择 `main` 并勾选 `publish`。CI 构建源码包和三平台 wheel，检查通过后上传。命令返回时仅表示已提交任务，发布进度可用 `gh run list --workflow wheels.yml --branch main --limit 1` 查看。未推送的本地改动不会随包发布。
+
+为已有版本只补发 manylinux2014 wheel 时，运行 `make release_to_pypi MANYLINUX2014_ONLY=true`。源码包仍会检查但不会上传。重复发布会跳过 PyPI 已存在的同名文件。仅补充同版本缺少的平台包时可复用版本号，修改包代码时必须升级版本。
 
 Linux x86-64 的 CPython 3.9–3.13 另提供 manylinux2014（glibc 2.17 及以上）包，适用于 Ubuntu 16.04 上另行安装的受支持 Python。建议用 `python -m pip install --only-binary=:all: notshapely` 安装，让 pip 选取兼容的 NumPy wheel，避免在旧系统上编译 NumPy。CPython 3.14 的 NumPy 官方 x86-64 wheel 要求 glibc 2.27 及以上。
-
-C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyline.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
 
 ## 开发参考仓库
 
