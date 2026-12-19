@@ -190,3 +190,46 @@ def test_large_geojson_rejects_malformed_coordinates_and_trailing_data():
         with pytest.raises(ValueError):
             ns.from_geojson(text)
         assert ns.from_geojson(text, on_invalid="ignore") is None
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "-0.0",
+        "5e-324",
+        "-2.2250738585072014e-308",
+        "1.7976931348623157e+308",
+        "1.00000000000000011102230246251565404236316680908203125",
+        "1.00000000000000011102230246251565404236316680908203126",
+        "123456789012345678901234567890.125e-25",
+    ],
+)
+def test_decimal_parsing(token):
+    expected = float(token).hex()
+    assert ns.from_wkt(f"POINT ({token} 2)").x.hex() == expected
+    # Exercise both the ordered DOM and the large-coordinate cursor.
+    for pad in ["", "x" * 4096]:
+        data = (
+            '{"type":"LineString","coordinates":[[' + token + ",2],[0,1]],"
+            '"details":{"value":' + token + ',"id":18446744073709551615},'
+            '"pad":"' + pad + '"}'
+        )
+        for g in [ns.from_geojson(data), ns.GeoJSON().from_json(data)]:
+            assert g.as_numpy()[0, 0].hex() == expected
+            attrs = g.custom_properties()
+            assert list(attrs) == ["details", "pad"]
+            assert attrs["details"]["value"].hex() == expected
+            assert attrs["details"]["id"] == 2**64 - 1
+
+
+def test_number_syntax_and_range():
+    assert ns.from_wkt("POINT (+.25 -1.E+2)").coordinates() == [0.25, -100]
+    for token in ["--1", "+-1", "+ 1", "1e-", "1e-9999", "inf", "-nan"]:
+        assert ns.from_wkt(f"POINT ({token} 2)", on_invalid="ignore") is None
+    for token in ["+1", ".25", "1.", "01", "1e-", "NaN", "Infinity"]:
+        text = '{"type":"Point","coordinates":[' + token + ",2]}"
+        assert ns.from_geojson(text, on_invalid="ignore") is None
+    data = '{"type":"Point","coordinates":[-1e-9999,0],"big":1e9999}'
+    point = ns.from_geojson(data)
+    assert point.x.hex() == (-0.0).hex()
+    assert point.custom_properties()["big"] == "1e9999"

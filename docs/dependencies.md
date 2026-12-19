@@ -13,6 +13,7 @@
 - [fast_float](https://github.com/fastfloat/fast_float) v9.0.1，`../fast_float/` @ `dd25733fc73159330a883da357632ca517e17703`。原样导入 `include/fast_float/` 至 `src/notshapely/include/fast_float/`。构建只使用仓库内的头文件。
 - 三份可选许可证随包保留在 `docs/licenses/fast_float.LICENSE-APACHE`、`fast_float.LICENSE-BOOST` 和 `fast_float.LICENSE-MIT`。
 - 更新时核对版本和 SHA，完整替换头文件和许可证，用 `diff -qr ../fast_float/include/fast_float src/notshapely/include/fast_float` 核对，原始文件单独提交并排除格式化。
+- WKT 在 `interchange.hpp` 调用 `fast_float::from_chars`。jsoncons 的本地适配集中在 `jsoncons/json_parser.hpp` 的 `read_decimal`，供有序 DOM 与流式读取共用。更新 jsoncons 后需要重新应用此适配。保留整数、超大数标签和属性顺序，浮点下溢保留带符号的零。回归测试见 `tests/test_interchange.py`。
 
 ## 算法和接口参考（构建时无需这些仓库）
 

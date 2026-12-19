@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <fast_float/fast_float.h>
 #include <jsoncons/nonstd/compiler_support.hpp>
 #include <jsoncons/utility/number_readers.hpp>
 #include <jsoncons/json_error.hpp>
@@ -2457,6 +2458,25 @@ private:
         *ptr = cur;
     }
 
+    // notshapely: use the same bounded floating parser for cursor and DOM
+    // reads. Leave integer tokens and lossless big-number handling to jsoncons.
+    to_number_result<char_type> read_decimal(double& value) const
+    {
+        const auto first = buffer_.data();
+        const auto last = first + buffer_.length();
+        const auto result = fast_float::from_chars(first, last, value, fast_float::chars_format::json);
+        if (result.ptr != last)
+        {
+            return {result.ptr, std::errc::invalid_argument};
+        }
+        // Preserve signed zero on underflow. Overflow retains its bigdec tag.
+        if (result.ec == std::errc::result_out_of_range && value == 0)
+        {
+            return {last};
+        }
+        return {last, result.ec};
+    }
+
     void end_integer_value(basic_json_visitor<char_type>& visitor, std::error_code& ec)
     {
         if (buffer_[0] == '-')
@@ -2488,7 +2508,7 @@ private:
             else
             {
                 double d{0};
-                result = jsoncons::decstr_to_double(&buffer_[0], buffer_.length(), d);
+                result = read_decimal(d);
                 if (JSONCONS_LIKELY(result))
                 {
                     visitor.double_value(d, semantic_tag::none, *this, ec);
@@ -2530,7 +2550,7 @@ private:
             else
             {
                 double d{0};
-                result = jsoncons::decstr_to_double(&buffer_[0], buffer_.length(), d);
+                result = read_decimal(d);
                 if (JSONCONS_LIKELY(result))
                 {
                     visitor.double_value(d, semantic_tag::none, *this, ec);
@@ -2563,7 +2583,7 @@ private:
         else
         {
             double d{0};
-            auto result = jsoncons::decstr_to_double(&buffer_[0], buffer_.length(), d);
+            auto result = read_decimal(d);
             if (JSONCONS_LIKELY(result))
             {
                 visitor.double_value(d, semantic_tag::none, *this, ec);

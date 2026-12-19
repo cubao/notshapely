@@ -2,6 +2,7 @@
 #include <accessors.hpp>
 #include <charconv>
 #include <cstring>
+#include <fast_float/fast_float.h>
 #include <iomanip>
 #include <sstream>
 #ifdef __APPLE__
@@ -92,7 +93,6 @@ inline locale_t wkt_locale()
 struct WktReader
 {
     std::string_view in;
-    // Every remaining suffix ends at the original string's NUL terminator.
     explicit WktReader(const std::string &s) : in(s) {}
     static bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
     void skip()
@@ -126,41 +126,15 @@ struct WktReader
     double number()
     {
         skip();
-        if (!in.empty() && in.front() == '+') {
-            in.remove_prefix(1);
-            if (in.empty() ||
-                (in.front() != '.' && (in.front() < '0' || in.front() > '9')))
-                throw std::invalid_argument("Invalid WKT sign");
-        }
+        using Format = fast_float::chars_format;
+        constexpr auto format =
+            Format::general | Format::allow_leading_plus | Format::no_infnan;
         double v;
-        // The floating charconv overloads arrived later than C++17 on libc++.
-#if JSONCONS_HAS_STD_FROM_CHARS ||                                             \
-    _LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT
-        auto result = std::from_chars(in.data(), in.data() + in.size(), v);
+        auto result =
+            fast_float::from_chars(in.data(), in.data() + in.size(), v, format);
         if (result.ec != std::errc{})
             throw std::invalid_argument("Invalid WKT number");
         in.remove_prefix(result.ptr - in.data());
-#elif defined(__APPLE__)
-        // strtod_l also recognizes hexadecimal literals, unlike decimal WKT.
-        auto digits = in.substr(!in.empty() && in.front() == '-');
-        if (digits.size() > 1 && digits.front() == '0' &&
-            (digits[1] == 'x' || digits[1] == 'X'))
-            throw std::invalid_argument("Invalid WKT number");
-        char *end = nullptr;
-        v = strtod_l(in.data(), &end, wkt_locale());
-        if (end == in.data())
-            throw std::invalid_argument("Invalid WKT number");
-        in.remove_prefix(end - in.data());
-#else
-        size_t k = 0;
-        while (k < in.size() && !space(in[k]) && in[k] != ',' && in[k] != ')')
-            ++k;
-        std::istringstream stream{std::string(in.substr(0, k))};
-        stream.imbue(std::locale::classic());
-        if (!(stream >> v) || !stream.eof())
-            throw std::invalid_argument("Invalid WKT number");
-        in.remove_prefix(k);
-#endif
         if (!std::isfinite(v) || (!in.empty() && !space(in.front()) &&
                                   in.front() != ',' && in.front() != ')'))
             throw std::invalid_argument("Invalid WKT number");
