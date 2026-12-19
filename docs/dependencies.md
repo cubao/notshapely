@@ -8,6 +8,12 @@
 - ../headers/ @ a34a57024dfffd46cb93d5e594ce572f8ff497ff — include/{mio,packedrtree.hpp}
 - ../protozero/ @ c6ea615c70ba6cbad9fdb7f3e67632cf55ce0534 — include/protozero，替换原先来自 ../headers/ 的版本。许可证见 docs/licenses/protozero.md 和 protozero.from_folly。更新时在官方 mapbox/protozero 仓库执行 `git pull --ff-only`，完整同步头文件并用 `diff -qr` 核对。
 
+## fast_float
+
+- [fast_float](https://github.com/fastfloat/fast_float) v9.0.1，`../fast_float/` @ `dd25733fc73159330a883da357632ca517e17703`。原样导入 `include/fast_float/` 至 `src/notshapely/include/fast_float/`。构建只使用仓库内的头文件。
+- 三份可选许可证随包保留在 `docs/licenses/fast_float.LICENSE-APACHE`、`fast_float.LICENSE-BOOST` 和 `fast_float.LICENSE-MIT`。
+- 更新时核对版本和 SHA，完整替换头文件和许可证，用 `diff -qr ../fast_float/include/fast_float src/notshapely/include/fast_float` 核对，原始文件单独提交并排除格式化。
+
 ## 算法和接口参考（构建时无需这些仓库）
 
 - ../fast-crossing/ @ 73d4452087457b8a1f7189efacbceb1dd2b944c7 — 点与多边形
