@@ -18,7 +18,34 @@ def test_installed_stubs():
                 "to_polyline",
             },
         ),
-        ("extras", {"Flatbush", "RBush"} | transforms),
+        (
+            "extras",
+            {
+                "Flatbush",
+                "RBush",
+                "convex_hull",
+                "convex_hull_indexes",
+                "concave_hull",
+                "concave_hull_indexes",
+                "densify_polyline",
+                "lla2ecef",
+                "ecef2lla",
+                "lla2enu",
+                "enu2lla",
+                "ecef2enu",
+                "enu2ecef",
+                "R_ecef_enu",
+                "T_ecef_enu",
+                "apply_transform",
+                "apply_transform_inplace",
+                "cheap_ruler_k",
+                "orientation",
+                "clockwise",
+                "colinear",
+                "wgs84_to_east_north",
+            }
+            | transforms,
+        ),
     ]:
         source = dist.locate_file(f"notshapely/_core/{path}.pyi").read_text(
             encoding="utf8"

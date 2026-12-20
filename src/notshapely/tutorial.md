@@ -150,7 +150,7 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 
 ### Local coordinates and GCJ-02
 
-The four functions in `notshapely.extras` accept a vector or an array of shape `(..., 2)` or `(..., 3)` in XY or XYZ order. They return a new float64 array of the same shape. With a Geometry, Feature or FeatureCollection, functions return a transformed copy and methods modify the object and return `self`.
+The four functions below in `notshapely.extras` accept a vector or an array of shape `(..., 2)` or `(..., 3)` in XY or XYZ order. They return a new float64 array of the same shape. With a Geometry, Feature or FeatureCollection, functions return a transformed copy and methods modify the object and return `self`.
 
 ```python
 import numpy as np
@@ -179,6 +179,48 @@ np.testing.assert_allclose(gcj.gcj02_to_wgs84().as_numpy(), route.as_numpy(),
 - `enu2lla_cheap(enus, anchor_lla)` reverses the conversion using the same anchor. Supply a nonempty Point or a two- or three-component vector. Missing anchor height defaults to zero. Two-dimensional inputs stay two-dimensional. This local approximation ignores changes in curvature and does not wrap across the antimeridian. Anchor latitude must lie strictly between the poles.
 - `wgs84_to_gcj02` and `gcj02_to_wgs84` also accept separate `lng, lat` arguments and return a pair. They preserve Z and apply the approximation to **every point without a regional filter**. The inverse uses iteration. Round-trip error measures numerical consistency of the formula. The model is undefined at the poles, and the inverse can have multiple solutions near them.
 - Transformations retain geometry structure, component dimensions, IDs, properties and foreign members. Update SRIDs, coordinates stored in properties and user-provided `bbox` values separately. New coordinates invalidate internal geometry caches. Existing snapshots and indexes keep the old data. Non-finite values, invalid anchors and failure to converge raise `ValueError` and leave the object unchanged.
+
+### Point hulls and polyline densification
+
+The array functions in `notshapely.extras` work on rows of coordinates. The Shapely-style `ns.convex_hull(geometry)` and `ns.concave_hull(geometry, ratio=...)` continue to return geometries.
+
+```python
+import numpy as np
+from notshapely import extras
+
+points = np.array([[0, 0, 7], [3, 0, 1], [3, 3, 5], [0, 3, 3], [1, 0.2, 9]])
+outer = extras.convex_hull_indexes(points)
+inner = extras.concave_hull_indexes(points, convex_hull_indexes=outer)
+np.testing.assert_array_equal(extras.concave_hull(points), points[inner])
+line = extras.densify_polyline([[0, 0, 0], [3, 4, 12]], max_gap=3)
+assert len(line) == 6
+```
+
+- `convex_hull` and `concave_hull` use XY to select rows, retaining extra columns and the input NumPy dtype. Lists and tuples give a list of original rows. The `_indexes` variants return a one-dimensional int32 array. The boundary omits the repeated closing vertex. A single unique XY gives one row and a collinear cloud gives its endpoints by default.
+- `convex_hull` starts at the smallest (X, Y) pair and proceeds clockwise. Use `include_colinear=True` to retain points along edges or `order_only=True` to sort all rows clockwise around the lowest (Y, X) point.
+- `concave_hull` refines convex edges using Concaveman. Lower `concavity` values add detail (default 2). Infinity keeps the convex hull. Edges shorter than `length_threshold` stop subdividing (default 0). For longitude and latitude use `is_wgs84=True` to measure in metres with the first point as the local origin. The output retains the original coordinates. `wgs84_to_east_north` returns the projected XY coordinates.
+- `densify_polyline(polyline, max_gap)` divides each segment into equal parts using Euclidean distance in all two or three columns. It collapses consecutive identical points. A nonpositive gap returns an unchanged float64 copy.
+
+### 3D coordinate frames
+
+Pass N×3 arrays to `lla2ecef`, `ecef2lla`, `lla2enu`, `enu2lla`, `ecef2enu` and `enu2ecef`. LLA rows hold longitude and latitude in degrees followed by ellipsoidal height in metres. ECEF and ENU use metres. The first two functions also take three separate numbers and return one vector.
+
+```python
+import numpy as np
+from notshapely import extras as tf
+
+lla = np.array([[121.5, 31.2, 14.2], [121.505, 31.223, 84.5]])
+enu = tf.lla2enu(lla, cheap_ruler=False)
+xyz = tf.enu2ecef(enu, anchor_lla=lla[0])
+np.testing.assert_allclose(tf.ecef2lla(xyz), lla, rtol=0, atol=1e-8)
+T = tf.T_ecef_enu(lla[0])
+tf.apply_transform_inplace(T, enu)
+np.testing.assert_allclose(enu, xyz, rtol=0, atol=1e-8)
+```
+
+The first input point sets the origin when converting to ENU unless you pass `anchor_lla=`. Converting from ENU requires the same anchor. LLA ↔ ENU defaults to fixed scales from `cheap_ruler_k(latitude)`. Pass `cheap_ruler=False` for a 3D tangent frame through ECEF. ECEF ↔ ENU uses the tangent frame by default.
+
+`R_ecef_enu(lon, lat)` rotates ENU vectors into ECEF. `T_ecef_enu(lon, lat, alt)` adds the anchor translation. `apply_transform(T, coords)` returns a new array. The in-place version requires a writable, aligned, C-contiguous float64 array and a positive `batch_size` (default 1000).
 
 ## 5. Choosing a spatial index
 

@@ -67,7 +67,7 @@ The two-dimensional format encodes deltas in Y, X order. The three-dimensional e
 
 ## Local coordinates and GCJ-02
 
-The four conversion functions in `notshapely.extras` accept a point, an array with a final dimension of 2 or 3, a geometry, a Feature or a FeatureCollection. Functions return a new array or object. The corresponding methods update the object and return `self`.
+The functions `lla2enu_cheap`, `enu2lla_cheap`, `wgs84_to_gcj02` and `gcj02_to_wgs84` in `notshapely.extras` accept a point, an array with a final dimension of 2 or 3, a geometry, a Feature or a FeatureCollection. Functions return a new array or object. The corresponding methods update the object and return `self`.
 
 ```python
 import numpy as np
@@ -86,6 +86,21 @@ np.testing.assert_allclose(local.as_numpy(), fc.as_numpy(), rtol=0, atol=1e-10)
 ```
 
 Pass longitude before latitude. Local ENU uses fixed scale factors at the anchor to express east, north and up in metres over a small area. GCJ-02 conversion applies the formula to every point and preserves Z, regardless of location. See the [coordinate conventions](src/notshapely/tutorial.md#local-coordinates-and-gcj-02) and [numerical error measurements](docs/coordinate-transforms.md).
+
+## Array operations in extras
+
+Use [point hulls and polyline densification](src/notshapely/tutorial.md#point-hulls-and-polyline-densification) to select original rows by XY or interpolate between vertices. The [3D coordinate functions](src/notshapely/tutorial.md#3d-coordinate-frames) convert between WGS84 longitude, latitude and altitude (LLA), Earth-centered Earth-fixed coordinates (ECEF) and local east, north and up (ENU).
+
+```python
+import numpy as np
+from notshapely import extras
+
+points = np.array([[0, 0], [3, 0], [3, 3], [0, 3], [1, 0.2], [1.5, 1]])
+seed = extras.convex_hull_indexes(points)
+outline = extras.concave_hull(points, convex_hull_indexes=seed)
+closed = np.vstack([outline, outline[0]])
+dense = extras.densify_polyline(closed, max_gap=0.5)
+```
 
 ## GeoJSON and Geobuf
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <coordinates.hpp>
+#include <extras/cubao/crs_transform.hpp>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -35,14 +36,9 @@ struct LocalFrame
     double east, north;
     explicit LocalFrame(Coordinate anchor) : origin(finite_point(anchor))
     {
-        check_latitude(origin.y);
-        constexpr double flattening = 1 / 298.257223563;
-        constexpr double e2 = flattening * (2 - flattening);
-        const double c = std::cos(origin.y * rad);
-        const double w2 = 1 / (1 - e2 * (1 - c * c));
-        const double scale = 6378137 * rad * std::sqrt(w2);
-        east = scale * c;
-        north = scale * w2 * (1 - e2);
+        const auto k = cheap_ruler_k(origin.y);
+        east = k[0];
+        north = k[1];
     }
 };
 

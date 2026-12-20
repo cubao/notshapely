@@ -28,6 +28,7 @@ The test names below refer to modules in [tests](../tests/).
 | Formats and transforms | from_wkt, to_wkb, from_geojson, to_ragged_array, transform, transform_coordseq | test_interchange, test_ragged |
 | Google Polyline extension | from_polyline, to_polyline, geometry.to_polyline | test_polyline, test_gometry |
 | extras and GeoJSON coordinate transforms | lla2enu_cheap, enu2lla_cheap, wgs84_to_gcj02, gcj02_to_wgs84 | test_coordinate_transforms, test_coordinate_transform_compat |
+| Array extensions in extras | convex_hull_indexes, concave_hull, densify_polyline, lla2ecef, ecef2enu, apply_transform | test_array_extras |
 | Predicates and measurements | relate, crosses, touches, minimum_clearance, shortest_line | test_analysis, test_metrics |
 | Constructive operations | buffer, segmentize, simplify, minimum_rotated_rectangle, maximum_inscribed_circle | test_analysis, test_metrics, test_editing |
 | Linework and triangulation | node, polygonize_full, split, make_valid, delaunay_triangles, voronoi_polygons | test_linework, test_triangles |
