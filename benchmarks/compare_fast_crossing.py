@@ -321,6 +321,68 @@ def moving_windows(lib, index, ref, size):
     measure("line.intersects.64", lib, len(ref), size, sum(map(len, expected)), run)
 
 
+def segment_windows(segments, lo, hi):
+    # Check the same sequence of translations at both road resolutions.
+    shifts = np.random.default_rng(467).uniform(-360, 360, (48, 2))
+    for name, ring in windows():
+        if name not in ("small", "rotated"):
+            continue
+        rings = ring + shifts[:, None, :]
+        polygons = s.polygons(rings)
+        bounds = s.bounds(polygons)
+        candidates, exact = [], []
+        for polygon, (x, y, u, v) in zip(polygons, bounds):
+            ids = np.flatnonzero(
+                (lo[:, 0] <= u) & (lo[:, 1] <= v) & (hi[:, 0] >= x) & (hi[:, 1] >= y)
+            )
+            candidates.append(ids)
+            exact.append(ids[s.intersects(segments[ids], polygon)])
+        yield name, rings, bounds, candidates, exact
+
+
+def moving_segments(lib, index, edges, count, size, cases):
+    for name, rings, bounds, candidates, exact in cases:
+        if lib is fc:
+            bush = index.bush()
+
+            def boxes():
+                return [bush.search(b) for b in bounds]
+
+            def hits():
+                return [index.within(polygon=r) for r in rings]
+        else:
+            get = edges.candidates if lib is g else edges.query
+            queries = [
+                lib.from_wkt(s.to_wkt(s.Polygon(r), rounding_precision=-1))
+                for r in rings
+            ]
+
+            def boxes():
+                return [get(q) for q in queries]
+
+            def hits():
+                return [edges.query(q, predicate="intersects") for q in queries]
+
+        for label, fn, expected in [
+            ("bbox", boxes, candidates),
+            ("intersects", hits, exact),
+        ]:
+            results = fn()
+            assert len(results) == len(expected)
+            for rows, control in zip(results, expected):
+                if lib is fc and label == "intersects":
+                    rows = [i * size + j for i, j in rows]
+                np.testing.assert_array_equal(np.sort(rows), control)
+            measure(
+                f"segment.{label}.{name}.48",
+                lib,
+                count,
+                size,
+                sum(map(len, expected)),
+                fn,
+            )
+
+
 def return_trips(count, size):
     # Each line passes the query, travels hundreds of segments away, and
     # passes it again on the way back. The second pass wins on every line.
@@ -343,6 +405,7 @@ def compare(count, size):
     ref = s.linestrings(xy)
     seg = s.linestrings(segments)
     lo, hi = segments.min(axis=1), segments.max(axis=1)
+    moving = list(segment_windows(seg, lo, hi))
     truth = {}
     for name, ring in windows():
         poly = s.Polygon(ring)
@@ -383,10 +446,20 @@ def compare(count, size):
                 len(segments),
                 lambda: cls(geometry_array(lib, segments)),
             )
-            edges = cls(geometry_array(lib, segments))
+            segment_lines = geometry_array(lib, segments)
+            edges = cls(segment_lines)
+            measure(
+                "segment.index",
+                lib,
+                count,
+                size,
+                len(segments),
+                lambda: cls(segment_lines),
+            )
 
         window_queries(lib, xy, lines, index, edges, truth)
         moving_windows(lib, index, ref, size)
+        moving_segments(lib, index, edges, count, size, moving)
         projections(lib, lines, index, ref, size)
 
 

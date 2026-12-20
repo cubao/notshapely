@@ -32,6 +32,7 @@ inline std::string build_index(const char *head, size_t len)
     w.add_packed_uint64(3, offsets.begin(), offsets.end());
     std::vector<uint32_t> ids;
     std::vector<NodeItem> items;
+    items.reserve(features.size());
     for (size_t i = 0; i < features.size(); ++i) {
         auto &f = features[i].fields;
         auto &props = f.at("properties");
@@ -66,8 +67,10 @@ inline std::string build_index(const char *head, size_t len)
     if (!ids.empty())
         w.add_packed_uint32(5, ids.begin(), ids.end());
     if (!items.empty()) {
-        auto e = calcExtent(items);
-        PackedRTree tree(items, e);
+        // Sort the index only. NodeItem::offset still addresses the original
+        // feature, including gaps where empty geometries have no leaf.
+        PackedRTree tree(std::move(items));
+        auto e = tree.getExtent();
         W sub(w, 8);
         sub.add_double(1, e.minX);
         sub.add_double(2, e.minY);
@@ -86,6 +89,7 @@ inline std::string build_index(const char *head, size_t len)
 #include <api.hpp>
 #include <mio/mio.hpp>
 #include <set>
+#include <string_view>
 namespace ns
 {
 struct GeobufIndex
@@ -99,7 +103,7 @@ struct GeobufIndex
     {
         return build_index(source, length);
     }
-    bool init(const std::string &index, std::string source)
+    bool init(std::string_view index, std::string source)
     {
         GeobufIndex tmp;
         tmp.init(index);
@@ -109,6 +113,7 @@ struct GeobufIndex
         return true;
     }
     std::unique_ptr<FlatGeobuf::PackedRTree> tree;
+    bool all_features_indexed = false;
     Codec decoder;
     static bool indexing(const fs::path &src, const fs::path &dst)
     {
@@ -119,7 +124,7 @@ struct GeobufIndex
     void load_tree(R r)
     {
         size_t count = 0, size = 0;
-        std::string bytes;
+        protozero::data_view bytes;
         while (r.next())
             switch (r.tag()) {
             case 5:
@@ -129,7 +134,7 @@ struct GeobufIndex
                 size = r.get_uint32();
                 break;
             case 8:
-                bytes = r.get_bytes();
+                bytes = r.get_view();
                 break;
             default:
                 r.skip();
@@ -137,29 +142,31 @@ struct GeobufIndex
         using namespace FlatGeobuf;
         if (!count)
             return;
-        if (size < 2 || size > 65535 || count > num_features)
+        if (size < 2 || size > 65535)
             throw std::invalid_argument("Invalid tree");
-        auto levels = PackedRTree::generateLevelBounds(count, size);
-        std::vector<NodeItem> nodes;
-        if (bytes.size() != levels.front().second * sizeof(NodeItem))
+        if (bytes.size() != PackedRTree::size(count, size))
             throw std::invalid_argument("Invalid tree size");
-        nodes.resize(levels.front().second);
-        std::memcpy(nodes.data(), bytes.data(), bytes.size());
-        for (size_t i = 0; i < levels.size(); i++) {
-            for (auto j = levels[i].first; j < levels[i].second; j++) {
-                auto off = nodes[j].offset;
-                if (i == 0 ? off >= num_features
-                           : off < levels[i - 1].first ||
-                                 off >= levels[i - 1].second)
-                    throw std::invalid_argument("Invalid tree offset");
+        tree =
+            std::make_unique<PackedRTree>(bytes.data(), count, uint16_t(size));
+        // Legacy segment indexes can repeat a feature ID. Only a complete
+        // permutation of nonempty features allows direct enumeration.
+        all_features_indexed = count == num_features;
+        std::vector<bool> seen(all_features_indexed ? count : 0);
+        tree->leaves([&](const NodeItem &item) {
+            if (item.offset >= num_features)
+                throw std::invalid_argument("Invalid tree offset");
+            if (all_features_indexed) {
+                all_features_indexed = !seen[item.offset] &&
+                                       item.minX <= item.maxX &&
+                                       item.minY <= item.maxY;
+                seen[item.offset] = true;
             }
-        }
-        tree = std::make_unique<PackedRTree>(nodes.data(), count, size);
+        });
     }
-    bool init(const std::string &bytes)
+    bool init(std::string_view bytes)
     {
         GeobufIndex tmp;
-        R r(bytes);
+        R r(bytes.data(), bytes.size());
         std::vector<std::string> keys;
         std::vector<uint32_t> idx;
         while (r.next())
@@ -264,13 +271,30 @@ struct GeobufIndex
             out.push_back(decode_feature(i));
         return out;
     }
+    template <class Emit>
+    void visit(std::array<double, 2> lo, std::array<double, 2> hi,
+               Emit emit) const
+    {
+        if (!tree)
+            return;
+        FlatGeobuf::NodeItem q{lo[0], lo[1], hi[0], hi[1], 0};
+        if (all_features_indexed && q.covers(tree->getExtent())) {
+            for (uint32_t i = 0; i < num_features; ++i)
+                emit(i);
+            return;
+        }
+        tree->visit(q, [&](const auto &b) {
+            // Some legacy writers keep inverted bounds for empty features.
+            if (b.minX <= b.maxX && b.minY <= b.maxY)
+                emit(uint32_t(b.offset));
+            return false;
+        });
+    }
     std::set<uint32_t> query(std::array<double, 2> lo,
                              std::array<double, 2> hi) const
     {
         std::set<uint32_t> hits;
-        if (tree)
-            for (auto h : tree->search(lo[0], lo[1], hi[0], hi[1]))
-                hits.insert(h.offset);
+        visit(lo, hi, [&](uint32_t id) { hits.insert(hits.end(), id); });
         return hits;
     }
 };

@@ -14,10 +14,11 @@ from statistics import median
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-RUNS = 3
+DEFAULT_RUNS = 3
 SUITES = {
     "geometry": ("geometry.py",),
     "extras": ("extras.py",),
+    "spatial-indexes": ("compare_spatial.py",),
     "planar-performance": ("compare_gometry.py",),
     "line-performance": ("compare_fast_crossing.py",),
     "coordinate-transforms": ("coordinate_transforms.py", "--timings"),
@@ -27,6 +28,8 @@ LIBRARIES = {
     "baseline": "Baseline",
     "shapely": "Shapely",
     "gometry": "gometry",
+    "geoindex_rs": "geoindex-rs",
+    "rstar_python": "rstar-python",
     "polyline_rs": "polyline-rs",
     "fast_crossing": "fast-crossing",
     "pybind11_coordtransform": "pybind11-coordtransform",
@@ -45,7 +48,12 @@ def run(python, *args):
 
 
 def environment(python):
-    packages = ["numpy", "mpmath", *(k for k in LIBRARIES if k != "baseline")]
+    packages = [
+        "numpy",
+        "mpmath",
+        "arro3-core",
+        *(k for k in LIBRARIES if k != "baseline"),
+    ]
     return json.loads(
         run(
             python,
@@ -103,9 +111,9 @@ def csv_text(headers, rows):
     return output.getvalue()
 
 
-def measure(suite, baseline):
+def measure(suite, baseline, count=DEFAULT_RUNS):
     runs = []
-    for i in range(RUNS):
+    for i in range(count):
         order = [(sys.executable, False)]
         if baseline:
             order.append((baseline, True))
@@ -113,7 +121,7 @@ def measure(suite, baseline):
             order.reverse()
         result = {}
         for python, previous in order:
-            print(f"{suite} {i + 1}/{RUNS} ({python})", flush=True)
+            print(f"{suite} {i + 1}/{count} ({python})", flush=True)
             values = collect(suite, python, previous)
             for (*case, lib), value in values.items():
                 result[(*case, "baseline" if previous else lib)] = value
@@ -127,14 +135,14 @@ def measure(suite, baseline):
         runs.append(result)
 
     unit = "mib" if suite == "geometry-memory" else "us"
-    fields = [f"run_{i + 1}_{unit}" for i in range(RUNS)]
+    fields = [f"run_{i + 1}_{unit}" for i in range(count)]
     return csv_text(
         [*dimensions(suite), "library", *fields],
         ([*case, *(r[case] for r in runs)] for case in runs[0]),
     )
 
 
-def benchmark(baseline):
+def benchmark(baseline, baseline_ref=None, count=DEFAULT_RUNS):
     if sys.platform not in ("darwin", "linux"):
         raise SystemExit("Benchmark collection requires Linux or macOS for peak RSS.")
     info = environment(sys.executable)
@@ -145,12 +153,14 @@ def benchmark(baseline):
                 f"Match Python and reference packages between environments: {info} vs {base}"
             )
         info["Baseline"] = base["notshapely"]
+        if baseline_ref:
+            info["Baseline revision"] = baseline_ref
     info["System"] = (
         f"{platform.system()} {platform.release()} ({platform.machine()})"
         if sys.platform == "linux"
         else f"macOS {platform.mac_ver()[0]} ({platform.machine()})"
     )
-    info["Processes per case"] = RUNS
+    info["Processes per case"] = count
     cpu = platform.processor()
     if sys.platform == "darwin":
         cpu = subprocess.check_output(
@@ -173,7 +183,7 @@ def benchmark(baseline):
         ),
     }
     for suite in [*SUITES, "geometry-memory"]:
-        files[suite + ".csv"] = measure(suite, baseline)
+        files[suite + ".csv"] = measure(suite, baseline, count)
     return files
 
 
@@ -309,6 +319,7 @@ def render(files):
             results("geometry-memory"),
         ],
         "line-performance": [results("line-performance")],
+        "spatial-indexes": [results("spatial-indexes")],
         "coordinate-transforms": [
             "## Numerical error",
             "[Full precision values](coordinate-accuracy.csv)",
@@ -341,6 +352,13 @@ def main():
         metavar="PYTHON",
         help="Python interpreter with the previous build and matching dependencies",
     )
+    parser.add_argument("--baseline-ref", help="Source revision of the baseline wheel")
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=DEFAULT_RUNS,
+        help="Processes per build and case (default: %(default)s)",
+    )
     group.add_argument(
         "--render-only",
         action="store_true",
@@ -350,8 +368,16 @@ def main():
         "--check", action="store_true", help="Fail if the Markdown tables are stale"
     )
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    if args.baseline_ref and not args.baseline:
+        parser.error("--baseline-ref requires --baseline")
     baseline = str(Path(args.baseline).absolute()) if args.baseline else None
-    files = {} if args.check or args.render_only else benchmark(baseline)
+    files = (
+        {}
+        if args.check or args.render_only
+        else benchmark(baseline, args.baseline_ref, args.runs)
+    )
     render(files)
     # Only write after every subprocess and table has succeeded.
     stale = []

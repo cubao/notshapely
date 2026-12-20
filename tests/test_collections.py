@@ -188,3 +188,15 @@ def test_numpy_lines(name):
     ]:
         with pytest.raises(ValueError):
             make(invalid)
+
+
+@pytest.mark.parametrize("name", ["linestrings", "linearrings"])
+@pytest.mark.parametrize("dim", [2, 3])
+def test_numpy_lines_reject_nonfinite_tail(name, dim):
+    make = getattr(ns, name)
+    for length in [2, 257]:
+        coords = np.ones((3, length, dim))
+        for value in [np.inf, -np.inf, np.nan]:
+            coords[-1, -1, -1] = value
+            with pytest.raises(ValueError, match="Non-finite"):
+                make(coords)

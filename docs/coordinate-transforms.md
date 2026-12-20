@@ -33,22 +33,22 @@ Conversion times include output allocation. The local ENU cases use XYZ with a c
 
 Time (µs) · [All 15 cases](coordinate-transforms.csv)
 
-| Operation | Size | notshapely | fast-crossing | pybind11-coordtransform |
-| --- | ---: | ---: | ---: | ---: |
-| `lla2enu_cheap` | 16 | 1.20 | 0.8765 | — |
-| `enu2lla_cheap` | 16 | 1.17 | 0.8366 | — |
-| `wgs84_to_gcj02` | 16 | 1.04 | — | 1.29 |
-| `gcj02_to_wgs84` | 16 | 3.11 | — | 1.26 |
-| `FeatureCollection.lla_enu_roundtrip` | 16 | 1.42 | — | — |
-| `lla2enu_cheap` | 1,024 | 2.68 | 2.10 | — |
-| `enu2lla_cheap` | 1,024 | 2.56 | 2.26 | — |
-| `wgs84_to_gcj02` | 1,024 | 32.56 | — | 43.67 |
-| `gcj02_to_wgs84` | 1,024 | 163.53 | — | 43.98 |
-| `FeatureCollection.lla_enu_roundtrip` | 1,024 | 12.15 | — | — |
-| `lla2enu_cheap` | 100,000 | 143.01 | 200.56 | — |
-| `enu2lla_cheap` | 100,000 | 139.62 | 195.12 | — |
-| `wgs84_to_gcj02` | 100,000 | 3241.67 | — | 7279.83 |
-| `gcj02_to_wgs84` | 100,000 | 16038.17 | — | 7288.58 |
-| `FeatureCollection.lla_enu_roundtrip` | 100,000 | 1116.93 | — | — |
+| Operation | Size | notshapely | Baseline | fast-crossing | pybind11-coordtransform | Baseline / current |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lla2enu_cheap` | 16 | 1.25 | 1.29 | 0.9550 | — | 1.03× |
+| `enu2lla_cheap` | 16 | 1.24 | 1.27 | 0.9283 | — | 1.02× |
+| `wgs84_to_gcj02` | 16 | 1.16 | 1.17 | — | 1.37 | 1.01× |
+| `gcj02_to_wgs84` | 16 | 3.40 | 3.38 | — | 1.40 | 0.99× |
+| `FeatureCollection.lla_enu_roundtrip` | 16 | 1.54 | 1.57 | — | — | 1.01× |
+| `lla2enu_cheap` | 1,024 | 2.92 | 2.96 | 2.33 | — | 1.01× |
+| `enu2lla_cheap` | 1,024 | 2.87 | 2.86 | 2.53 | — | 0.99× |
+| `wgs84_to_gcj02` | 1,024 | 36.17 | 36.26 | — | 46.04 | 1.00× |
+| `gcj02_to_wgs84` | 1,024 | 181.72 | 185.96 | — | 46.78 | 1.02× |
+| `FeatureCollection.lla_enu_roundtrip` | 1,024 | 12.35 | 12.07 | — | — | 0.98× |
+| `lla2enu_cheap` | 100,000 | 167.54 | 168.01 | 234.74 | — | 1.00× |
+| `enu2lla_cheap` | 100,000 | 172.08 | 163.65 | 239.89 | — | 0.95× |
+| `wgs84_to_gcj02` | 100,000 | 3801.71 | 3697.04 | — | 8586.46 | 0.97× |
+| `gcj02_to_wgs84` | 100,000 | 17384.54 | 18708.12 | — | 8385.42 | 1.08× |
+| `FeatureCollection.lla_enu_roundtrip` | 100,000 | 1280.11 | 1240.71 | — | — | 0.97× |
 
 <!-- benchmark:end -->

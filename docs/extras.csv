@@ -1,10 +1,18 @@
-operation,size,library,run_1_us,run_2_us,run_3_us
-contains_xy.reset + first,4096,notshapely,84.0333,89.5375,83.7708
-contains_xy.per_point,10000,notshapely,0.0243,0.027,0.0248
-contains_xy.per_point,10000,shapely,0.0568,0.0598,0.0577
-Flatbush.build,10000,notshapely,3332.083,3310.125,3327.333
-Flatbush.search,10000,notshapely,0.4806,0.4829,0.4825
-Flatbush.nearest.5,10000,notshapely,1.5286,1.537,1.5208
-RBush.build,10000,notshapely,4272.208,4250.917,4278.875
-RBush.search,10000,notshapely,0.5689,0.6693,0.662
-RBush.nearest.5,10000,notshapely,1.4821,1.5296,1.5315
+operation,size,library,run_1_us,run_2_us,run_3_us,run_4_us,run_5_us,run_6_us,run_7_us
+contains_xy.reset + first,4096,baseline,99.4666,86.5958,91.9208,146.4625,94.0541,96.6625,107.6375
+contains_xy.per_point,10000,baseline,0.0266,0.0265,0.0255,0.0276,0.0279,0.0331,0.0295
+Flatbush.build,10000,baseline,3685.0,3595.459,3448.041,3819.042,3873.041,3725.334,3703.584
+Flatbush.search,10000,baseline,0.507,0.5207,0.4996,0.5224,0.5377,0.5138,0.5236
+Flatbush.nearest.5,10000,baseline,1.6075,1.7008,1.5541,1.7675,1.8259,1.6465,1.5978
+RBush.build,10000,baseline,4583.833,4514.417,4409.75,4978.083,4742.459,4657.5,4620.625
+RBush.search,10000,baseline,0.6503,0.6763,0.6001,0.7573,0.6267,0.6563,0.5987
+RBush.nearest.5,10000,baseline,1.4534,1.6609,2.1244,2.0062,2.1967,2.15,1.8376
+contains_xy.reset + first,4096,notshapely,26.8542,26.3,25.7166,26.1083,26.8167,26.85,26.1333
+contains_xy.per_point,10000,notshapely,0.0175,0.0167,0.0194,0.0193,0.0218,0.0211,0.02
+contains_xy.per_point,10000,shapely,0.0619,0.0605,0.0589,0.0601,0.0662,0.0653,0.0628
+Flatbush.build,10000,notshapely,414.0,410.083,401.875,405.958,453.083,466.125,427.292
+Flatbush.search,10000,notshapely,0.3546,0.3433,0.3426,0.3463,0.385,0.3964,0.3807
+Flatbush.nearest.5,10000,notshapely,0.766,0.7396,0.7645,0.8062,0.8853,0.8888,0.8174
+RBush.build,10000,notshapely,1050.833,1036.792,1009.708,1016.708,1103.0,1146.958,1069.292
+RBush.search,10000,notshapely,0.3172,0.3121,0.3111,0.3129,0.3313,0.3581,0.3977
+RBush.nearest.5,10000,notshapely,0.7438,0.7436,0.6982,0.7107,0.8031,0.7463,1.0449

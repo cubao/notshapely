@@ -287,6 +287,27 @@ def batch(lib, size):
     np.testing.assert_array_equal(ids, expected_ids)
     measure("nearest.128", size, lib, nearest_batch)
 
+    # Scale the cutoff with the expected point spacing. Some probes should
+    # have no neighbor within range at every measured size.
+    cutoff = 0.45 / np.sqrt(size)
+
+    def bounded():
+        if lib is g:
+            return tree.nearest(
+                queries, max_distance=cutoff, ties=True, return_distance=True
+            )
+        return tree.query_nearest(queries, max_distance=cutoff, return_distance=True)
+
+    pairs, ds = bounded()
+    if lib is g:
+        pairs = pairs.to_pairs()
+    distances = np.hypot(*(xy[expected_ids] - probes).T)
+    keep = np.flatnonzero(distances <= cutoff)
+    assert 0 < len(keep) < len(probes)
+    np.testing.assert_array_equal(pairs, [keep, ids[keep]])
+    np.testing.assert_allclose(ds, distances[keep])
+    measure("nearest.bounded.128", size, lib, bounded)
+
     for label, radius in [("query.dwithin.small", 0.01), ("query.dwithin", 0.9)]:
 
         def radial():
@@ -296,17 +317,28 @@ def batch(lib, size):
             np.sort(radial()), np.flatnonzero(expected <= radius)
         )
         measure(label, size, lib, radial)
-    hole = lib.from_wkt(
-        "POLYGON ((0 0,1 0,1 1,0 1,0 0),(0.2 0.2,0.2 0.8,0.8 0.8,0.8 0.2,0.2 0.2))"
-    )
+    x, y = xy.T
+    unit = ((xy > 0) & (xy < 1)).all(axis=1)
+    for label, text, inside in [
+        (
+            "hole",
+            "POLYGON ((0 0,1 0,1 1,0 1,0 0),(0.2 0.2,0.2 0.8,0.8 0.8,0.8 0.2,0.2 0.2))",
+            unit & ~((xy >= 0.2) & (xy <= 0.8)).all(axis=1),
+        ),
+        ("triangle", "POLYGON ((0 0,1 0,0 1,0 0))", unit & (x + y < 1)),
+        (
+            "concave",
+            "POLYGON ((0 0,1 0,1 1,0.6 1,0.6 0.3,0.4 0.3,0.4 1,0 1,0 0))",
+            unit & ((x < 0.4) | (x > 0.6) | (y < 0.3)),
+        ),
+    ]:
+        polygon = lib.from_wkt(text)
 
-    def contains():
-        return tree.query(hole, predicate="contains")
+        def contains():
+            return tree.query(polygon, predicate="contains")
 
-    inside = ((xy > 0) & (xy < 1)).all(axis=1)
-    inside &= ~((xy >= 0.2) & (xy <= 0.8)).all(axis=1)
-    np.testing.assert_array_equal(np.sort(contains()), np.flatnonzero(inside))
-    measure("query.hole", size, lib, contains)
+        np.testing.assert_array_equal(np.sort(contains()), np.flatnonzero(inside))
+        measure("query." + label, size, lib, contains)
 
     if size == 100000:
         # A fresh polygon outside the index should require bounds only.

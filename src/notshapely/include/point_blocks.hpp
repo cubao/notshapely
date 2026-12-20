@@ -6,8 +6,7 @@
 namespace ns
 {
 // For large arrays of plain points the coordinates alone are a lossless
-// snapshot. Index one envelope per block in the same Boost tree used for
-// heterogeneous inputs. The Hilbert key only determines grouping. All
+// snapshot. The Hilbert key only determines the block order. All
 // envelopes, predicates and distances still use the original doubles.
 class PointBlocks
 {
@@ -93,7 +92,7 @@ class PointBlocks
     }
 
   public:
-    bool build(const Inputs &inputs, int cap, std::vector<op::BoxItem> &items)
+    bool build(const Inputs &inputs, int cap, op::BoxHierarchy &boxes)
     {
         if (cap < 2 || inputs.size() < 256 || inputs.size() > UINT32_MAX ||
             !inputs.front())
@@ -116,23 +115,27 @@ class PointBlocks
         for (auto n : inputs)
             points.push_back(std::get<Position>(n->data));
         group(extent);
+        std::vector<op::Box> items;
         items.reserve(block_offsets.size() - 1);
         for (size_t i = 0; i + 1 < block_offsets.size(); ++i) {
             auto box = bounds(block_offsets[i], block_offsets[i + 1]);
-            items.emplace_back(
-                op::Box{{box.minX, box.minY}, {box.maxX, box.maxY}}, i);
+            items.push_back({{box.minX, box.minY}, {box.maxX, box.maxY}});
         }
+        boxes = op::BoxHierarchy(std::move(items));
         return true;
     }
     size_t size() const { return points.size(); }
     Node geometry(size_t i) const { return make_node(points[i], xyz); }
 
-    template <class F> size_t visit(size_t block, F fn) const
+    template <class F> void indices(size_t first, size_t last, F fn) const
     {
-        auto first = block_offsets[block], end = block_offsets[block + 1];
-        for (auto i = first; i < end; ++i)
-            fn(ids[i], points[ids[i]]);
-        return end - first;
+        auto end = block_offsets[last];
+        for (auto i = block_offsets[first]; i < end; ++i)
+            fn(ids[i]);
+    }
+    template <class F> void visit(size_t block, F fn) const
+    {
+        indices(block, block + 1, [&](size_t i) { fn(i, points[i]); });
     }
 };
 } // namespace ns

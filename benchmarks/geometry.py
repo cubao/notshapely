@@ -101,6 +101,49 @@ def compare_batch():
     record("from_geobuf", len(sites), measure(lambda: feature.from_geobuf(data), 50))
 
 
+def polygon_distances(size):
+    # Twice as many outer edges as hole edges. Use separate WKT decoders
+    # and include inside, boundary, hole, and exterior probes in one batch.
+    def ring(count, scale):
+        t = np.arange(count) * (2 * np.pi / count)
+        r = scale * (1 + 0.15 * np.sin(5 * t))
+        return np.column_stack((r * np.cos(t), r * np.sin(t)))
+
+    text = sh.to_wkt(
+        sh.Polygon(ring(size, 1), [ring(size // 2, 0.3)]), rounding_precision=-1
+    )
+    probes = np.random.default_rng(53).uniform(-1.3, 1.3, (128, 2))
+    probes[:4] = [[0.5, 0], [1, 0], [0.1, 0.05], [1.2, 0.3]]
+    points = sh.to_wkt(sh.points(probes), rounding_precision=-1)
+    expected = sh.distance(sh.from_wkt(text), sh.from_wkt(points))
+    for lib in [ns, sh]:
+        polygon = lib.from_wkt(text)
+        pts = lib.from_wkt(points)
+        wkb = polygon.wkb
+        np.testing.assert_allclose(lib.distance(polygon, pts), expected, atol=1e-13)
+        np.testing.assert_array_equal(lib.dwithin(polygon, pts, 0.03), expected <= 0.03)
+
+        def reset():
+            nonlocal polygon
+            polygon = lib.from_wkb(wkb)
+
+        for label, i in [("inside", 0), ("hole", 2), ("outside", 3)]:
+            point = pts[i]
+
+            def distance():
+                return polygon.distance(point)
+
+            name = f"polygon.distance.{label}"
+            record(name + ".first", size, measure(distance, 1, reset), lib)
+            record(name, size, measure(distance, max(8, 50000 // size)), lib)
+        for label, fn in [
+            ("distance", lambda: lib.distance(polygon, pts)),
+            ("dwithin", lambda: lib.dwithin(polygon, pts, 0.03)),
+        ]:
+            fn()
+            record(f"polygon.{label}.128", size, measure(fn, max(1, 1024 // size)), lib)
+
+
 def compare_frames():
     xyz = np.random.default_rng(42).normal(size=(64, 64, 3))
     positions = xyz.reshape(-1, 3)
@@ -136,5 +179,7 @@ if __name__ == "__main__":
     writer.writerow(["operation", "size", "library", "median_us"])
     for size in (64, 1024, 4096):
         run(size)
+    for size in (128, 4096, 65536):
+        polygon_distances(size)
     compare_batch()
     compare_frames()

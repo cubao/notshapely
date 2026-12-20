@@ -1,6 +1,7 @@
 #pragma once
 #include <boost/core/bit.hpp>
 #include <point_blocks.hpp>
+#include <segment_blocks.hpp>
 namespace ns
 {
 namespace index = boost::geometry::index;
@@ -11,8 +12,11 @@ class STRtree
     using Tree = op::BoxTree;
     bool points_only = true;
     PointBlocks blocks;
+    SegmentBlocks segments;
+    op::BoxHierarchy compact;
     Tree tree;
     mutable Node::Children values;
+    size_t compact_size() const { return blocks.size() + segments.size(); }
     template <class F> struct Output
     {
         using value_type = Item;
@@ -49,6 +53,21 @@ class STRtree
                     mark(k);
                 hits.clear();
             }
+        }
+        template <class Groups>
+        void add_blocks(const Groups &groups, size_t first, size_t last)
+        {
+            if (bits.empty()) {
+                groups.indices(first, last, [&](size_t i) { add(i); });
+                return;
+            }
+            auto words = bits.data();
+            size_t n = 0;
+            groups.indices(first, last, [&](size_t i) {
+                words[i / 64] |= uint64_t(1) << (i % 64);
+                ++n;
+            });
+            count += n;
         }
         std::vector<size_t> sorted()
         {
@@ -92,10 +111,12 @@ class STRtree
     {
         if (capacity < 2)
             throw std::invalid_argument("Expected node_capacity >= 2");
+        if (blocks.build(inputs, capacity, compact) ||
+            segments.build(inputs, capacity, compact)) {
+            points_only = blocks.size() != 0;
+            return Tree(index::dynamic_rstar(capacity));
+        }
         std::vector<Item> items;
-        if (blocks.build(inputs, capacity, items))
-            return Tree(items.begin(), items.end(),
-                        index::dynamic_rstar(capacity));
         items.reserve(inputs.size());
         for (size_t i = 0; i < inputs.size(); ++i) {
             if (!inputs[i] || is_empty(*inputs[i]))
@@ -113,32 +134,37 @@ class STRtree
   public:
     STRtree(const Inputs &inputs, int capacity) : tree(build(inputs, capacity))
     {
-        if (blocks.size())
+        if (compact_size())
             return;
         values.reserve(inputs.size());
         for (auto p : inputs)
             values.push_back(p ? *p : missing());
     }
-    size_t size() const { return blocks.size() ? blocks.size() : tree.size(); }
+    size_t size() const
+    {
+        return compact_size() ? compact_size() : tree.size();
+    }
     // A snapshot includes empty and missing inputs even though size() counts
     // only indexed geometries. Consumers can copy directly to their own buffer.
     size_t input_size() const
     {
-        return blocks.size() ? blocks.size() : values.size();
+        return compact_size() ? compact_size() : values.size();
     }
     Node geometry_at(size_t i) const
     {
         if (i >= input_size())
             throw std::out_of_range("STRtree geometry index");
+        if (segments.size())
+            return segments.geometry(i);
         return blocks.size() ? blocks.geometry(i) : values[i];
     }
     const auto &geometries() const
     {
-        if (blocks.size() && values.empty()) {
+        if (compact_size() && values.empty()) {
             Node::Children nodes;
-            nodes.reserve(blocks.size());
-            for (size_t i = 0; i < blocks.size(); ++i)
-                nodes.push_back(blocks.geometry(i));
+            nodes.reserve(compact_size());
+            for (size_t i = 0; i < compact_size(); ++i)
+                nodes.push_back(geometry_at(i));
             values = std::move(nodes);
         }
         return values;
@@ -174,11 +200,17 @@ class STRtree
         Matches matches(input_size());
         auto center =
             is_dwithin ? std::get_if<Position>(&unbox(g).data) : nullptr;
+        auto window = !points_only && predicate == "intersects"
+                          ? op::small_window(unbox(g))
+                          : nullptr;
         auto accept = [&](const Node &n) {
-            if (center) {
+            if (center || window) {
                 auto &v = unbox(n);
                 if (auto line = std::get_if<Line>(&v.data);
                     line && line->size() >= 2) {
+                    if (window)
+                        return op::intersects_window(v, *line, box,
+                                                     rect ? nullptr : window);
                     // Testing a radius only needs one matching segment.
                     return op::any_window_segment(
                         v, *line, box,
@@ -196,11 +228,6 @@ class STRtree
         auto accept_point = [&](size_t k, const Position &p) {
             if (center)
                 return point_distance(*center, p) <= d;
-            if (check_polygon) {
-                // A disjoint window should not prepare a large polygon.
-                polygon = polygon_query(g);
-                check_polygon = false;
-            }
             if (polygon)
                 return polygon->test(p.x, p.y, inclusive);
             return accept(blocks.geometry(k));
@@ -213,6 +240,36 @@ class STRtree
                        block.min_corner().y() >= box.min_corner().y() &&
                        block.max_corner().y() <= box.max_corner().y();
             };
+            if (segments.size()) {
+                auto [first, last] = segments.range(item.second);
+                bool single = last == first + 1;
+                if (box_only && single) {
+                    matches.add(first);
+                    return;
+                }
+                if ((box_only || rect) && inside()) {
+                    matches.add_blocks(segments, item.second, item.second + 1);
+                    return;
+                }
+                segments.visit(item.second, [&](size_t i, const Position &a,
+                                                const Position &b) {
+                    if (!single && !op::segment_box_overlaps(a, b, box))
+                        return;
+                    bool hit = box_only;
+                    if (center)
+                        hit =
+                            op::segment_projection(*center, a, b, d).distance <=
+                            d;
+                    else if (window)
+                        hit = op::segment_intersects(a, b, box,
+                                                     rect ? nullptr : window);
+                    else if (!hit)
+                        hit = accept(segments.geometry(i));
+                    if (hit)
+                        matches.add(i);
+                });
+                return;
+            }
             if (!blocks.size()) {
                 if (box_only || (rect && inside()) ||
                     accept(values[item.second]))
@@ -220,20 +277,23 @@ class STRtree
                 return;
             }
             bool contained = inside();
-            if (contained &&
-                (box_only || (center && within_radius(block, *center, d)))) {
-                // No coordinate loads for fully covered leaves.
-                if (matches.bits.empty())
-                    blocks.visit(item.second, [&](size_t k, const Position &) {
-                        matches.add(k);
-                    });
-                else {
-                    auto bits = matches.bits.data();
-                    matches.count += blocks.visit(
-                        item.second, [&](size_t k, const Position &) {
-                            bits[k / 64] |= uint64_t(1) << (k % 64);
-                        });
+            if (check_polygon) {
+                // A disjoint window should not prepare a large polygon.
+                polygon = polygon_query(g);
+                check_polygon = false;
+            }
+            bool whole =
+                contained &&
+                (box_only || (center && within_radius(block, *center, d)));
+            if (contained && polygon) {
+                if (auto state = polygon->classify(block, inclusive)) {
+                    if (!*state)
+                        return;
+                    whole = true;
                 }
+            }
+            if (whole) {
+                matches.add_blocks(blocks, item.second, item.second + 1);
                 return;
             }
             blocks.visit(item.second, [&](size_t k, const Position &p) {
@@ -245,15 +305,31 @@ class STRtree
                     matches.add(k);
             });
         };
-        Output<decltype(emit)> out{emit};
-        tree.query(index::intersects(box), std::back_inserter(out));
+        if (!compact.empty()) {
+            auto visit = [&](size_t k, const Box &b) {
+                emit({b, k});
+                return false;
+            };
+            if (box_only || rect)
+                compact.visit(box, visit, [&](size_t first, size_t last) {
+                    if (blocks.size())
+                        matches.add_blocks(blocks, first, last);
+                    else
+                        matches.add_blocks(segments, first, last);
+                });
+            else
+                compact.visit(box, visit);
+        } else {
+            Output<decltype(emit)> out{emit};
+            tree.query(index::intersects(box), std::back_inserter(out));
+        }
         return matches.sorted();
     }
     std::vector<std::pair<size_t, double>>
     nearest(const Node &g, double limit, bool exclusive, bool all) const
     {
         std::vector<std::pair<size_t, double>> hits;
-        if (is_empty(g) || tree.empty())
+        if (is_empty(g) || !size())
             return hits;
         auto b = bbox(g);
         auto center =
@@ -272,6 +348,39 @@ class STRtree
             if (!exclusive || !equals(g, candidate))
                 record(k, distance(g, candidate));
         };
+        if (!compact.empty()) {
+            // Do not discard ties when squaring underflows. All final
+            // distances are measured from the original coordinates.
+            auto cutoff = [&] {
+                if (!all && limit == 0)
+                    return 0.;
+                return std::max(op::pruning_limit(limit),
+                                std::numeric_limits<double>::min());
+            };
+            auto visit = [&](size_t k) {
+                if (segments.size())
+                    segments.visit(
+                        k, [&](size_t i, const Position &a, const Position &b) {
+                            if (center)
+                                record(i, op::segment_projection(*center, a, b,
+                                                                 INFINITY)
+                                              .distance);
+                            else
+                                consider(i, segments.geometry(i));
+                        });
+                else
+                    blocks.visit(k, [&](size_t i, const Position &p) {
+                        if (center)
+                            record(i, point_distance(*center, p));
+                        else
+                            consider(i, blocks.geometry(i));
+                    });
+                return cutoff();
+            };
+            compact.nearest(b, visit, std::isinf(limit) ? limit : cutoff());
+            std::sort(hits.begin(), hits.end());
+            return hits;
+        }
         // Box distance is a lower bound. Stop only after all possible ties.
         for (auto it = tree.qbegin(index::nearest(b, tree.size()));
              it != tree.qend(); ++it) {
@@ -285,15 +394,7 @@ class STRtree
                     4 * std::numeric_limits<double>::epsilon() * lower)
                 break;
             auto k = it->second;
-            if (blocks.size())
-                blocks.visit(k, [&](size_t i, const Position &p) {
-                    if (center)
-                        record(i, point_distance(*center, p));
-                    else
-                        consider(i, blocks.geometry(i));
-                });
-            else
-                consider(k, values[k]);
+            consider(k, values[k]);
         }
         std::sort(hits.begin(), hits.end());
         return hits;

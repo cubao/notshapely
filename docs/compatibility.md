@@ -32,7 +32,8 @@ The test names below refer to modules in [tests](../tests/).
 | Constructive operations | buffer, segmentize, simplify, minimum_rotated_rectangle, maximum_inscribed_circle | test_analysis, test_metrics, test_editing |
 | Linework and triangulation | node, polygonize_full, split, make_valid, delaunay_triangles, voronoi_polygons | test_linework, test_triangles |
 | Coverage and offsets | coverage_is_valid, coverage_clean, coverage_simplify, offset_curve | test_coverage |
-| Spatial indexes | STRtree.query, nearest, query_nearest | test_tree |
+| Spatial indexes | STRtree.query, nearest, query_nearest | test_tree, test_line_windows |
+| [Rectangle index extensions](spatial-indexes.md) | Flatbush.search_batch, Flatbush.from_bytes, RBush.load | test_extras, test_spatial_indexes |
 
 ## Known differences
 
@@ -40,5 +41,5 @@ The test names below refer to modules in [tests](../tests/).
 - Planar calculations use XY. Mapbox stores XY and XYZ only. `has_m` returns `False` and `get_m` returns NaN on supported geometries. Mixed dimensions and the treatment of Z in outputs can differ from GEOS. `as_numpy()` is always read-only N×3. `get_coordinates()` defaults to N×2.
 - The package exposes top-level functions and common imports from `geometry` and `strtree`. Some submodules, legacy aliases, exceptions, signatures and GEOS-specific options differ. `setup_signal_checks` sets the interval for Python signal checks in batch loops.
 - Functions support selected forms of NumPy broadcasting. They are ordinary Python callables with varying support for `out`, `where`, `indices`, `axis` and `grid_size`. Some distance, interpolation, serialization and construction functions accept scalars only. WKT and WKB support XY and XYZ with `raise` and `ignore` for invalid input.
-- Independent algorithms handle complex topology, floating-point tolerances, repair, coverage cleaning and simplification. Nearly collinear or cocircular points, nested rings and narrow gaps can produce different results. Constrained triangulation raises an error if it cannot recover a constraint edge. Tests cover a subset of GEOS degeneracies.
+- Independent algorithms handle complex topology, floating-point tolerances, repair, coverage cleaning and simplification. Nearly collinear or cocircular points, nested rings and narrow gaps can produce different results. Constrained triangulation raises an error if it cannot recover a constraint edge. In one [near-tangent segment test](../tests/test_line_windows.py), Shapely 2.2.0 reports contact. The adaptive orientation test places the segment outside the polygon, consistent with exact arithmetic on its stored coordinates. Tests cover a subset of GEOS degeneracies.
 - Noding, Voronoi construction, coverage checks and minimum clearance can involve pairwise traversal. Measure representative large inputs. For spatial searches, use STRtree to filter candidates first.

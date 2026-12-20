@@ -151,6 +151,8 @@ The standalone `ns.Encoder(max_precision=10**6)` takes a decimal scale factor an
 
 `GeobufIndex.indexing_bytes(data)` and `indexing(data)` both return bytes. For spatial queries alone use `init(idx)`. For random access use `init(idx, data)`, which also stores a copy of the data in C++. Use `mmap_init` for files.
 
+Existing Geobuf `.idx` files still open with their matching `.pbf` files. To use [Hilbert ordering](docs/spatial-indexes.md#geobuf-indexes) on an older index, rebuild just the `.idx` file. Feature numbers and IDs stay the same.
+
 ## Spatial queries and indexes
 
 `contains_xy(poly, xy)` excludes the polygon boundary. `intersects_xy(poly, x, y)` includes it. Both accept NumPy coordinates and reuse polygon edges indexed by Y interval until the geometry changes or you call `destroy_prepared`.
@@ -161,6 +163,8 @@ from notshapely.extras import Flatbush, RBush
 items = [(0, 0), (2, 2, 4, 4)]
 fixed = Flatbush.load(items)
 assert fixed.search((1, 1, 3, 3)) == [1]
+ids, offsets = fixed.search_batch([(0, 0), (1, 1), (3, 3)])
+assert ids.tolist() == [0, 1] and offsets.tolist() == [0, 1, 1, 2]
 assert Flatbush.from_bytes(fixed.data).neighbors(0, 0, 1) == [0]
 
 dynamic = RBush().load(items)
@@ -170,7 +174,8 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 Both indexes accept points, bounding boxes, geometries and features. They store 2D bounds at insertion time. Touching boxes intersect. Neighbors are ordered by distance to the box, then by insertion order. Apply a geometry predicate to filter candidates when you need exact matches.
 
-- `Flatbush` returns zero-based insertion indices. You can also reserve capacity, call `add` or `add_all`, call `trim()` if space remains, and finish with `finish()`. It supports Flatbush v3 Float64 data and rebuilds the index from leaf nodes on read. Rebuild after changing geometries.
+- `Flatbush` returns zero-based insertion indices. Pass an N×2 or N×4 float64 array to `load`, `add_all` or `search_batch` for direct coordinate access. For window `i`, the batch result is `ids[offsets[i]:offsets[i + 1]]`. Both arrays use NumPy's `intp` dtype.
+- For incremental construction, reserve capacity, call `add` or `add_all`, call `trim()` if space remains, and finish with `finish()`. Flatbush v3 Float64 reads preserve leaf order and rebuild parent nodes from validated bounds. Rebuild after changing geometries. See [index performance and interoperability](docs/spatial-indexes.md).
 - `RBush` keeps the original objects. Remove an item before changing its geometry and reinsert it afterwards. Internally it combines packed R-trees, filters deleted entries and periodically rebuilds. Tree shape and traversal order can differ from JavaScript. `to_json()` returns a tree dictionary for `from_json()`. For JSON exchange with JavaScript, use serializable items with `minX`, `minY`, `maxX` and `maxY`.
 
 ## Development
@@ -184,6 +189,7 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make test` | Run the Python tests, including interoperability tests when their optional packages are present |
 | `make lint` or `make format` | Run pre-commit across the repository. Review automatic changes and rerun if it edits files |
 | `make benchmark` | Run the geometry and spatial query benchmarks locally |
+| `make benchmark_spatial` | Measure Geobuf indexes and compare rectangle trees with geoindex-rs and rstar-python |
 | `make benchmark_docs` | Run the comparison suites and regenerate the [benchmark reports](docs/benchmarks.md) |
 | `make benchmark_docs_check` | Check the reports against saved measurements without timing anything |
 | `make package` | Build the source distribution and wheel |
@@ -204,7 +210,7 @@ Use a Pyodide runtime matching the wheel. This example assumes the page has load
 ```js
 const pyodide = await loadPyodide();
 await pyodide.loadPackage("numpy");
-await pyodide.loadPackage("./dist/notshapely-0.4.1-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
+await pyodide.loadPackage("./dist/notshapely-0.5.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
 console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area")); // 12
 ```
 
