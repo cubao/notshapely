@@ -1,12 +1,14 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <hilbert_order.hpp>
 #include <map>
 #include <memory>
-#include <packedrtree.hpp>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -39,6 +41,7 @@ inline double distance(const Box &b, double x, double y)
     return std::hypot(std::max({0., b.minX - x, x - b.maxX}),
                       std::max({0., b.minY - y, y - b.maxY}));
 }
+
 // PackedRTree owns the nodes. Read its level boundaries for best-first KNN
 // and early-exit collision queries without making a second copy of the tree.
 class Packed
@@ -47,17 +50,53 @@ class Packed
     std::vector<std::pair<uint64_t, uint64_t>> levels;
     const Box *nodes = nullptr;
 
+    // For a short, unfiltered result list, descend into the closest child
+    // first. Its hits tighten the radius before visiting any siblings. Keep
+    // ties at the cutoff eligible for a smaller insertion ID.
+    void nearest_small(size_t i, size_t level, double x, double y, size_t k,
+                       double &radius, std::vector<Hit> &hits) const
+    {
+        auto first = nodes[i].offset;
+        auto end = std::min(first + size(), levels[level - 1].second);
+        if (level == 1) {
+            for (auto j = first; j < end; ++j) {
+                auto &v = nodes[j];
+                Hit hit{distance(v, x, y), v.offset};
+                if (hit.first > radius ||
+                    (hits.size() == k && hit >= hits.back()))
+                    continue;
+                if (hits.size() == k)
+                    hits.pop_back();
+                hits.insert(std::lower_bound(hits.begin(), hits.end(), hit),
+                            hit);
+                if (hits.size() == k)
+                    radius = hits.back().first;
+            }
+            return;
+        }
+        std::array<double, 32> bounds;
+        auto closest = first;
+        for (auto j = first; j < end; ++j) {
+            bounds[j - first] = distance(nodes[j], x, y);
+            if (bounds[j - first] < bounds[closest - first])
+                closest = j;
+        }
+        if (bounds[closest - first] > radius)
+            return;
+        nearest_small(closest, level - 1, x, y, k, radius, hits);
+        for (auto j = first; j < end; ++j)
+            if (j != closest && bounds[j - first] <= radius)
+                nearest_small(j, level - 1, x, y, k, radius, hits);
+    }
+
   public:
-    Packed(std::vector<Box> entries, uint16_t size)
+    Packed(std::vector<Box> entries, uint16_t size, bool ordered = false)
     {
         if (entries.empty())
             throw std::invalid_argument("Empty packed tree");
         auto extent = FlatGeobuf::calcExtent(entries);
-        if (entries.size() > size && std::isfinite(extent.width()) &&
-            std::isfinite(extent.height()) &&
-            std::max({std::abs(extent.minX), std::abs(extent.minY),
-                      std::abs(extent.maxX), std::abs(extent.maxY)}) < 1e300)
-            FlatGeobuf::hilbertSort(entries, extent);
+        if (!ordered && entries.size() > size)
+            spatial::order(entries, extent);
         tree = std::make_unique<Tree>(entries, extent, size);
         levels = Tree::generateLevelBounds(entries.size(), size);
         tree->streamWrite([&](const uint8_t *p, size_t) {
@@ -72,31 +111,118 @@ class Packed
         for (auto i = levels[0].first; i < levels[0].second; ++i)
             fn(nodes[i]);
     }
-    template <class F> bool visit(const Box &q, F fn) const
+    template <class F> bool visit_ranges(const Box &q, F fn) const
     {
+        // Choose once per query. Small nodes have too few siblings to
+        // amortize a grouped scan and the handling of its final partial group.
+        return size() >= 12 ? traverse<true>(q, fn) : traverse<false>(q, fn);
+    }
+
+  private:
+    template <bool grouped, class F> bool traverse(const Box &q, F &fn) const
+    {
+        // Bounds have been validated. Evaluate all four comparisons without
+        // short-circuit branches and descend only into matching children.
+        auto overlaps = [&](const Box &b) -> bool {
+            return (b.maxX >= q.minX) & (b.maxY >= q.minY) &
+                   (b.minX <= q.maxX) & (b.minY <= q.maxY);
+        };
         auto walk = [&](auto &&self, size_t i, size_t level) -> bool {
             auto &v = nodes[i];
-            if (!v.intersects(q))
+            auto start = v.offset;
+            auto end = std::min(start + size(), levels[level - 1].second);
+            // All descendants of a covered node occupy one leaf interval.
+            if (q.minX <= v.minX && q.minY <= v.minY && q.maxX >= v.maxX &&
+                q.maxY >= v.maxY) {
+                while (--level) {
+                    start = nodes[start].offset;
+                    end = std::min(nodes[end - 1].offset + size(),
+                                   levels[level - 1].second);
+                }
+                return fn(nodes + start, size_t(end - start));
+            }
+            auto scan = [&](auto child) {
+                auto j = start;
+                // Test independent siblings together. Process hits in order
+                // so scalar filters and early exit keep their semantics.
+                if constexpr (grouped) {
+                    for (; j + 3 < end; j += 4) {
+                        bool a = overlaps(nodes[j]), b = overlaps(nodes[j + 1]);
+                        bool c = overlaps(nodes[j + 2]),
+                             d = overlaps(nodes[j + 3]);
+                        if (!(a | b | c | d))
+                            continue;
+                        if ((a && child(j)) || (b && child(j + 1)) ||
+                            (c && child(j + 2)) || (d && child(j + 3)))
+                            return true;
+                    }
+                }
+                for (; j < end; ++j)
+                    if (overlaps(nodes[j]) && child(j))
+                        return true;
                 return false;
-            if (!level)
-                return fn(v);
-            auto end = std::min(v.offset + size(), levels[level - 1].second);
-            for (auto j = v.offset; j < end; ++j)
-                if (self(self, j, level - 1))
+            };
+            if (level == 1)
+                return scan([&](auto j) { return fn(nodes + j, size_t(1)); });
+            return scan([&](auto j) { return self(self, j, level - 1); });
+        };
+        return overlaps(nodes[0]) && walk(walk, 0, levels.size() - 1);
+    }
+
+  public:
+    template <class F> bool visit(const Box &q, F fn) const
+    {
+        return visit_ranges(q, [&](const Box *start, size_t count) {
+            for (size_t i = 0; i < count; ++i)
+                if (fn(start[i]))
                     return true;
             return false;
-        };
-        return walk(walk, 0, levels.size() - 1);
+        });
+    }
+    template <class Index>
+    void append_matches(const Box &q, std::vector<Index> &ids) const
+    {
+        visit_ranges(q, [&](const Box *start, size_t count) {
+            if (count == 1)
+                ids.push_back(Index(start->offset));
+            else {
+                size_t first = ids.size();
+                ids.resize(first + count);
+                for (size_t i = 0; i < count; ++i)
+                    ids[first + i] = Index(start[i].offset);
+            }
+            return false;
+        });
     }
     std::vector<Hit> nearest(double x, double y, size_t k, double radius,
                              const Filter &accept) const
     {
-        using Entry = std::tuple<double, size_t, size_t>;
-        std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>>
-            pending;
-        pending.emplace(distance(nodes[0], x, y), levels.size() - 1, 0);
         std::vector<Hit> hits;
-        while (k && !pending.empty()) {
+        if (!k)
+            return hits;
+        if (!accept && k <= 16 && size() <= 32) {
+            hits.reserve(k);
+            nearest_small(0, levels.size() - 1, x, y, k, radius, hits);
+            return hits;
+        }
+        if (!accept && k >= count() && std::isinf(radius)) {
+            hits.reserve(count());
+            leaves([&](const Box &b) {
+                hits.emplace_back(distance(b, x, y), b.offset);
+            });
+            std::sort(hits.begin(), hits.end());
+            return hits;
+        }
+        // Filters observe best-first candidate order, including reentrant
+        // queries. Keep the queue local to this call.
+        using Entry = std::tuple<double, size_t, size_t>;
+        std::vector<Entry> queue;
+        queue.reserve(std::min<size_t>(count(), 128));
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>>
+            pending(std::greater<Entry>{}, std::move(queue));
+        hits.reserve(std::min({count(), k, size_t(128)}));
+        pending.emplace(distance(nodes[0], x, y), levels.size() - 1, 0);
+        while (!pending.empty()) {
             auto [d, level, i] = pending.top();
             pending.pop();
             if (d > radius)
@@ -124,37 +250,49 @@ class Packed
     }
     // Flatbush v3: leaves first, then parent levels. Child references count
     // coordinate slots, whereas PackedRTree uses top-down node offsets.
-    std::string bytes() const
+    template <class Allocate> void write(Allocate allocate) const
     {
-        std::string out;
+        auto total = tree->getNumNodes();
+        size_t stride = total < 16384 ? 2 : 4;
+        if (total > (SIZE_MAX - 8) / (32 + stride))
+            throw std::length_error("Flatbush data too large");
+        auto dst = allocate(8 + (32 + stride) * total);
+        auto ids = dst + 8 + 32 * total;
         auto put = [&](auto v) {
-            out.append(reinterpret_cast<const char *>(&v), sizeof(v));
+            std::memcpy(dst, &v, sizeof(v));
+            dst += sizeof(v);
         };
         put(uint8_t(0xfb));
         put(uint8_t(0x38));
         put(size());
         put(uint32_t(count()));
-        std::vector<uint32_t> ids;
+        static_assert(offsetof(Box, offset) == 32);
         for (size_t l = 0; l < levels.size(); ++l) {
             auto [a, b] = levels[l];
             for (auto i = a; i < b; ++i) {
                 auto &v = nodes[i];
-                put(v.minX);
-                put(v.minY);
-                put(v.maxX);
-                put(v.maxY);
-                auto ref = l ? (tree->getNumNodes() - levels[l - 1].second +
-                                v.offset - levels[l - 1].first) *
-                                   4
-                             : v.offset;
-                ids.push_back(uint32_t(ref));
+                std::memcpy(dst, &v, 32);
+                dst += 32;
+                uint32_t ref = l ? (total - levels[l - 1].second + v.offset -
+                                    levels[l - 1].first) *
+                                       4
+                                 : v.offset;
+                if (stride == 2) {
+                    auto id = uint16_t(ref);
+                    std::memcpy(ids, &id, 2);
+                } else
+                    std::memcpy(ids, &ref, 4);
+                ids += stride;
             }
         }
-        for (auto id : ids)
-            if (ids.size() < 16384)
-                put(uint16_t(id));
-            else
-                put(id);
+    }
+    std::string bytes() const
+    {
+        std::string out;
+        write([&](size_t n) {
+            out.resize(n);
+            return out.data();
+        });
         return out;
     }
 };
@@ -184,6 +322,7 @@ class Flatbush
             throw std::invalid_argument("Invalid item count");
     }
     size_t capacity() const { return limit; }
+    bool finished() const { return bool(packed); }
     size_t count() const { return packed ? limit : items.size(); }
     uint16_t node_size() const { return size; }
     Box extent() const { return index().extent(); }
@@ -195,6 +334,21 @@ class Flatbush
         b.offset = items.size();
         items.push_back(b);
         return b.offset;
+    }
+    // Validate the entire batch before changing a partly populated tree.
+    void add_all(std::vector<Box> boxes)
+    {
+        if (boxes.size() > limit - count())
+            throw std::invalid_argument("Too many boxes");
+        auto id = count();
+        for (auto &b : boxes) {
+            validate(b);
+            b.offset = id++;
+        }
+        if (items.empty())
+            items = std::move(boxes);
+        else
+            items.insert(items.end(), boxes.begin(), boxes.end());
     }
     Flatbush &trim()
     {
@@ -217,12 +371,35 @@ class Flatbush
     {
         validate(q);
         std::vector<Id> ids;
-        index().visit(q, [&](auto &b) {
-            if (!f || f(b))
-                ids.push_back(b.offset);
-            return false;
-        });
+        if (!f)
+            index().append_matches(q, ids);
+        else
+            index().visit(q, [&](auto &b) {
+                if (f(b))
+                    ids.push_back(b.offset);
+                return false;
+            });
         return ids;
+    }
+    // Store each window's matches in a contiguous slice. Empty windows
+    // repeat the preceding offset. No Python objects enter this traversal.
+    struct Matches
+    {
+        std::vector<intptr_t> ids, offsets;
+    };
+    Matches search_batch(const std::vector<Box> &windows) const
+    {
+        auto &tree = index();
+        Matches out;
+        out.ids.reserve(windows.size());
+        out.offsets.reserve(windows.size() + 1);
+        out.offsets.push_back(0);
+        for (auto &q : windows) {
+            validate(q);
+            tree.append_matches(q, out.ids);
+            out.offsets.push_back(intptr_t(out.ids.size()));
+        }
+        return out;
     }
     bool collides(const Box &q, const Filter &f = {}) const
     {
@@ -234,9 +411,15 @@ class Flatbush
     {
         check_query(x, y, r);
         std::vector<Id> ids;
-        for (auto hit : index().nearest(x, y, k, r, f))
+        auto hits = index().nearest(x, y, k, r, f);
+        ids.reserve(hits.size());
+        for (auto hit : hits)
             ids.push_back(hit.second);
         return ids;
+    }
+    template <class Allocate> void write(Allocate allocate) const
+    {
+        index().write(allocate);
     }
     std::string data() const { return index().bytes(); }
     static Flatbush from_bytes(std::string_view bytes, size_t offset = 0)
@@ -253,6 +436,9 @@ class Flatbush
         std::memcpy(&n, bytes.data() + 4, 4);
         Flatbush out(n, size);
         auto total = Tree::generateLevelBounds(n, size)[0].second;
+        // geoindex-rs stores a singleton as a leaf without a separate root.
+        if (n == 1 && bytes.size() == 8 + 32 + 2)
+            total = 1;
         size_t stride = total < 16384 ? 2 : 4;
         if (total > (bytes.size() - 8) / (32 + stride))
             throw std::invalid_argument("Truncated Flatbush data");
@@ -267,11 +453,13 @@ class Flatbush
             seen[id] = true;
             double a[4];
             std::memcpy(a, bytes.data() + 8 + 32 * i, 32);
-            auto &b = out.items[id];
+            auto &b = out.items[i];
             b = {a[0], a[1], a[2], a[3], id};
             validate(b);
         }
-        out.finish();
+        // Keep the producer's leaf order. Recompute parent boxes and child
+        // references from validated leaves rather than trusting input offsets.
+        out.packed = std::make_unique<Packed>(std::move(out.items), size, true);
         return out;
     }
 };
@@ -312,12 +500,12 @@ class RBush
         size_t keep = blocks.size();
         while (keep && blocks[keep - 1]->count() <= group.size()) {
             blocks[--keep]->leaves([&](auto &item) {
-                if (live.count(item.offset))
+                if (!stale || live.count(item.offset))
                     group.push_back(item);
             });
         }
         auto packed = std::make_unique<Packed>(std::move(group), size);
-        live.emplace(next, b);
+        live.emplace_hint(live.end(), next, b);
         blocks.resize(keep);
         blocks.push_back(std::move(packed));
         return next++;
@@ -329,7 +517,7 @@ class RBush
         Id first = next;
         for (auto b : boxes) {
             b.offset = next;
-            live.emplace(next++, b);
+            live.emplace_hint(live.end(), next++, b);
         }
         rebuild();
         return first;
@@ -352,20 +540,25 @@ class RBush
     {
         validate(q);
         std::vector<Id> result;
-        for (auto &tree : blocks)
-            tree->visit(q, [&](auto &b) {
-                if (live.count(b.offset))
-                    result.push_back(b.offset);
-                return false;
-            });
+        for (auto &tree : blocks) {
+            if (!stale)
+                tree->append_matches(q, result);
+            else
+                tree->visit(q, [&](auto &b) {
+                    if (live.count(b.offset))
+                        result.push_back(b.offset);
+                    return false;
+                });
+        }
         return result;
     }
     bool collides(const Box &q) const
     {
         validate(q);
         for (auto &tree : blocks)
-            if (tree->visit(q,
-                            [&](auto &b) { return live.count(b.offset) != 0; }))
+            if (tree->visit(q, [&](auto &b) {
+                    return !stale || live.count(b.offset) != 0;
+                }))
                 return true;
         return false;
     }
@@ -374,13 +567,20 @@ class RBush
     {
         check_query(x, y, r);
         std::vector<Hit> all;
+        Filter accept;
+        if (stale)
+            accept = [&](auto &b) { return live.count(b.offset) != 0; };
         for (auto &tree : blocks) {
-            auto hits = tree->nearest(
-                x, y, k, r, [&](auto &b) { return live.count(b.offset) != 0; });
-            all.insert(all.end(), hits.begin(), hits.end());
+            auto hits = tree->nearest(x, y, k, r, accept);
+            if (all.empty())
+                all = std::move(hits);
+            else
+                all.insert(all.end(), hits.begin(), hits.end());
         }
-        std::sort(all.begin(), all.end());
+        if (blocks.size() > 1)
+            std::sort(all.begin(), all.end());
         std::vector<Id> ids;
+        ids.reserve(std::min(k, all.size()));
         for (auto [d, id] : all) {
             if (ids.size() == k)
                 break;

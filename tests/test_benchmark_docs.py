@@ -18,7 +18,8 @@ def test_saved_benchmark_tables_are_current():
     subprocess.run([sys.executable, SCRIPT, "--check"], check=True)
 
 
-def test_offline_regeneration(tmp_path):
+@pytest.mark.parametrize("name", ["line-performance.md", "spatial-indexes.md"])
+def test_offline_regeneration(tmp_path, name):
     script = tmp_path / "scripts" / "benchmark_docs.py"
     script.parent.mkdir()
     shutil.copyfile(SCRIPT, script)
@@ -27,16 +28,52 @@ def test_offline_regeneration(tmp_path):
     for path in reports.DOCS.glob("*.*"):
         if path.is_file():
             shutil.copyfile(path, docs / path.name)
-    report = docs / "line-performance.md"
+    report = docs / name
     original = report.read_text(encoding="utf-8")
     stale = original.replace(reports.BEGIN, reports.BEGIN + "\nout of date")
     report.write_text(stale, encoding="utf-8")
     command = [sys.executable, script]
     result = subprocess.run([*command, "--check"], capture_output=True)
-    assert result.returncode != 0 and b"line-performance.md" in result.stderr
+    assert result.returncode != 0 and name.encode() in result.stderr
     assert report.read_text(encoding="utf-8") == stale
     subprocess.run([*command, "--render-only"], check=True)
     assert report.read_text(encoding="utf-8") == original
+
+
+def test_baseline_ref_requires_baseline():
+    result = subprocess.run(
+        [sys.executable, SCRIPT, "--baseline-ref", "previous"],
+        capture_output=True,
+    )
+    assert result.returncode != 0
+    assert b"--baseline-ref requires --baseline" in result.stderr
+
+
+def test_positive_process_count_required():
+    result = subprocess.run(
+        [sys.executable, SCRIPT, "--runs", "0"], capture_output=True
+    )
+    assert result.returncode != 0
+    assert b"--runs must be positive" in result.stderr
+
+
+def test_process_count_and_alternating_order(monkeypatch):
+    calls = []
+
+    def collect(suite, python, previous):
+        calls.append(python)
+        return {("flat.build", "10", "notshapely"): len(calls)}
+
+    monkeypatch.setattr(reports, "collect", collect)
+    data = reports.measure("spatial-indexes", "old", 5)
+    assert calls == ["old", sys.executable, sys.executable, "old"] * 2 + [
+        "old",
+        sys.executable,
+    ]
+    assert "flat.build,10,baseline,1,4,5,8,9" in data
+    assert "flat.build,10,notshapely,2,3,6,7,10" in data
+    info = {"Baseline": "old", "Processes per case": 5}
+    assert "6.00 | 5.00 | 0.83×" in reports.timings("spatial-indexes", data, info)
 
 
 def test_paired_report_uses_medians_before_rounding():

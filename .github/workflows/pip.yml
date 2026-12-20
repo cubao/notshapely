@@ -51,4 +51,5 @@ jobs:
           python -m pip install pybind11-geobuf==0.2.6
           fast-crossing==0.2.1 pybind11-coordtransform==0.1.3
           gometry==4.0.0 polyline-rs==3.0.2
+          geoindex-rs==0.2.1 arro3-core==0.9.1 rstar-python==0.3.0
       - run: python -m pytest -q

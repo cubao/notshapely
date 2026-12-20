@@ -228,6 +228,44 @@ def test_nearest_ties_across_blocks(size):
     np.testing.assert_array_equal(tree.query_nearest(p, max_distance=distances[0]), ids)
 
 
+@pytest.mark.parametrize("scale", [1e-300, 1e-155, 1.0, 1e155, 1e300])
+def test_point_block_cutoff_preserves_ties_at_extreme_scales(scale):
+    # The squared bounds can overflow or underflow at these scales.
+    # Four groups on the axes share an exactly representable distance.
+    axes = np.array([[1, 0], [0, 1], [-1, 0], [0, -1]], dtype=float)
+    xy = np.tile(axes, (257, 1)) * scale
+    xy[::3] *= 2
+    expected = np.flatnonzero(np.hypot(*xy.T) == scale)
+    tree = ns.STRtree(ns.points(xy), node_capacity=5)
+    q = ns.Point(0, 0)
+    ids, distances = tree.query_nearest(q, max_distance=scale, return_distance=True)
+    np.testing.assert_array_equal(ids, expected)
+    np.testing.assert_array_equal(distances, np.full(len(ids), scale))
+    assert tree.nearest(q) in expected
+    limit = np.nextafter(scale, 0)
+    assert not tree.query_nearest(q, max_distance=limit).size
+
+
+def test_point_block_nearest_mixed_probes_and_cutoff():
+    rng = np.random.default_rng(617)
+    xy = rng.normal(size=(2051, 2))
+    texts = [f"POINT ({x:.17g} {y:.17g})" for x, y in xy]
+    queries = [
+        "POINT (0.12 0.34)",
+        "LINESTRING (1 -2, 0 2, -2 1)",
+        "POLYGON ((0 0,1 0,1 1,0 1,0 0),(0.2 0.2,0.2 0.8,0.8 0.8,0.8 0.2,0.2 0.2))",
+        "POINT (50 50)",
+    ]
+    ours = ns.STRtree(ns.from_wkt(texts))
+    ref = sh.STRtree(sh.from_wkt(texts))
+    options = dict(max_distance=0.25, return_distance=True)
+    ids, distances = ours.query_nearest(ns.from_wkt(queries), **options)
+    expected, ds = ref.query_nearest(sh.from_wkt(queries), **options)
+    order = np.lexsort(expected[::-1])
+    np.testing.assert_array_equal(ids, expected[:, order])
+    np.testing.assert_allclose(distances, ds[order], atol=1e-14)
+
+
 def test_point_blocks_refinement_and_invalid_predicate():
     xy = np.random.default_rng(44).random((4099, 2)) * 1e-4
     xy[::2] += 1
@@ -283,3 +321,111 @@ def test_block_radius_boundary_and_broadcast(capacity):
     np.testing.assert_array_equal(pairs, expected[:, np.lexsort(expected[::-1])])
     with pytest.raises(ValueError):
         tree.query(a, "dwithin", [5.0])
+
+
+@pytest.mark.parametrize("capacity,size", [(2, 256), (10, 1027), (64, 1027)])
+def test_segment_blocks_queries_and_snapshot(capacity, size):
+    # Runs share XY endpoints with distinct heights. Each new row of the grid
+    # leaves a gap that must never be treated as a connecting segment.
+    texts = []
+    for i in range(size):
+        y, x = divmod(i, 37)
+        texts.append(f"LINESTRING Z ({x} {y} {i}, {x + 1} {y} {-i})")
+    texts[10] = "LINESTRING Z (11 0 2, 10 0 3)"
+    lines, refs = ns.from_wkt(texts), sh.from_wkt(texts)
+    tree = ns.STRtree(lines, node_capacity=capacity)
+    oracle = sh.STRtree(refs, node_capacity=capacity)
+    assert len(tree) == size
+    lines[0].coordinates([[90, 90, 90], [91, 91, 91]])
+    for text in [
+        "POINT (11 0)",
+        "POINT (14.5 0.5)",
+        "LINESTRING (10 0, 11 0)",
+        "POLYGON ((0 0,40 0,40 30,0 30,0 0))",
+        "POLYGON ((0 0,21 0,21 6,0 6,0 0),(1 1,1 4,18 4,18 1,1 1))",
+        "POLYGON ((5 5,13 -3,20 5,12 2,5 5))",
+    ]:
+        q, ref = ns.Feature(ns.from_wkt(text)), sh.from_wkt(text)
+        for pred in [None, "intersects", "covers", "contains", "touches", "dwithin"]:
+            d = 0.5 if pred == "dwithin" else None
+            expected = oracle.query(ref, predicate=pred, distance=d)
+            np.testing.assert_array_equal(tree.query(q, pred, d), np.sort(expected))
+        for exclusive in [False, True]:
+            opts = dict(return_distance=True, exclusive=exclusive)
+            expected, distances = oracle.query_nearest(ref, **opts)
+            ids, actual = tree.query_nearest(q, **opts)
+            np.testing.assert_array_equal(ids, np.sort(expected))
+            np.testing.assert_allclose(actual, distances[np.argsort(expected)])
+    snapshot = tree.geometries
+    snapshot[0].coordinates([[10, 10], [11, 11]])
+    np.testing.assert_array_equal(
+        ns.get_coordinates(tree.geometries, include_z=True),
+        sh.get_coordinates(refs, include_z=True),
+    )
+
+
+def test_segment_blocks_disconnected_and_mixed():
+    lines = ns.linestrings(np.array([[[i, 0], [i, 1]] for i in range(300)]))
+    lines[260] = ns.LineString([[260, 1], [260, 1]])
+    tree = ns.STRtree(lines)
+    np.testing.assert_array_equal(tree.query(Point(259.5, 0.5)), [])
+    np.testing.assert_array_equal(tree.query(Point(260, 1), "dwithin", 0), [260])
+    np.testing.assert_array_equal(tree.query_nearest(Point(259.5, 1)), [259, 260])
+    lines[272] = ns.set_srid(lines[272], 4326)
+    lines[273] = ns.Feature(lines[273], {"id": 7})
+    lines[274] = None
+    mixed = ns.STRtree(lines)
+    assert len(mixed) == 299
+    values = mixed.geometries
+    assert ns.get_srid(values[272]) == 4326
+    assert values[273].properties() == {"id": 7}
+    assert values[274] is None
+
+
+@pytest.mark.parametrize("long_edges", [False, True])
+def test_segment_tree_moving_windows_and_nearest(long_edges):
+    rng = np.random.default_rng(532)
+    starts = rng.uniform(-40, 40, (73, 1, 2))
+    coords = starts + rng.uniform(-0.25, 0.25, (73, 30, 2)).cumsum(axis=1)
+    if long_edges:
+        coords[:, 1::2, 0] += 25
+    xy = np.stack((coords[:, :-1], coords[:, 1:]), axis=2).reshape(-1, 2, 2)
+    texts = [
+        f"LINESTRING ({x:.17g} {y:.17g}, {u:.17g} {v:.17g})" for (x, y), (u, v) in xy
+    ]
+    ours, ref = ns.STRtree(ns.from_wkt(texts)), sh.STRtree(sh.from_wkt(texts))
+    centers = rng.uniform(-35, 35, (25, 2))
+    ring = np.array([[-6, 2], [1, 5], [6, -2], [-1, -5], [-6, 2]])
+    windows = sh.to_wkt(sh.polygons(centers[:, None] + ring), rounding_precision=-1)
+    a, b = ns.from_wkt(windows), sh.from_wkt(windows)
+    for predicate in (None, "intersects", "covers"):
+        expected = ref.query(b, predicate)
+        order = np.lexsort(expected[::-1])
+        np.testing.assert_array_equal(ours.query(a, predicate), expected[:, order])
+    probes = sh.to_wkt(sh.points(centers), rounding_precision=-1)
+    ids, distances = ours.query_nearest(ns.from_wkt(probes), return_distance=True)
+    expected, ds = ref.query_nearest(sh.from_wkt(probes), return_distance=True)
+    order = np.lexsort(expected[::-1])
+    np.testing.assert_array_equal(ids, expected[:, order])
+    np.testing.assert_allclose(distances, ds[order], atol=1e-13)
+
+
+@pytest.mark.parametrize("capacity", [4, 10, 32])
+def test_point_blocks_cover_rectangular_shell_and_holes(capacity):
+    # Groups exactly on an edge obey the opposite inclusion rule for holes.
+    grid = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, np.nextafter(1.0, 0))
+    points = [f"POINT ({x:.17g} {y:.17g})" for y in grid for x in grid] * 32
+    tree = ns.STRtree(ns.from_wkt(points), capacity)
+    oracle = sh.STRtree(sh.from_wkt(points), capacity)
+    for text in [
+        "POLYGON ((0 0,10 0,10 10,0 10,0 0))",
+        "POLYGON ((0 0,10 0,0 10,0 0))",
+        "POLYGON ((0 0,10 0,10 10,6 10,6 3,4 3,4 10,0 10,0 0))",
+        "POLYGON ((0 0,10 0,10 10,0 10,0 0),"
+        "(1 1,1 4,4 4,4 1,1 1),(6 6,6 9,9 9,9 6,6 6))",
+        "POLYGON ((0 0,10 0,10 10,0 10,0 0),(2 2,5 7,8 2,2 2))",
+    ]:
+        g, ref = ns.from_wkt(text), sh.from_wkt(text)
+        for predicate in ("contains", "intersects", "covers"):
+            ids = tree.query(g, predicate)
+            np.testing.assert_array_equal(ids, np.sort(oracle.query(ref, predicate)))

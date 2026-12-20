@@ -170,3 +170,64 @@ def test_dwithin_includes_points_at_exact_radius(segment, probe, radius):
     tree = n.STRtree([line])
     np.testing.assert_array_equal(tree.query(p, "dwithin", radius), [0])
     assert not tree.query(p, "dwithin", np.nextafter(radius, -np.inf)).size
+
+
+@pytest.mark.parametrize("scale", [1e-12, 1, 1e12])
+def test_segment_window_orientation_and_tangencies(scale):
+    # Boundary contacts, one representable step outside, and random pairs.
+    rng = np.random.default_rng(714)
+    xy = rng.uniform(-12, 12, (512, 2, 2)) * scale
+    xy[:5] = (
+        np.array(
+            [
+                [[10, 0], [5, 8]],
+                [[10, 0], [5, 8]],
+                [[-10, 0], [0, 10]],
+                [[-1, 1], [1, -1]],
+                [[-1, 1], [1, -1]],
+            ]
+        )
+        * scale
+    )
+    xy[1, 0, 0] = np.nextafter(xy[1, 0, 0], np.inf)
+    xy[4, 0, 1] = np.nextafter(xy[4, 0, 1], 0)
+
+    def coords(points):
+        return ", ".join(f"{x:.17g} {y:.17g}" for x, y in points)
+
+    lines = [f"LINESTRING ({coords(pair)})" for pair in xy]
+    segments, expected = n.from_wkt(lines), s.from_wkt(lines)
+    tree = n.STRtree(segments)
+    for ring in [
+        [[0, 0], [4, 0], [4, 4], [0, 4]],
+        [[-10, 0], [0, 10], [10, 0], [0, -10]],
+        [[0, 0], [4, 4], [7, 4], [9, 2], [9, 8], [0, 7]],
+    ]:
+        for vertices in [ring, ring[::-1]]:
+            xy_ring = np.array([*vertices, vertices[0]]) * scale
+            text = f"POLYGON (({coords(xy_ring)}))"
+            window, ref = n.from_wkt(text), s.from_wkt(text)
+            mask = s.intersects(ref, expected)
+            np.testing.assert_array_equal(n.intersects(segments, window), mask)
+            np.testing.assert_array_equal(n.intersects(window, segments), mask)
+            np.testing.assert_array_equal(
+                tree.query(window, "intersects"), np.flatnonzero(mask)
+            )
+
+
+def test_segment_just_outside_diamond():
+    # The end point lies outside the first edge by less than one ULP.
+    # Compare exact rational orientations of the stored double coordinates.
+    from fractions import Fraction
+
+    ring = np.array([[-10, 0], [0, 10], [10, 0], [0, -10], [-10, 0]]) + 1e-15
+    segment = np.array([[-12, 8], [-5, 5]]) + 1e-15
+    x, y = map(Fraction, ring[0])
+    u, v = map(Fraction, ring[1])
+    for endpoint in segment:
+        a, b = map(Fraction, endpoint)
+        assert (u - x) * (b - y) > (v - y) * (a - x)
+    window = n.Polygon(ring)
+    line = n.LineString(segment)
+    assert not window.intersects(line)
+    assert not window.intersects(line.reverse())

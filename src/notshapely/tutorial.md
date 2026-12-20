@@ -201,6 +201,9 @@ assert tree.nearest(ns.Point(3.1, 3)) == 1
 
 fixed = Flatbush.load(points)
 assert Flatbush.from_bytes(fixed.data).search(region.bounds) == [0]
+ids, offsets = fixed.search_batch([region, (2, 2), (3, 3)])
+assert offsets.tolist() == [0, 1, 1, 2]
+assert ids[offsets[2]:offsets[3]].tolist() == [1]
 dynamic = RBush().load(points)
 dynamic.remove(points[0]).insert((5, 5))
 assert not dynamic.collides(region.bounds)
@@ -209,6 +212,8 @@ assert not dynamic.collides(region.bounds)
 An STRtree queries a snapshot taken at construction. The predicate applies to the query geometry first and the indexed geometry second. In the example, the region contains the indexed point. Array queries return two rows of indices for the query inputs and indexed items respectively. Use `query_nearest(return_distance=True)` to get distances as well. Rebuild the tree after editing geometries.
 
 Flatbush and RBush accept points, boxes, geometries and features. `search` and `collides` include boundary contact. `neighbors` orders results by distance from a point to each box. Apply a predicate to test the underlying geometries. Flatbush supports `add`, `add_all` and `finish`. Call `trim()` before finishing if you have unused capacity. Its binary format supports Flatbush v3 Float64. With RBush, remove an object before editing and insert it again afterwards. `to_json()` and `from_json()` exchange tree dictionaries. Supply serializable leaf objects for JSON storage.
+
+Use `Flatbush.search_batch(windows)` to query many windows at once. You can pass an N×2 float64 array of points or an N×4 array of boxes in min X, min Y, max X, max Y order. The two NumPy `intp` arrays store the matching IDs and the offsets of each window's slice. Equal consecutive offsets indicate no matches. Each slice has the same order as `search` on that window. Results remain valid after the tree is released.
 
 ## 6. Geobuf precision and random access
 

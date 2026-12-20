@@ -123,15 +123,26 @@ inline Node create_line(const double *data, size_t count, size_t dim, bool ring)
     auto node = op::output(ring ? Kind::LinearRing : Kind::LineString);
     node.xyz = dim == 3 && count;
     auto read = [&](auto &line) {
-        line.reserve(count + ring);
-        for (size_t i = 0; i < count; ++i) {
-            auto p = data + i * dim;
-            double z = dim == 3 ? p[2] : 0;
-            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
-                !std::isfinite(z))
-                throw std::invalid_argument("Non-finite value");
-            line.emplace_back(p[0], p[1], z);
+        if (ring)
+            line.reserve(count + 1);
+        line.resize(count);
+        bool finite = true;
+        if (dim == 2) {
+            for (size_t i = 0; i < count; ++i) {
+                auto x = data[2 * i], y = data[2 * i + 1];
+                finite &= std::isfinite(x) && std::isfinite(y);
+                line[i] = Position{x, y};
+            }
+        } else {
+            for (size_t i = 0; i < count; ++i) {
+                auto x = data[3 * i], y = data[3 * i + 1], z = data[3 * i + 2];
+                finite &=
+                    std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+                line[i] = Position{x, y, z};
+            }
         }
+        if (!finite)
+            throw std::invalid_argument("Non-finite value");
         if (ring && count && line.front() != line.back())
             line.push_back(line.front());
     };

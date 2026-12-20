@@ -29,12 +29,11 @@ def test_installed_stubs():
             for item in body
             if isinstance(item, (ast.ClassDef, ast.FunctionDef))
         }
-        if path == "__init__":
-            cls = next(
-                node
-                for node in body
-                if isinstance(node, ast.ClassDef) and node.name == "GeoJSON"
-            )
-            assert transforms <= {
-                f.name for f in cls.body if isinstance(f, ast.FunctionDef)
-            }
+        target = "GeoJSON" if path == "__init__" else "Flatbush"
+        methods = transforms if path == "__init__" else {"search", "search_batch"}
+        cls = next(
+            node
+            for node in body
+            if isinstance(node, ast.ClassDef) and node.name == target
+        )
+        assert methods <= {f.name for f in cls.body if isinstance(f, ast.FunctionDef)}

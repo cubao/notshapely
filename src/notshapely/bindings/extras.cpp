@@ -1,8 +1,12 @@
 #include <extras/spatial.hpp>
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
+#include <numeric>
+#include <unordered_map>
 namespace nb = nanobind;
 using namespace nb::literals;
 namespace
@@ -17,7 +21,9 @@ Box box(double a, double b, double c, double d)
 }
 Box parse(nb::handle obj)
 {
-    if (nb::hasattr(obj, "bounds"))
+    // Plain sequences cannot have geometry attributes. Subclasses can.
+    bool plain = PyList_CheckExact(obj.ptr()) || PyTuple_CheckExact(obj.ptr());
+    if (!plain && nb::hasattr(obj, "bounds"))
         return parse(obj.attr("bounds"));
     if (nb::isinstance<nb::dict>(obj)) {
         auto d = nb::borrow<nb::dict>(obj);
@@ -27,7 +33,7 @@ Box parse(nb::handle obj)
         return box(get("minX", "min_x"), get("minY", "min_y"),
                    get("maxX", "max_x"), get("maxY", "max_y"));
     }
-    if (nb::hasattr(obj, "minX"))
+    if (!plain && nb::hasattr(obj, "minX"))
         return box(nb::cast<double>(obj.attr("minX")),
                    nb::cast<double>(obj.attr("minY")),
                    nb::cast<double>(obj.attr("maxX")),
@@ -47,9 +53,36 @@ nb::tuple bounds(Box b)
 std::vector<Box> boxes(nb::iterable rows)
 {
     std::vector<Box> out;
+    nb::ndarray<nb::numpy, const double, nb::ndim<2>, nb::device::cpu> a;
+    // Array subclasses may mask coordinates or override iteration.
+    if (PyObject_CheckBuffer(rows.ptr()) &&
+        rows.type().is(nb::module_::import_("numpy").attr("ndarray")) &&
+        nb::try_cast(rows, a, false) && (a.shape(1) == 2 || a.shape(1) == 4) &&
+        reinterpret_cast<uintptr_t>(a.data()) % alignof(double) == 0) {
+        out.reserve(a.shape(0));
+        auto v = a.view();
+        for (size_t i = 0; i < a.shape(0); ++i) {
+            double x = v(i, 0), y = v(i, 1);
+            out.push_back({x, y, a.shape(1) == 2 ? x : v(i, 2),
+                           a.shape(1) == 2 ? y : v(i, 3), 0});
+        }
+        return out;
+    }
+    if (PyList_CheckExact(rows.ptr()) || PyTuple_CheckExact(rows.ptr()))
+        out.reserve(nb::len(rows));
     for (auto row : rows)
         out.push_back(parse(row));
     return out;
+}
+using IndexArray = nb::ndarray<nb::numpy, intptr_t, nb::ndim<1>, nb::c_contig>;
+IndexArray indices(std::vector<intptr_t> values)
+{
+    using Buffer = std::vector<intptr_t>;
+    auto data = std::make_unique<Buffer>(std::move(values));
+    nb::capsule owner(
+        data.get(), [](void *p) noexcept { delete static_cast<Buffer *>(p); });
+    auto *v = data.release();
+    return IndexArray(v->data(), {v->size()}, owner);
 }
 Filter filter(nb::object f, bool detailed)
 {
@@ -78,7 +111,7 @@ Filter filter(nb::object f, bool detailed)
 struct Dynamic
 {
     RBush tree;
-    std::map<Id, nb::object> values;
+    std::unordered_map<Id, nb::object> values;
     explicit Dynamic(int size) : tree(size) {}
     Dynamic &insert(nb::object item)
     {
@@ -90,10 +123,15 @@ struct Dynamic
     {
         std::vector<Box> b;
         std::vector<nb::object> objs;
+        if (PyList_CheckExact(rows.ptr()) || PyTuple_CheckExact(rows.ptr())) {
+            b.reserve(nb::len(rows));
+            objs.reserve(nb::len(rows));
+        }
         for (auto row : rows) {
             b.push_back(parse(row));
             objs.push_back(nb::borrow<nb::object>(row));
         }
+        values.reserve(values.size() + objs.size());
         auto id = tree.load(b);
         for (auto &v : objs)
             values.emplace(id++, std::move(v));
@@ -109,8 +147,8 @@ struct Dynamic
     nb::list all() const
     {
         nb::list out;
-        for (auto &kv : values)
-            out.append(kv.second);
+        for (auto &kv : tree.entries())
+            out.append(values.at(kv.first));
         return out;
     }
     Dynamic &remove(nb::object value, nb::object eq)
@@ -236,12 +274,11 @@ nb::module_ bind_extras(nb::module_ &parent)
         .def("add", [](Flatbush &t, nb::object v) { return t.add(parse(v)); })
         .def("add_all",
              [](Flatbush &t, nb::iterable rows) {
-                 auto b = boxes(rows);
-                 if (b.size() > t.capacity() - t.count())
-                     throw nb::value_error("Too many boxes");
-                 std::vector<Id> ids;
-                 for (auto &v : b)
-                     ids.push_back(t.add(v));
+                 auto items = boxes(rows);
+                 auto first = t.count();
+                 t.add_all(std::move(items));
+                 std::vector<Id> ids(t.count() - first);
+                 std::iota(ids.begin(), ids.end(), Id(first));
                  return ids;
              })
         .def_static(
@@ -249,14 +286,31 @@ nb::module_ bind_extras(nb::module_ &parent)
             [](nb::iterable rows, int size) {
                 auto b = boxes(rows);
                 Flatbush t(b.size(), size);
-                for (auto &v : b)
-                    t.add(v);
+                t.add_all(std::move(b));
                 t.finish();
                 return t;
             },
             "items"_a, "node_size"_a = 16)
         .def("finish", &Flatbush::finish, ref)
         .def("trim", &Flatbush::trim, ref)
+        .def(
+            "search_batch",
+            [](const Flatbush &t, nb::iterable windows) {
+                auto queries = boxes(windows);
+                // Only finished trees are immutable across a GIL release.
+                if (!t.finished())
+                    throw std::logic_error("Call finish() first");
+                Flatbush::Matches hits;
+                {
+                    nb::gil_scoped_release release;
+                    hits = t.search_batch(queries);
+                }
+                return std::make_pair(indices(std::move(hits.ids)),
+                                      indices(std::move(hits.offsets)));
+            },
+            "windows"_a,
+            "Return (ids, offsets) as NumPy arrays. Window i matches "
+            "ids[offsets[i]:offsets[i+1]] in search order.")
         .def(
             "neighbors",
             [](const Flatbush &t, double x, double y, std::optional<size_t> k,
@@ -267,8 +321,14 @@ nb::module_ bind_extras(nb::module_ &parent)
             "x"_a, "y"_a, "max_results"_a = nb::none(),
             "max_distance"_a = INFINITY, "filter_fn"_a = nb::none());
     auto bytes = [](const Flatbush &t) {
-        auto s = t.data();
-        return nb::bytes(s.data(), s.size());
+        nb::bytes out;
+        t.write([&](size_t size) {
+            if (size > PY_SSIZE_T_MAX)
+                throw std::length_error("Flatbush data too large for Python");
+            out = nb::bytes(nullptr, size);
+            return PyBytes_AsString(out.ptr());
+        });
+        return out;
     };
     f.def_prop_ro("data", bytes)
         .def("to_bytes", bytes)

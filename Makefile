@@ -34,7 +34,7 @@ release_to_pypi:
 		-f publish=true -f manylinux2014_only="$(MANYLINUX2014_ONLY)"
 
 install: package .venv/bin/python
-	uv pip install --reinstall-package notshapely --find-links dist notshapely==0.4.1
+	uv pip install --reinstall-package notshapely --find-links dist notshapely==0.5.0
 format: lint
 lint:
 	uvx pre-commit run --all-files
@@ -53,7 +53,13 @@ benchmark_gometry: build
 	done
 
 FAST_CROSSING ?= fast-crossing==0.2.1
-.PHONY: benchmark_fast_crossing benchmark_transforms
+SPATIAL_REFS = geoindex-rs==0.2.1 arro3-core==0.9.1 rstar-python==0.3.0
+.PHONY: benchmark_fast_crossing benchmark_transforms benchmark_spatial
+benchmark_spatial: build
+	uv pip install $(SPATIAL_REFS)
+	.venv/bin/python -m pytest -q tests/test_extras.py tests/test_spatial_indexes.py
+	RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/compare_spatial.py
+
 benchmark_fast_crossing: build
 	uv pip install "$(FAST_CROSSING)" shapely==2.2.0 gometry==4.0.0
 	.venv/bin/python -m pytest -q tests/test_fast_crossing.py
@@ -66,9 +72,11 @@ benchmark_transforms: build
 
 .PHONY: benchmark_docs benchmark_docs_check
 benchmark_docs: build
-	uv pip install shapely==2.2.0 gometry==4.0.0 polyline-rs==3.0.2 "$(FAST_CROSSING)" pybind11-coordtransform==0.1.3 mpmath==1.3.0
-	.venv/bin/python -m pytest -q tests/test_gometry.py tests/test_fast_crossing.py tests/test_coordinate_transforms.py tests/test_coordinate_transform_compat.py
-	.venv/bin/python scripts/benchmark_docs.py $(if $(BASELINE),--baseline "$(BASELINE)")
+	uv pip install shapely==2.2.0 gometry==4.0.0 polyline-rs==3.0.2 "$(FAST_CROSSING)" pybind11-coordtransform==0.1.3 mpmath==1.3.0 $(SPATIAL_REFS)
+	.venv/bin/python -m pytest -q tests/test_gometry.py tests/test_fast_crossing.py tests/test_coordinate_transforms.py tests/test_coordinate_transform_compat.py \
+		tests/test_extras.py tests/test_polygon_query.py tests/test_spatial_indexes.py tests/test_tree.py tests/test_line_windows.py
+	.venv/bin/python scripts/benchmark_docs.py $(if $(BENCHMARK_RUNS),--runs "$(BENCHMARK_RUNS)") \
+		$(if $(BASELINE),--baseline "$(BASELINE)" $(if $(BASELINE_REF),--baseline-ref "$(BASELINE_REF)"))
 
 benchmark_docs_check:
 	python3 scripts/benchmark_docs.py --check
