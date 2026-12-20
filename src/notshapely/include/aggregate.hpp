@@ -114,6 +114,33 @@ inline std::vector<Node> components(const Node &input, int mode, bool include_z)
     }
     return out;
 }
+// A contiguous row of XY or XYZ coordinates, including an empty line.
+// Match create() for LinearRing closure, including the Z ordinate.
+inline Node create_line(const double *data, size_t count, size_t dim, bool ring)
+{
+    if (dim != 2 && dim != 3)
+        throw std::invalid_argument("Expected XY or XYZ");
+    auto node = op::output(ring ? Kind::LinearRing : Kind::LineString);
+    node.xyz = dim == 3 && count;
+    auto read = [&](auto &line) {
+        line.reserve(count + ring);
+        for (size_t i = 0; i < count; ++i) {
+            auto p = data + i * dim;
+            double z = dim == 3 ? p[2] : 0;
+            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
+                !std::isfinite(z))
+                throw std::invalid_argument("Non-finite value");
+            line.emplace_back(p[0], p[1], z);
+        }
+        if (ring && count && line.front() != line.back())
+            line.push_back(line.front());
+    };
+    if (ring)
+        read(node.data.emplace<Ring>());
+    else
+        read(node.data.emplace<Line>());
+    return node;
+}
 inline Node create(int id, Json a)
 {
     if (id == 7) {

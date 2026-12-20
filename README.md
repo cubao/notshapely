@@ -171,11 +171,28 @@ assert dynamic.search((3, 3)) == [items[1]]
 
 首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。`make benchmark_gometry` 另行安装可选依赖，验证平面接口和 Polyline 互读。最新的[平面性能对比](docs/planar-performance.md)覆盖点索引、批量距离判断、范围和几何读写，另有 [0.3.0 基准记录](docs/gometry-0.3.0.md)。
 
+`make benchmark_fast_crossing` 对照 fast-crossing 0.2.1、Shapely 和 gometry。见[折线窗口查询、裁剪与投影](docs/line-performance.md)，其中分别记录了首次查询、第二次建索引和预热后的耗时。可用 `FAST_CROSSING=/path/to/wheel.whl` 指定本地构建的对照包。
+
 C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyline.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
 
 ### 类型提示和持续集成
 
 构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，默认不发布。
+
+### Pyodide 和 WebAssembly
+
+运行 `make pyodide_wheel`，用 uv 和 Pyodide 的交叉编译工具链在 `dist/` 下生成 `*wasm32.whl`。默认使用 Python 3.12，对应 Pyodide 0.27.8 和 ABI `2024_0`。可用 `make pyodide_wheel PYODIDE_PYTHON=3.13` 选择其他 Python 版本。构建时用 SDK 的 Node.js 运行目标解释器，为 WebAssembly 扩展生成与原生包相同的类型存根。
+
+浏览器中用与 wheel 匹配的 Pyodide 运行时。下面示例假定网页和 `dist/` 由同一 HTTP 服务提供，网页已引入 Pyodide 0.27.8。
+
+```js
+const pyodide = await loadPyodide();
+await pyodide.loadPackage("numpy");
+await pyodide.loadPackage("./dist/notshapely-0.4.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
+console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area")); // 12
+```
+
+PR 的 Wheels 工作流会构建源码包和 Pyodide wheel，安装后验证 NumPy 几何、空间索引、Geobuf、Polyline、坐标转换和类型存根。可从工作流下载 `wheels-pyodide`，按 Python 版本和 Pyodide ABI 选择对应文件。
 
 ### 发布到 PyPI
 
@@ -185,7 +202,7 @@ C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyl
 make release_to_pypi
 ```
 
-该命令通过 [GitHub CLI](https://cli.github.com/manual/gh_workflow_run) 触发远端 `main` 的 [Wheels 工作流](https://github.com/cubao/notshapely/actions/workflows/wheels.yml)，等同于在 Actions 中选择 `main` 并勾选 `publish`。CI 构建源码包和三平台 wheel，检查通过后上传。命令返回时仅表示已提交任务，发布进度可用 `gh run list --workflow wheels.yml --branch main --limit 1` 查看。未推送的本地改动不会随包发布。
+该命令通过 [GitHub CLI](https://cli.github.com/manual/gh_workflow_run) 触发远端 `main` 的 [Wheels 工作流](https://github.com/cubao/notshapely/actions/workflows/wheels.yml)，等同于在 Actions 中选择 `main` 并勾选 `publish`。CI 构建源码包、三平台原生 wheel 和 Pyodide wheel，检查通过后上传。命令返回时仅表示已提交任务，发布进度可用 `gh run list --workflow wheels.yml --branch main --limit 1` 查看。未推送的本地改动不会随包发布。
 
 为已有版本只补发 manylinux2014 wheel 时，运行 `make release_to_pypi MANYLINUX2014_ONLY=true`。源码包仍会检查但不会上传。重复发布会跳过 PyPI 已存在的同名文件。仅补充同版本缺少的平台包时可复用版本号，修改包代码时必须升级版本。
 

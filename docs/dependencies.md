@@ -17,7 +17,7 @@
 
 ## 算法和接口参考（构建时无需这些仓库）
 
-- ../fast-crossing/ v0.2.0 @ 73d4452087457b8a1f7189efacbceb1dd2b944c7 — 点与多边形、`src/quiver.hpp` 的局部米制坐标，与 `tf.lla2enu`、`tf.enu2lla` 的 `cheap_ruler=True` 路径对照。相关公式见 ../headers/ 的 `include/cubao/crs_transform.hpp`。
+- ../fast-crossing/ v0.2.1 @ 594e1479be7450b0006309ec00d28126848521b1 — [线段外包框、投影、裁剪和折线属性](https://github.com/cubao/fast-crossing/pull/31)、点与多边形、`src/quiver.hpp` 的局部米制坐标，与 `tf.lla2enu`、`tf.enu2lla` 的 `cheap_ruler=True` 路径对照。相关公式见 ../headers/ 的 `include/cubao/crs_transform.hpp`。
 - ../pybind11_coordtransform/ v0.1.3 @ 070051f7027a2c120082417f453f5dbddb328c3a — `src/main.cpp` 的 WGS84 与 GCJ-02 近似模型。对照测试显式关闭上游的地域判断。
 - 两组转换在 `src/notshapely/include/extras/coordinate_transforms.hpp` 中用 C++17 独立实现。两份参考仓库的许可证与随包提供的 `docs/licenses/pybind11-jsoncons` 逐字节相同。参考 wheel 和 mpmath 仅用于对照和基准。
 - ../flatbush/ @ 0701b9d186499d73fee1ddfcb1f1e0e873de052d — 静态索引和 v3 二进制格式

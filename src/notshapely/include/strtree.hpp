@@ -159,8 +159,8 @@ class STRtree
             {"contains_properly", contains_properly}};
         bool is_dwithin = predicate == "dwithin";
         bool inclusive = predicate == "intersects" || predicate == "covers";
-        bool box_only =
-            predicate.empty() || (points_only && inclusive && rectangle(g));
+        bool rect = inclusive && rectangle(g);
+        bool box_only = predicate.empty() || (points_only && rect);
         Predicate fn = nullptr;
         if (!box_only && !is_dwithin) {
             auto it = funcs.find(predicate);
@@ -172,11 +172,24 @@ class STRtree
             return {};
         auto box = bbox(g, is_dwithin ? d : 0);
         Matches matches(input_size());
-        auto accept = [&](const Node &n) {
-            return is_dwithin ? dwithin(g, n, d) : fn(g, n);
-        };
         auto center =
             is_dwithin ? std::get_if<Position>(&unbox(g).data) : nullptr;
+        auto accept = [&](const Node &n) {
+            if (center) {
+                auto &v = unbox(n);
+                if (auto line = std::get_if<Line>(&v.data);
+                    line && line->size() >= 2) {
+                    // Testing a radius only needs one matching segment.
+                    return op::any_window_segment(
+                        v, *line, box,
+                        [&](const Position &a, const Position &b) {
+                            return op::segment_projection(*center, a, b, d)
+                                       .distance <= d;
+                        });
+                }
+            }
+            return is_dwithin ? dwithin(g, n, d) : fn(g, n);
+        };
         bool check_polygon =
             !box_only && (inclusive || predicate == "contains");
         const PolygonQuery *polygon = nullptr;
@@ -193,17 +206,21 @@ class STRtree
             return accept(blocks.geometry(k));
         };
         auto emit = [&](const Item &item) {
+            auto &block = item.first;
+            auto inside = [&] {
+                return block.min_corner().x() >= box.min_corner().x() &&
+                       block.max_corner().x() <= box.max_corner().x() &&
+                       block.min_corner().y() >= box.min_corner().y() &&
+                       block.max_corner().y() <= box.max_corner().y();
+            };
             if (!blocks.size()) {
-                if (box_only || accept(values[item.second]))
+                if (box_only || (rect && inside()) ||
+                    accept(values[item.second]))
                     matches.add(item.second);
                 return;
             }
-            auto &block = item.first;
-            bool inside = block.min_corner().x() >= box.min_corner().x() &&
-                          block.max_corner().x() <= box.max_corner().x() &&
-                          block.min_corner().y() >= box.min_corner().y() &&
-                          block.max_corner().y() <= box.max_corner().y();
-            if (inside &&
+            bool contained = inside();
+            if (contained &&
                 (box_only || (center && within_radius(block, *center, d)))) {
                 // No coordinate loads for fully covered leaves.
                 if (matches.bits.empty())
@@ -220,7 +237,7 @@ class STRtree
                 return;
             }
             blocks.visit(item.second, [&](size_t k, const Position &p) {
-                if (!inside &&
+                if (!contained &&
                     (p.x < box.min_corner().x() || p.x > box.max_corner().x() ||
                      p.y < box.min_corner().y() || p.y > box.max_corner().y()))
                     return;

@@ -92,28 +92,34 @@ inline nb::object assign_coords(nb::object x, nb::object coords)
     }
     return out;
 }
+template <class T> nb::object new_geometry(nb::handle type, Node &&value)
+{
+    auto obj = nb::inst_alloc(type);
+    new (nb::inst_ptr<T>(obj)) T(std::move(value));
+    nb::inst_mark_ready(obj);
+    return obj;
+}
 // Materialize independent Python values directly in a fresh object array.
 // This also avoids building a second C++ snapshot for STRtree.geometries.
 template <class F> nb::object geometry_array(nb::handle np, size_t count, F get)
 {
     auto out = np.attr("empty")(count, "object");
     batch::ObjectBuffer result(out, true);
-    auto type = nb::type<ns::Point>();
+    auto point = nb::type<ns::Point>();
+    auto line = nb::type<ns::LineString>();
     for (size_t i = 0; i < count; ++i) {
         batch::signal_check(i);
         Node value = get(i);
-        if (value.kind != Kind::Point || value.fields.is_null()) {
+        if (value.kind == Kind::Point && !value.fields.is_null())
+            result.set(i, new_geometry<ns::Point>(point, std::move(value)));
+        else if (value.kind == Kind::LineString && !value.fields.is_null())
+            result.set(i, new_geometry<ns::LineString>(line, std::move(value)));
+        else
             result.set(i, wrap(std::move(value)));
-            continue;
-        }
-        auto point = nb::inst_alloc(type);
-        new (nb::inst_ptr<ns::Point>(point)) ns::Point(std::move(value));
-        nb::inst_mark_ready(point);
-        result.set(i, std::move(point));
     }
     return out;
 }
-inline nb::object point_array(nb::handle input)
+inline nb::object coordinate_array(nb::handle input, int id)
 {
     auto np = batch::numpy();
     // A noncontiguous view or an integer array needs at most one numeric
@@ -129,6 +135,23 @@ inline nb::object point_array(nb::handle input)
     auto dim = a.shape(a.ndim() - 1);
     if (dim != 2 && dim != 3)
         throw nb::value_error("Expected XY or XYZ");
+    if (id != 0) {
+        size_t count = a.shape(a.ndim() - 2);
+        auto make = [&](size_t i) {
+            auto data = a.data();
+            return ns::create_line(count ? data + i * count * dim : data, count,
+                                   dim, id == 2);
+        };
+        if (a.ndim() == 2)
+            return wrap(make(0));
+        auto shape = nb::cast<std::vector<size_t>>(input.attr("shape"));
+        shape.resize(shape.size() - 2);
+        size_t size = 1;
+        for (auto n : shape)
+            size *= n;
+        auto out = geometry_array(np, size, make);
+        return shape.size() == 1 ? out : out.attr("reshape")(nb::cast(shape));
+    }
     auto out = geometry_array(np, a.size() / dim, [&](size_t i) {
         auto p = a.data() + dim * i;
         if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
@@ -148,12 +171,13 @@ inline nb::object factory(nb::object input, int id, int rank)
         return nb::none();
     // Subclasses (notably masked arrays) may give tolist() special meaning.
     // Preserve the existing empty-point constructor for zero-column rows.
-    if (id == 0 && input.type().is(batch::numpy().attr("ndarray"))) {
+    if (id <= 2 && input.type().is(batch::numpy().attr("ndarray"))) {
         nb::tuple shape = nb::cast<nb::tuple>(input.attr("shape"));
         auto kind = nb::cast<std::string>(input.attr("dtype").attr("kind"));
-        if (shape.size() >= 2 && nb::cast<size_t>(shape[shape.size() - 1]) &&
+        if (shape.size() >= 2 &&
+            (id || nb::cast<size_t>(shape[shape.size() - 1])) &&
             (kind == "f" || kind == "i" || kind == "u"))
-            return point_array(input);
+            return coordinate_array(input, id);
     }
     if (nb::isinstance<GeoJSON>(input))
         input = python(unbox(batch::node(input)).value().at("coordinates"));

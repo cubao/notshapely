@@ -3,7 +3,6 @@
 #include <set>
 namespace ns
 {
-using Position = mapbox::geojson::Point;
 using Line = g::line_string<double>;
 using Ring = g::linear_ring<double>;
 using Poly = g::polygon<double>;

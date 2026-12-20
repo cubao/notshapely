@@ -127,3 +127,64 @@ def test_generated_fields_and_snapshots():
     # Parsed GeoJSON keeps its own ordering, even with nonstandard member order.
     obj = ns.from_geojson('{"coordinates":[1,2],"name":"foo","type":"Point"}')
     assert list(obj.coordinates([0, 1]).to_dict()) == ["coordinates", "name", "type"]
+
+
+@pytest.mark.parametrize("name", ["linestrings", "linearrings"])
+def test_numpy_lines(name):
+    make = getattr(ns, name)
+    expected = getattr(sh, name)
+    data = np.arange(144).reshape(2, 3, 8, 3)
+    unaligned = np.ndarray((2, 8, 3), dtype="float64", buffer=bytearray(385), offset=1)
+    unaligned[:] = data[:, 0]
+    for a in [
+        unaligned,
+        data,
+        data[0, 0],
+        data[:, ::-1, ::-2, :2],
+        data.astype(">f8"),
+        data.astype("float32"),
+        data[:0],
+        data[:, :0],
+        data[:, :, :0],
+        data[0, 0, :0],
+    ]:
+        a.setflags(write=False)
+        out = make(a)
+        if (
+            name == "linearrings"
+            and not a.shape[-2]
+            and sh.__version__.startswith("2.0.")
+        ):
+            # Shapely 2.0 on Python 3.9 rejects zero rows in its array
+            # constructor but supports the same empty ring through WKT.
+            ref = sh.from_wkt(np.full(a.shape[:-2], "LINEARRING EMPTY"))
+        else:
+            ref = expected(a)
+        if a.ndim == 2:
+            assert isinstance(out, ns.Geometry)
+            assert out.geom_type == ref.geom_type
+        else:
+            assert out.shape == ref.shape == a.shape[:-2]
+            assert out.dtype == object
+        np.testing.assert_array_equal(
+            ns.get_coordinates(out, include_z=True),
+            sh.get_coordinates(ref, include_z=True),
+        )
+    coords = np.array([[0, 0, 1], [3, 0, 2], [3, 4, 3], [0, 0, 4]], dtype=float)
+    batch = make(np.stack([coords, coords]))
+    assert batch[0].to_json() == make(coords.tolist()).to_json()
+    batch[0].coordinates([])
+    assert batch[0].is_empty and batch[1].length == 12
+    snapshot = make(coords)
+    coords[:] = -5
+    assert snapshot.length == 12
+    np.testing.assert_equal(make([0, 1, 2], [1, 0, 2], 4).coords[1], (1, 0, 4))
+    for invalid in [
+        np.zeros((2, 4, 4)),
+        np.ones((3, 2, 1)),
+        np.broadcast_to([0, np.nan], (2, 5, 2)),
+        np.broadcast_to([0, 1, np.inf], (2, 5, 3)),
+        np.ma.array(coords, mask=(coords == -5)),
+    ]:
+        with pytest.raises(ValueError):
+            make(invalid)

@@ -159,6 +159,7 @@ struct Operand
 {
     std::optional<ObjectBuffer> storage;
     nb::handle point_type = nb::type<ns::Point>();
+    nb::handle line_type = nb::type<ns::LineString>();
     const Node *fixed = nullptr;
     explicit Operand(nb::handle obj)
     {
@@ -174,9 +175,11 @@ struct Operand
         nb::handle v(storage->get(i));
         if (!v.is_valid() || v.is_none())
             return nullptr;
-        // Only the exact, initialized Point type has this known C++ layout.
+        // Bypass conversions only for exact, initialized native types.
         if (v.type().is(point_type) && nb::inst_ready(v))
             return &nb::inst_ptr<ns::Point>(v)->node;
+        if (v.type().is(line_type) && nb::inst_ready(v))
+            return &nb::inst_ptr<ns::LineString>(v)->node;
         return &node(v);
     }
 };
