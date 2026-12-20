@@ -62,3 +62,20 @@ def test_buckets():
     assert not ns.contains_xy(g, 0, 0) and ns.contains_xy(f, 0, 0)
     ns.destroy_prepared(f)
     assert ns.contains_xy(f, 0, 0)
+
+
+@pytest.mark.parametrize("api", ["contains", "covers", "intersects"])
+def test_rectangular_rings_and_hole_edges(api):
+    text = (
+        "MULTIPOLYGON (((0 0,0 8,8 8,8 0,0 0),"
+        "(1 1,3 1,3 3,1 3,1 1),(4 2,4 5,7 5,7 2,4 2)),"
+        "((9 0,12 0,10 8,9 0)))"
+    )
+    x, y = np.meshgrid(np.arange(-1, 14), np.arange(-1, 10))
+    coords = np.column_stack([x.ravel(), y.ravel()])
+
+    def evaluate(lib):
+        polygon = lib.from_wkt(text)
+        return getattr(lib, api)(polygon, lib.points(coords))
+
+    np.testing.assert_array_equal(evaluate(ns), evaluate(sh))

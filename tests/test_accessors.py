@@ -131,3 +131,33 @@ def test_object_array_references():
     for lib, error in [(ns, ValueError), (sh, sh.errors.GEOSException)]:
         with pytest.raises(error, match="empty Point"):
             lib.get_x([lib.from_wkt("POINT (1 2)"), lib.from_wkt("POINT EMPTY")])
+
+
+@pytest.mark.parametrize("size", [31, 32, 33, 34, 35, 257])
+def test_bounds_chunks(size):
+    coords = np.random.default_rng(size).normal(size=(size, 2))
+    coords[0, 0] = -10
+    coords[size // 3, 1] = 11
+    coords[size // 2, 0] = 12
+    coords[-1, 1] = -13
+    pairs = ",".join(f"{x} {y}" for x, y in coords)
+    for text in [
+        f"LINESTRING ({pairs})",
+        f"MULTIPOINT ({pairs})",
+        f"GEOMETRYCOLLECTION (POINT (-14 7), LINESTRING ({pairs}), POINT EMPTY)",
+    ]:
+        a, b = ns.from_wkt(text), sh.from_wkt(text)
+        np.testing.assert_array_equal(a.bounds, b.bounds)
+        np.testing.assert_array_equal(ns.bounds(ns.Feature(a)), b.bounds)
+    a = ns.LineString(coords)
+    before = a.bounds
+    assert a.coordinates((coords + 1).tolist()).bounds == tuple(v + 1 for v in before)
+
+
+def test_bounds_preserve_first_signed_zero():
+    xy = np.zeros((131, 2))
+    xy[:, 1] = -0.0
+    xy[0] = [-0.0, 0.0]
+    np.testing.assert_array_equal(
+        np.signbit(ns.LineString(xy).bounds), [True, False] * 2
+    )

@@ -27,7 +27,11 @@ inline void bind_tree(nb::module_ &m)
             "geometries"_a, "node_capacity"_a = 10)
         .def("__len__", &T::size)
         .def_prop_ro("geometries",
-                     [](const T &t) { return as_array(t.geometries()); })
+                     [](const T &t) {
+                         return geometry_array(
+                             batch::numpy(), t.input_size(),
+                             [&](size_t i) { return t.geometry_at(i); });
+                     })
         .def(
             "query",
             [](const T &t, nb::object x, std::optional<std::string> pred,
@@ -36,9 +40,11 @@ inline void bind_tree(nb::module_ &m)
                 if (is_dwithin && d.is_none())
                     throw nb::value_error("dwithin requires distance");
                 auto predicate = pred.value_or("");
-                if (!is_dwithin && nb::isinstance<GeoJSON>(x))
+                double radius = 0;
+                if (nb::isinstance<GeoJSON>(x) &&
+                    (!is_dwithin || batch::scalar_limit(d, radius)))
                     return batch::index_array(
-                        t.query(batch::node(x), predicate, 0));
+                        t.query(batch::node(x), predicate, radius));
                 InputArray input(x);
                 std::vector<size_t> left, right;
                 nb::object limits = nb::none();

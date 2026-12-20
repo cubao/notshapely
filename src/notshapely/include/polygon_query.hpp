@@ -19,6 +19,7 @@ class PolygonQuery
     {
         double xmin = INFINITY, xmax = -INFINITY, ymin = INFINITY,
                ymax = -INFINITY;
+        bool box = false;
         std::vector<std::vector<Edge>> buckets;
         std::vector<Edge> spanning;
         size_t bucket(double y) const
@@ -39,6 +40,9 @@ class PolygonQuery
                 ymin = std::min(ymin, p.y);
                 ymax = std::max(ymax, p.y);
             }
+            box = rectangle(r);
+            if (box)
+                return;
             size_t count = 1;
             if (r.size() > 32 && ymax > ymin && std::isfinite(ymax - ymin))
                 count = std::min<size_t>(1024, r.size() / 8);
@@ -65,6 +69,8 @@ class PolygonQuery
             double x = p.x(), y = p.y();
             if (x < xmin || x > xmax || y < ymin || y > ymax)
                 return -1;
+            if (box)
+                return x == xmin || x == xmax || y == ymin || y == ymax ? 0 : 1;
             bool odd = false;
             auto scan = [&](const auto &edges) {
                 for (auto &e : edges) {
@@ -101,6 +107,24 @@ class PolygonQuery
     }
 
   public:
+    // Four alternating axis-aligned edges, no zero-length sides.
+    static bool rectangle(const g::linear_ring<double> &r)
+    {
+        if (r.size() != 5)
+            return false;
+        if (r.front().x != r.back().x || r.front().y != r.back().y)
+            return false;
+        bool vertical = r[0].x == r[1].x;
+        for (size_t i = 0; i < 4; ++i) {
+            auto &a = r[i], &b = r[i + 1];
+            if (!std::isfinite(a.x) || !std::isfinite(a.y) ||
+                (a.x == b.x) != vertical || (a.y == b.y) == vertical)
+                return false;
+            vertical = !vertical;
+        }
+        return true;
+    }
+
     explicit PolygonQuery(const Node &v)
     {
         if (auto p = std::get_if<g::polygon<double>>(&v.data))

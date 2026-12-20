@@ -12,8 +12,29 @@ test: build
 	.venv/bin/python -m pytest
 package:
 	uv build
+
+.PHONY: pyodide_install pyodide_wheel
+PYODIDE_PYTHON ?= 3.12
+PYODIDE_BUILD_DIR ?= dist
+PYODIDE = uvx --python $(PYODIDE_PYTHON) --from pyodide-cli --with pyodide-build==0.39.4 pyodide
+pyodide_install:
+	$(PYODIDE) config get python_version
+	EMSDK_KEEP_DOWNLOADS=1 $(PYODIDE) xbuildenv install-emscripten
+
+pyodide_wheel: SHELL := /bin/bash
+pyodide_wheel: pyodide_install
+	source "$$($(PYODIDE) config get emsdk_dir)/emsdk_env.sh" && \
+		PATH="$$(dirname "$$EMSDK_NODE"):$$PATH" \
+		$(PYODIDE) build . --exports whole_archive -o "$(PYODIDE_BUILD_DIR)"
+
+.PHONY: release_to_pypi
+MANYLINUX2014_ONLY ?= false
+release_to_pypi:
+	gh workflow run wheels.yml --repo cubao/notshapely --ref main \
+		-f publish=true -f manylinux2014_only="$(MANYLINUX2014_ONLY)"
+
 install: package .venv/bin/python
-	uv pip install --reinstall-package notshapely dist/notshapely-0.3.0-*.whl
+	uv pip install --reinstall-package notshapely --find-links dist notshapely==0.4.0
 format: lint
 lint:
 	uvx pre-commit run --all-files
@@ -31,8 +52,14 @@ benchmark_gometry: build
 		RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/geometry_memory.py $$lib >&2 || exit 1; \
 	done
 
-.PHONY: benchmark_transforms
+FAST_CROSSING ?= fast-crossing==0.2.1
+.PHONY: benchmark_fast_crossing benchmark_transforms
+benchmark_fast_crossing: build
+	uv pip install "$(FAST_CROSSING)" shapely==2.2.0 gometry==4.0.0
+	.venv/bin/python -m pytest -q tests/test_fast_crossing.py
+	RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/compare_fast_crossing.py
+
 benchmark_transforms: build
-	uv pip install fast-crossing==0.2.0 pybind11-coordtransform==0.1.3 mpmath==1.3.0
+	uv pip install "$(FAST_CROSSING)" pybind11-coordtransform==0.1.3 mpmath==1.3.0
 	.venv/bin/python -m pytest -q tests/test_coordinate_transforms.py tests/test_coordinate_transform_compat.py
 	.venv/bin/python benchmarks/coordinate_transforms.py

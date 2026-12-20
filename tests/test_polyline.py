@@ -152,3 +152,21 @@ def test_full_width_deltas_across_buffer_boundaries():
     np.testing.assert_array_equal(
         ns.from_polyline(encoded, **options).as_numpy(), points
     )
+
+
+def test_polyline_group_transitions():
+    # Zigzag values 0, 30, 31, 32, 33, 1022, 1023, 1024, 1025.
+    steps = [0, 15, -16, 16, -17, 511, -512, 512, -513] * 101
+    xy = np.column_stack([np.zeros(len(steps)), np.cumsum(steps)])
+    payload = "??]?^?_@?`@?}^?~^?__@?`_@?" * 101
+    assert ns.LineString(xy).to_polyline(precision=0) == payload
+    decoded = ns.from_polyline(payload, precision=0)
+    np.testing.assert_array_equal(ns.get_coordinates(decoded), xy)
+    for a, b in [(0, -(2**63)), (2**62, -(2**62))]:
+        line = ns.LineString([(a, 0), (b, 0)])
+        data = line.to_polyline(precision=0)
+        np.testing.assert_array_equal(
+            ns.from_polyline(data, precision=0).as_numpy(), line.as_numpy()
+        )
+        with pytest.raises(ValueError, match="overflow"):
+            ns.LineString([(b, 0), (a, 0)]).to_polyline(precision=0)

@@ -1,17 +1,14 @@
 #pragma once
 #include <api.hpp>
-#include <boost/geometry.hpp>
 #include <boost/geometry/geometries/adapted/std_variant.hpp>
 #include <boost/geometry/geometries/geometry_collection.hpp>
-#include <boost/geometry/index/rtree.hpp>
-#include <optional>
+#include <line_index.hpp>
 #include <polygon_query.hpp>
+#include <set>
 namespace mapbox::geojson
 {
-namespace bg = boost::geometry;
 namespace planar
 {
-using P = bg::model::d2::point_xy<double>;
 using L = bg::model::linestring<P>;
 using A = bg::model::polygon<P>;
 using Points = bg::model::multi_point<P>;
@@ -19,11 +16,6 @@ using Lines = bg::model::multi_linestring<L>;
 using Areas = bg::model::multi_polygon<A>;
 using Part = std::variant<Points, Lines, Areas>;
 using Shape = bg::model::geometry_collection<Part>;
-using Box = bg::model::box<P>;
-using BoxItem = std::pair<Box, size_t>;
-using BoxTree = bg::index::rtree<BoxItem, bg::index::dynamic_rstar>;
-
-inline P project(const Point &p) { return {p.x, p.y}; }
 template <class T, class U> void copy_line(T &out, const U &in)
 {
     out.reserve(in.size());
@@ -80,12 +72,6 @@ inline void append(Shape &out, const Node &node)
         node.data);
 }
 } // namespace planar
-// No pointers into the source line: a snapshot may outlive its original.
-struct LineIndex
-{
-    std::vector<double> offsets;
-    std::optional<planar::BoxTree> blocks;
-};
 struct GeometryCache
 {
     std::unique_ptr<LineIndex> line;
@@ -147,6 +133,7 @@ inline Node snapshot(const Node &n)
 } // namespace mapbox::geojson
 namespace ns
 {
+using Position = mapbox::geojson::Point;
 namespace op
 {
 using namespace mapbox::geojson::planar;
@@ -367,6 +354,8 @@ inline int get_dimensions(const Node &input)
 inline bool is_empty(const Node &n)
 {
     auto &v = unbox(n);
+    if (std::holds_alternative<mapbox::geojson::Point>(v.data))
+        return false;
     if (v.cache && v.cache->geom)
         return v.cache->geom->empty();
     return !op::any_part(v, [](const auto &) { return true; });
@@ -394,27 +383,65 @@ inline bool is_valid(const Node &n)
     }
     return true;
 }
+namespace op
+{
+inline LineIndex &line_index(const Node &v)
+{
+    auto &idx = geometry_cache(v).line;
+    if (!idx)
+        idx = std::make_unique<LineIndex>();
+    return *idx;
+}
+} // namespace op
 inline std::array<double, 4> bounds(const Node &n)
 {
     auto &v = unbox(n);
     if (auto p = std::get_if<mapbox::geojson::Point>(&v.data))
         return {p->x, p->y, p->x, p->y};
+    // Individual segment indexes need only four comparisons. Avoid one
+    // geometry-cache allocation per segment.
+    if (auto line = std::get_if<g::line_string<double>>(&v.data);
+        line && line->size() == 2) {
+        auto &a = line->front();
+        std::array<double, 4> b{a.x, a.y, a.x, a.y};
+        op::expand_bounds(b, line->back());
+        return b;
+    }
     auto &cached = geometry_cache(v).bounds;
     if (cached)
         return *cached;
     std::array<double, 4> box{INFINITY, INFINITY, -INFINITY, -INFINITY};
-    auto extend = [&](const auto &p) {
-        box[0] = std::min(box[0], p.x);
-        box[1] = std::min(box[1], p.y);
-        box[2] = std::max(box[2], p.x);
-        box[3] = std::max(box[3], p.y);
+    auto scan = [&](const auto &line) {
+        // Four independent min/max chains. Merge contiguous chunks in
+        // input order to preserve the sign of the first tied zero.
+        size_t i = 0;
+        if (line.size() >= 32) {
+            auto b = box, c = box, d = box;
+            size_t step = line.size() / 4;
+            for (; i < step; ++i) {
+                op::expand_bounds(box, line[i]);
+                op::expand_bounds(b, line[i + step]);
+                op::expand_bounds(c, line[i + 2 * step]);
+                op::expand_bounds(d, line[i + 3 * step]);
+            }
+            for (auto part : {b, c, d}) {
+                for (int j = 0; j < 4; ++j)
+                    box[j] = j < 2 ? std::min(box[j], part[j])
+                                   : std::max(box[j], part[j]);
+            }
+            i = 4 * step;
+        }
+        for (; i < line.size(); ++i)
+            op::expand_bounds(box, line[i]);
     };
     op::any_part(v, [&](const auto &part) {
-        if constexpr (std::is_same_v<std::decay_t<decltype(part)>,
-                                     g::polygon<double>>)
-            visit_points(part.front(), extend);
+        using T = std::decay_t<decltype(part)>;
+        if constexpr (std::is_same_v<T, g::polygon<double>>)
+            scan(part.front());
+        else if constexpr (std::is_same_v<T, mapbox::geojson::Point>)
+            op::expand_bounds(box, part);
         else
-            visit_points(part, extend);
+            scan(part);
         return false;
     });
     if (box[0] > box[2])
@@ -504,17 +531,155 @@ inline Node centroid(const Node &n)
         out.data = cache.centroid.emplace(x / w, y / w);
     return out;
 }
+namespace op
+{
+// A box tree stores only segment indices and can be reused by immutable
+// snapshots. An isolated measurement only scans the input once.
+using LineString = g::line_string<double>;
+using Segment = bg::model::segment<P>;
+inline const LineBlocks *search_blocks(const Node &v, const LineString &line)
+{
+    if (line.size() < line_index_threshold)
+        return nullptr;
+    bool reuse = v.cache && (v.cache->line || v.cache->length);
+    auto &idx = line_index(v);
+    if (!reuse)
+        return nullptr;
+    auto &blocks = idx.index(line);
+    return blocks.empty() ? nullptr : &blocks;
+}
+// Use the same cross product for projection, distance and the inclusive
+// radius check. Constructing and subtracting a rounded foot can turn a
+// collinear hit into a small nonzero distance.
+struct SegmentProjection
+{
+    double length, fraction, distance;
+};
+inline SegmentProjection segment_projection(const Position &p,
+                                            const Position &a,
+                                            const Position &b, double best)
+{
+    double len = segment_length(a, b);
+    double dx = b.x - a.x, dy = b.y - a.y;
+    double x = p.x - a.x, y = p.y - a.y;
+    double square = dx * dx + dy * dy;
+    bool scaled = !std::isnormal(square);
+    if (scaled && len) {
+        dx /= len;
+        dy /= len;
+        square = len;
+    }
+    // Distance to the supporting line bounds distance to the segment.
+    // Allow for cancellation in the cross product near a collinear edge.
+    double lhs = x * dy, rhs = y * dx;
+    double cross = std::abs(lhs - rhs);
+    constexpr double eps = 8 * std::numeric_limits<double>::epsilon();
+    if (!scaled && cross > best * len + eps * (std::abs(lhs) + std::abs(rhs)))
+        return {len, 0, INFINITY};
+    // Independently rounded products keep retraced segments comparable.
+    double dot = x * dx + y * dy;
+    double t, d;
+    if (dot <= 0 || !len) {
+        t = 0;
+        d = segment_length(p, a);
+    } else if (dot >= square) {
+        t = 1;
+        d = segment_length(p, b);
+    } else {
+        t = dot / square;
+        d = scaled ? cross : (cross / square) * len;
+    }
+    return {len, t, d};
+}
+
+// Box and segment distances may round a tie in opposite directions.
+// Projection must visit all ties, even at zero, to find the earliest offset.
+inline double pruning_limit(double best)
+{
+    return std::nextafter(best * best, INFINITY) *
+           (1 + 4 * std::numeric_limits<double>::epsilon());
+}
+inline double point_line_distance(const Position &p, const Node &v,
+                                  const LineString &line)
+{
+    double best = INFINITY;
+    auto scan = [&](size_t first, size_t last) {
+        for (size_t i = first; i < last && best != 0; ++i) {
+            auto result = segment_projection(p, line[i], line[i + 1], best);
+            best = std::min(best, result.distance);
+        }
+    };
+    if (auto tree = search_blocks(v, line)) {
+        tree->nearest(project(p), [&](size_t first) {
+            scan(first, std::min(first + block_size, line.size() - 1));
+            return best == 0 ? 0. : pruning_limit(best);
+        });
+    } else
+        scan(0, line.size() - 1);
+    return best;
+}
+
+template <class F>
+inline bool any_window_segment(const Node &v, const LineString &line,
+                               const Box &box, F test)
+{
+    auto x = box.min_corner().x(), y = box.min_corner().y();
+    auto u = box.max_corner().x(), w = box.max_corner().y();
+    auto scan = [&](size_t first, size_t last) {
+        for (size_t i = first; i < last; ++i) {
+            auto &a = line[i], &b = line[i + 1];
+            if ((a.x < x && b.x < x) || (a.x > u && b.x > u) ||
+                (a.y < y && b.y < y) || (a.y > w && b.y > w))
+                continue;
+            if (test(a, b))
+                return true;
+        }
+        return false;
+    };
+    if (auto tree = search_blocks(v, line)) {
+        return tree->visit(box, [&](size_t first) {
+            return scan(first, std::min(first + block_size, line.size() - 1));
+        });
+    }
+    return scan(0, line.size() - 1);
+}
+inline bool intersects_window(const Node &v, const LineString &line,
+                              const Node &window, bool rectangle)
+{
+    auto [x, y, u, w] = bounds(window);
+    Box box{{x, y}, {u, w}};
+    auto polygon =
+        rectangle ? nullptr : &std::get<Areas>(shape(window).front()).front();
+    return any_window_segment(
+        v, line, box, [&](const Position &a, const Position &b) {
+            Segment seg(project(a), project(b));
+            return rectangle ? bg::intersects(seg, box)
+                             : bg::intersects(seg, *polygon);
+        });
+}
+} // namespace op
+inline double point_distance(const mapbox::geojson::Point &a,
+                             const mapbox::geojson::Point &b)
+{
+    return std::hypot(a.x - b.x, a.y - b.y);
+}
 inline double distance(const Node &a, const Node &b)
 {
     auto p = std::get_if<mapbox::geojson::Point>(&unbox(a).data);
     auto q = std::get_if<mapbox::geojson::Point>(&unbox(b).data);
     if (p && q)
-        return std::hypot(p->x - q->x, p->y - q->y);
+        return point_distance(*p, *q);
     if (p || q) {
-        auto &other = shape(p ? b : a);
+        auto &v = unbox(p ? b : a);
+        auto &probe = p ? *p : *q;
+        if (auto line = std::get_if<op::LineString>(&v.data);
+            line && line->size() >= 2 && std::isfinite(probe.x) &&
+            std::isfinite(probe.y))
+            return op::point_line_distance(probe, v, *line);
+        auto pt = op::project(probe);
+        auto &other = shape(v);
         if (other.empty())
             return NAN;
-        auto pt = op::project(p ? *p : *q);
         double best = INFINITY;
         for (auto &part : other)
             best =
@@ -539,11 +704,22 @@ inline double distance(const Node &a, const Node &b)
 }
 inline bool intersects(const Node &a, const Node &b)
 {
-    for (auto pair : {std::make_pair(&a, &b), std::make_pair(&b, &a)})
-        if (auto pt =
-                std::get_if<mapbox::geojson::Point>(&unbox(*pair.first).data))
+    for (auto pair : {std::make_pair(&a, &b), std::make_pair(&b, &a)}) {
+        auto &v = unbox(*pair.first);
+        if (auto pt = std::get_if<mapbox::geojson::Point>(&v.data)) {
             if (auto q = polygon_query(*pair.second))
                 return q->test(pt->x, pt->y, true);
+        } else if (auto line = std::get_if<op::LineString>(&v.data);
+                   line && line->size() >= 2) {
+            auto &w = unbox(*pair.second);
+            auto poly = std::get_if<g::polygon<double>>(&w.data);
+            // Avoid a quadratic scan on large polygon boundaries.
+            if (poly && poly->size() == 1 && poly->front().size() >= 4 &&
+                poly->front().size() <= 32)
+                return op::intersects_window(
+                    v, *line, w, PolygonQuery::rectangle(poly->front()));
+        }
+    }
     for (auto &x : shape(a))
         for (auto &y : shape(b))
             if (std::visit(
@@ -617,6 +793,72 @@ inline bool equals(const Node &a, const Node &b)
         return is_empty(a) && is_empty(b);
     return covers(a, b) && covers(b, a);
 }
+namespace op
+{
+// Request both dimensions explicitly. A line touching a polygon at just a
+// vertex has a point intersection, even though there is no line to emit.
+inline bool clip_line(const Node &v, const Node &w, Shape &out)
+{
+    auto line = std::get_if<LineString>(&v.data);
+    if (!line || line->size() < 2 || w.kind != Kind::Polygon ||
+        shape(w).empty())
+        return false;
+    auto &src = std::get<Lines>(shape(v).front()).front();
+    auto &polygon = std::get<Areas>(shape(w).front()).front();
+    std::tuple<Lines, Points> clipped;
+    auto &[pieces, points] = clipped;
+    auto clip = [&](const L &run) {
+        auto before = pieces.size(), contacts = points.size();
+        bg::intersection(run, polygon, clipped);
+        // Boost's no-crossing shortcut can skip boundary-only contacts.
+        // Extract the boundary intersections in that case, per visit.
+        if (pieces.size() == before && points.size() == contacts)
+            bg::intersection(run, polygon, points);
+    };
+    if (auto tree = search_blocks(v, *line)) {
+        auto [x, y, u, z] = bounds(w);
+        Box box{{x, y}, {u, z}};
+        std::vector<size_t> ranges;
+        tree->visit(box, [&](size_t first) {
+            ranges.push_back(first);
+            return false;
+        });
+        // Restore traversal order. A line may leave and re-enter the
+        // window. Never connect the two visits across skipped segments.
+        std::sort(ranges.begin(), ranges.end());
+        for (size_t i = 0; i < ranges.size();) {
+            size_t first = ranges[i++], last = first + block_size;
+            while (i < ranges.size() && ranges[i] == last) {
+                ++i;
+                last += block_size;
+            }
+            auto end = std::min(last + 1, src.size());
+            if (!first && end == src.size())
+                clip(src);
+            else
+                clip(L(src.begin() + first, src.begin() + end));
+        }
+    } else
+        clip(src);
+    pieces.erase(
+        std::remove_if(pieces.begin(), pieces.end(),
+                       [](const L &part) {
+                           return part.size() < 2 ||
+                                  std::all_of(
+                                      part.begin() + 1, part.end(),
+                                      [&](const P &p) {
+                                          return p.x() == part.front().x() &&
+                                                 p.y() == part.front().y();
+                                      });
+                       }),
+        pieces.end());
+    if (!pieces.empty())
+        out.emplace_back(std::move(pieces));
+    if (!points.empty())
+        out.emplace_back(std::move(points));
+    return true;
+}
+} // namespace op
 enum class SetOp
 {
     intersection,
@@ -656,7 +898,9 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
     op::Shape out;
     switch (which) {
     case SetOp::intersection:
-        boost::geometry::intersection(x, y, out);
+        if (!op::clip_line(unbox(a), unbox(b), out) &&
+            !op::clip_line(unbox(b), unbox(a), out))
+            boost::geometry::intersection(x, y, out);
         break;
     case SetOp::unite:
         boost::geometry::union_(x, y, out);
@@ -763,6 +1007,22 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
             },
             out.front());
         out.resize(1);
+    }
+    // Repeated visits have distinct positions along a route, but their
+    // set-theoretic intersection contains each XY point only once.
+    if (which == SetOp::intersection) {
+        for (auto &part : out) {
+            auto pts = std::get_if<op::Points>(&part);
+            if (!pts || pts->size() < 2)
+                continue;
+            std::set<std::pair<double, double>> seen;
+            pts->erase(
+                std::remove_if(pts->begin(), pts->end(),
+                               [&](auto &p) {
+                                   return !seen.emplace(p.x(), p.y()).second;
+                               }),
+                pts->end());
+        }
     }
     if (out.size() == 1)
         return op::unpack(out.front());

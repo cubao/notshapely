@@ -7,6 +7,11 @@ execute_process(
     OUTPUT_VARIABLE nanobind_DIR
     OUTPUT_STRIP_TRAILING_WHITESPACE)
 find_package(nanobind CONFIG REQUIRED)
+if(EMSCRIPTEN)
+    # nanobind translates C++ exceptions into Python exceptions.
+    add_compile_options(-fexceptions)
+    add_link_options(-fexceptions)
+endif()
 nanobind_add_module(_core src/notshapely/bindings/main.cpp src/notshapely/bindings/extras.cpp)
 target_include_directories(_core SYSTEM PRIVATE src/notshapely/include)
 if(WIN32)
@@ -17,6 +22,14 @@ if(MSVC)
 endif()
 install(TARGETS _core LIBRARY DESTINATION notshapely)
 
+if(EMSCRIPTEN)
+    # stubgen imports the newly installed extension. Run it in the target interpreter shipped with the Pyodide
+    # cross-build environment.
+    set(Python_EXECUTABLE "$ENV{PYODIDE_INTERPRETER}")
+    if(NOT Python_EXECUTABLE)
+        set(Python_EXECUTABLE "$ENV{PYODIDE_ROOT}/dist/python")
+    endif()
+endif()
 nanobind_add_stub(
     core_stubs
     MODULE
@@ -27,4 +40,15 @@ nanobind_add_stub(
     .
     OUTPUT_PATH
     notshapely)
+if(EMSCRIPTEN)
+    # nanobind's install-time generator does not propagate a failed import.
+    install(
+        CODE [[
+        foreach(stub __init__ extras)
+            if(NOT EXISTS "${CMAKE_INSTALL_PREFIX}/notshapely/_core/${stub}.pyi")
+                message(FATAL_ERROR "Pyodide stub generation failed for ${stub}.pyi. Check the Node.js version.")
+            endif()
+        endforeach()
+    ]])
+endif()
 install(FILES src/notshapely/py.typed DESTINATION notshapely)

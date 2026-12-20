@@ -11,7 +11,7 @@
 | WGS84 → GCJ-02 | 全部 4108 点最大分量误差 | 采样矩形内最大误差 |
 |---|---:|---:|
 | pybind11-coordtransform 0.1.3 | 8.88 × 10⁻¹⁶° | 1 ULP |
-| notshapely 0.3.0 | 1.42 × 10⁻¹⁴° | 1 ULP |
+| notshapely 0.4.0 | 1.42 × 10⁻¹⁴° | 1 ULP |
 
 在采样矩形内，两个正向实现与高精度结果都最多相差一个浮点间隔。notshapely 复用三角函数的倍角与和角关系，减少重复求值。下面的米级往返误差主要来自逆向算法。
 
@@ -22,7 +22,7 @@
 | GCJ-02 → WGS84 | 中位数（米） | P95（米） | 最大值（米） | 最大分量误差 |
 |---|---:|---:|---:|---:|
 | pybind11-coordtransform 0.1.3 | 0.640 | 2.202 | 4.789 | 5.36 × 10⁻⁵° |
-| notshapely 0.3.0 | 1.96 × 10⁻¹⁰ | 2.46 × 10⁻⁹ | 4.80 × 10⁻⁹ | 5.68 × 10⁻¹⁴° |
+| notshapely 0.4.0 | 1.96 × 10⁻¹⁰ | 2.46 × 10⁻⁹ | 4.80 × 10⁻⁹ | 5.68 × 10⁻¹⁴° |
 
 参考库在目标点处减去一次偏移。notshapely 用解析雅可比矩阵做二维牛顿迭代，代回正向公式检查残差。经度 105° 附近的平方根项会使导数不稳定，迭代失败时用经度二分并重新求解纬度。无法收敛会抛出 `ValueError`。
 
@@ -34,13 +34,13 @@ Apple M3、CPython 3.12.10、NumPy 2.5.5。每项在三个进程中各测七轮�
 
 | 操作 | notshapely（毫秒） | 参考库（毫秒） | 参考库接口 |
 |---|---:|---:|---|
-| `lla2enu_cheap` | 0.145 | 0.197 | fast-crossing 0.2.0 的 `tf.lla2enu` |
-| `enu2lla_cheap` | 0.140 | 0.196 | fast-crossing 0.2.0 的 `tf.enu2lla` |
-| `wgs84_to_gcj02` | 3.210 | 7.225 | pybind11-coordtransform 的 `wgs84_to_gcj02_Nx2` |
-| `gcj02_to_wgs84` | 16.006 | 7.228 | pybind11-coordtransform 的 `gcj02_to_wgs84_Nx2` |
-| FeatureCollection 的 LLA → ENU → LLA | 0.932 | — | 单个 LineString，计两次原地调用 |
+| `lla2enu_cheap` | 0.153 | 0.227 | fast-crossing 0.2.1 的 `tf.lla2enu` |
+| `enu2lla_cheap` | 0.146 | 0.226 | fast-crossing 0.2.1 的 `tf.enu2lla` |
+| `wgs84_to_gcj02` | 3.311 | 7.612 | pybind11-coordtransform 的 `wgs84_to_gcj02_Nx2` |
+| `gcj02_to_wgs84` | 16.323 | 7.695 | pybind11-coordtransform 的 `gcj02_to_wgs84_Nx2` |
+| FeatureCollection 的 LLA → ENU → LLA | 1.117 | — | 单个 LineString，计两次原地调用 |
 
-10 万点时 GCJ-02 正向吞吐约为参考库的 2.25 倍。逆向为提高精度多次计算偏移，耗时约为参考库的 2.21 倍。小数组的调用开销占比更大，例如 16 点的 LLA → ENU 分别为 1.11 和 0.85 微秒。
+10 万点时 GCJ-02 正向吞吐约为参考库的 2.30 倍。逆向为提高精度多次计算偏移，耗时约为参考库的 2.12 倍。小数组的调用开销占比更大，例如 16 点的 LLA → ENU 分别为 1.17 和 0.92 微秒。
 
 局部 ENU 用锚点纬度的固定比例，参考库设置 `cheap_ruler=True`。两边共用锚点 `(121.5, 31.2, 45.25)`，东、北、上三个分量的采样标准差分别为 1000、1000、100 米。另在六个纬度检查默认锚点、手动锚点和跨库往返。局部近似适合小范围，在大范围上比例会随纬度变化。
 

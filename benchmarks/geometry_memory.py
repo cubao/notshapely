@@ -1,4 +1,4 @@
-"""Run with a library name in a fresh process. RSS units follow getrusage."""
+"""Run with a library name and optionally --snapshot. RSS units follow getrusage."""
 
 import importlib
 import resource
@@ -17,4 +17,14 @@ base = peak()
 points = lib.points(xy)
 mid = peak()
 idx = (lib.SpatialIndex if sys.argv[1] == "gometry" else lib.STRtree)(points)
-print(sys.argv[1], base, mid, peak())
+stages = [base, mid, peak()]
+if "--snapshot" in sys.argv[2:]:
+    if sys.argv[1] == "gometry":
+        items = list(idx.values())
+    elif sys.argv[1] == "shapely":
+        items = idx.geometries.copy()
+    else:
+        items = idx.geometries
+    assert len(items) == len(points)
+    stages.append(peak())
+print(sys.argv[1], *stages)

@@ -240,3 +240,49 @@ def test_symmetric_difference_many_crossings():
         result = sh.from_wkb((a ^ b).wkb)
         assert result.is_valid
         assert result.symmetric_difference(left ^ right).area < 1e-9
+
+
+@pytest.mark.parametrize("api", ["dwithin", "equals_exact"])
+@pytest.mark.parametrize(
+    "layout", ["float", "int", "dense", "strided", "unaligned", "empty"]
+)
+def test_threshold_buffers(api, layout):
+    limits = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0])
+    if layout == "float":
+        limits = 1.0
+    elif layout == "int":
+        limits = 1
+    elif layout == "strided":
+        limits = limits[::-1]
+    elif layout == "unaligned":
+        buf = bytearray(limits.nbytes + 1)
+        view = np.frombuffer(buf, dtype=np.float64, offset=1)
+        view[:] = limits
+        limits = view
+    elif layout == "empty":
+        limits = limits[:0]
+
+    def evaluate(lib, reverse):
+        q = lib.from_wkt("POINT (0 0)")
+        a = lib.from_wkt(
+            [
+                "POINT (0 0)",
+                "POINT (1 0)",
+                None,
+                "POINT EMPTY",
+                "POINT (2 0)",
+                "POINT (-2 0)",
+            ]
+        )
+        if layout == "empty":
+            a = a[:0]
+        return (
+            getattr(lib, api)(q, a, limits)
+            if reverse
+            else getattr(lib, api)(a, q, limits)
+        )
+
+    for reverse in [True, False]:
+        actual = evaluate(ns, reverse)
+        assert actual.dtype == np.bool_
+        np.testing.assert_array_equal(actual, evaluate(sh, reverse))

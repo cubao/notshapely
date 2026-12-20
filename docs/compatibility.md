@@ -7,7 +7,8 @@
 - `make test` 构建扩展并运行 pytest。安装 pybind11-geobuf 后还会运行跨库索引测试。
 - `tests/test_coverage.py::test_api_inventory` 检查 Shapely 顶层由 inspect.isfunction 识别、名称不以下划线开头的 143 个函数是否均有同名可调用入口。这项检查只统计名称，未验证所有参数、返回类型或行为。
 - `make benchmark` 对照 Shapely 的标量运算、数组、STRtree、WKB 与线性参考。输出为本机 7 轮中位数，单位为微秒。面积冷热对照排除构造时间。
-- `make benchmark_gometry` 安装可选的 gometry 和 polyline-rs，验证[平面接口](gometry-comparison.md)和 Polyline 互读。线性参考分开测量首次、第二次和重复投影。详见[平面优化复测](gometry-optimization.md)和 [0.3.0 最终对比](gometry-0.3.0.md)。
+- `make benchmark_gometry` 安装可选的 gometry 和 polyline-rs，验证[平面接口](gometry-comparison.md)和 Polyline 互读。线性参考分开测量首次、第二次和重复投影。最新[平面性能对比](planar-performance.md)还覆盖聚簇点、带孔窗口、距离阈值广播和不同字节序的 WKB。历史数据见[平面优化复测](gometry-optimization.md)和 [0.3.0 最终对比](gometry-0.3.0.md)。
+- `make benchmark_fast_crossing` 对照 fast-crossing 0.2.1、Shapely 和 gometry，分开测量[线段与整线的外包框、精确相交、裁剪、里程和投影](line-performance.md)。NumPy 数值数组可直接构造折线和环。长线查询复用分段外包框，等距投影取原线最早的里程。
 - `make benchmark_transforms` 安装可选的 fast-crossing、pybind11-coordtransform 和 mpmath，分别验证[局部坐标和 GCJ-02 转换](coordinate-transforms.md)的精度和速度。
 - 不要求顶点起点、环方向、分块顺序、等距候选顺序一致。按接口分别使用拓扑相等、数值误差、类型、索引和字节级断言。
 

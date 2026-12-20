@@ -129,14 +129,6 @@ inline const Path *single_line(const Node &v)
     const Path *p = std::get_if<Line>(&v.data);
     return p ? p : std::get_if<Ring>(&v.data);
 }
-constexpr size_t line_index_threshold = 128;
-inline LineIndex &line_index(const Node &v)
-{
-    auto &idx = geometry_cache(v).line;
-    if (!idx)
-        idx = std::make_unique<LineIndex>();
-    return *idx;
-}
 inline const std::vector<double> &line_offsets(const Node &v, const Path &line)
 {
     auto &offsets = line_index(v).offsets;
@@ -150,40 +142,6 @@ inline const std::vector<double> &line_offsets(const Node &v, const Path &line)
         v.cache->length = sum;
     }
     return offsets;
-}
-// Index consecutive runs of segments. Adjacent blocks share an endpoint.
-constexpr size_t block_size = 16;
-inline const BoxTree &line_blocks(LineIndex &idx, const Path &line)
-{
-    if (!idx.blocks) {
-        std::vector<BoxItem> items;
-        items.reserve((line.size() - 2) / block_size + 1);
-        Box extent;
-        bg::assign_inverse(extent);
-        for (size_t first = 0; first + 1 < line.size(); first += block_size) {
-            auto p = project(line[first]);
-            Box box(p, p);
-            auto last = std::min(first + block_size, line.size() - 1);
-            for (size_t i = first + 1; i <= last; ++i)
-                bg::expand(box, project(line[i]));
-            bg::expand(extent, box);
-            items.emplace_back(box, first);
-        }
-        // Jumping between distant vertices can make nearly every block cover
-        // the same region. Remember an empty tree to keep scanning in order.
-        auto &lo = extent.min_corner(), &hi = extent.max_corner();
-        P center(lo.x() / 2 + hi.x() / 2, lo.y() / 2 + hi.y() / 2);
-        size_t overlap =
-            std::count_if(items.begin(), items.end(), [&](const auto &item) {
-                return bg::covered_by(center, item.first);
-            });
-        if (overlap * 2 > items.size())
-            idx.blocks.emplace(bg::index::dynamic_rstar(8));
-        else
-            idx.blocks.emplace(items.begin(), items.end(),
-                               bg::index::dynamic_rstar(8));
-    }
-    return *idx.blocks;
 }
 } // namespace op
 inline Node line_interpolate_point(const Node &input, double d, bool normalized)
@@ -249,37 +207,7 @@ inline double line_locate_point(const Node &input, const Node &point,
     bool indexable = line && line->size() >= op::line_index_threshold;
     double best = INFINITY, offset = 0, where = 0;
     auto consider = [&](const Position &a, const Position &b, double start) {
-        double len = segment_length(a, b);
-        double dx = b.x - a.x, dy = b.y - a.y;
-        double x = p->x - a.x, y = p->y - a.y;
-        double square = dx * dx + dy * dy;
-        bool scaled = !std::isnormal(square);
-        if (scaled && len) {
-            dx /= len;
-            dy /= len;
-            square = len;
-        }
-        // Distance to the supporting line bounds distance to the segment.
-        // Allow for cancellation in the cross product near a collinear edge.
-        double lhs = x * dy, rhs = y * dx;
-        double cross = std::abs(lhs - rhs);
-        constexpr double eps = 8 * std::numeric_limits<double>::epsilon();
-        if (!scaled &&
-            cross > best * len + eps * (std::abs(lhs) + std::abs(rhs)))
-            return len;
-        // Independently rounded products keep retraced segments comparable.
-        double dot = x * dx + y * dy;
-        double t, d;
-        if (dot <= 0 || !len) {
-            t = 0;
-            d = segment_length(*p, a);
-        } else if (dot >= square) {
-            t = 1;
-            d = segment_length(*p, b);
-        } else {
-            t = dot / square;
-            d = scaled ? cross : (cross / square) * len;
-        }
+        auto [len, t, d] = op::segment_projection(*p, a, b, best);
         // Tree traversal can encounter equal-distance segments out of order.
         if (d < best) {
             best = d;
@@ -293,24 +221,15 @@ inline double line_locate_point(const Node &input, const Node &point,
         std::isfinite(p->y)) {
         if (*v.cache->length == 0)
             return 0;
-        auto &tree = op::line_blocks(op::line_index(v), *line);
+        auto &tree = op::line_index(v).index(*line);
         if (!tree.empty()) {
             auto &offsets = op::line_offsets(v, *line);
-            auto xy = op::project(*p);
-            op::Box query(xy, xy);
-            auto nearest = boost::geometry::index::nearest(query, tree.size());
-            for (auto it = tree.qbegin(nearest); it != tree.qend(); ++it) {
-                // The box and segment distances may round an exact tie in
-                // opposite directions. Do not prune an earlier segment.
-                double bound = boost::geometry::distance(query, it->first);
-                if (std::isfinite(bound) &&
-                    bound > std::nextafter(best, INFINITY))
-                    break;
-                size_t first = it->second;
+            tree.nearest(op::project(*p), [&](size_t first) {
                 auto last = std::min(first + op::block_size, line->size() - 1);
                 for (size_t i = first; i < last; ++i)
                     consider((*line)[i], (*line)[i + 1], offsets[i]);
-            }
+                return op::pruning_limit(best);
+            });
             return normalized ? where / offsets.back() : where;
         }
     }

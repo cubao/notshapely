@@ -1,5 +1,6 @@
 #pragma once
 #include <accessors.hpp>
+#include <boost/core/bit.hpp>
 #include <charconv>
 #include <cstring>
 #include <fast_float/fast_float.h>
@@ -50,32 +51,6 @@ inline Node empty(int id)
     default:
         throw std::invalid_argument("Invalid geometry type");
     }
-}
-inline Node group(int id, std::vector<Node> members)
-{
-    if (id == 7) {
-        auto n = op::collection();
-        n.data = std::move(members);
-        return n;
-    }
-    auto n = empty(id);
-    for (auto &v : members) {
-        if (get_type_id(v) != (id == 6 ? 3 : id - 4))
-            throw std::invalid_argument("Unexpected multi-geometry member");
-        n.xyz |= v.xyz;
-        if (id == 4) {
-            if (!std::holds_alternative<Position>(v.data))
-                throw std::invalid_argument("Empty MultiPoint member");
-            std::get<MultiPt>(n.data).push_back(std::get<Position>(v.data));
-        }
-        if (id == 5)
-            std::get<MultiLine>(n.data).push_back(
-                std::move(std::get<Line>(v.data)));
-        if (id == 6)
-            std::get<MultiPoly>(n.data).push_back(
-                std::move(std::get<Poly>(v.data)));
-    }
-    return n;
 }
 #ifdef __APPLE__
 // Wheels targeting older macOS releases cannot link floating-point charconv.
@@ -364,6 +339,34 @@ inline bool little_endian()
 static_assert(sizeof(double) == 8 && std::is_trivially_copyable_v<Position> &&
               std::is_standard_layout_v<Position> &&
               sizeof(Position) == 3 * sizeof(double));
+template <class T> T swap_wkb(T value)
+{
+    if constexpr (std::is_same_v<T, double>)
+        return boost::core::bit_cast<double>(
+            boost::core::byteswap(boost::core::bit_cast<uint64_t>(value)));
+    else
+        return boost::core::byteswap(value);
+}
+inline Position load_pos(const char *src, bool z)
+{
+    Position p;
+    if (z)
+        std::memcpy(&p, src, sizeof(Position));
+    else
+        std::memcpy(static_cast<void *>(&p), src, 2 * sizeof(double));
+    return p;
+}
+inline Position swapped(const Position &p, bool z)
+{
+    return {swap_wkb(p.x), swap_wkb(p.y), z ? swap_wkb(p.z) : 0};
+}
+inline void store_pos(char *dst, const Position &p, bool z)
+{
+    if (z)
+        std::memcpy(dst, &p, sizeof(Position));
+    else
+        std::memcpy(dst, &p, 2 * sizeof(double));
+}
 struct WkbReader
 {
     std::string_view buf;
@@ -371,28 +374,19 @@ struct WkbReader
     {
         if (buf.size() < sizeof(T))
             throw std::invalid_argument("Truncated WKB");
-        if (le == little_endian()) {
-            T value;
-            std::memcpy(&value, buf.data(), sizeof(T));
-            buf.remove_prefix(sizeof(T));
-            return value;
-        }
-        uint64_t bits = 0;
-        for (size_t k = 0; k < sizeof(T); ++k)
-            bits |= uint64_t(static_cast<unsigned char>(buf[k]))
-                    << (8 * (le ? k : sizeof(T) - 1 - k));
+        T value;
+        std::memcpy(&value, buf.data(), sizeof(T));
         buf.remove_prefix(sizeof(T));
-        if constexpr (std::is_same_v<T, double>) {
-            double v;
-            std::memcpy(&v, &bits, 8);
-            return v;
-        } else
-            return static_cast<T>(bits);
+        return le == little_endian() ? value : swap_wkb(value);
     }
     Position pos(bool le, bool z)
     {
-        double x = get<double>(le), y = get<double>(le);
-        return {x, y, z ? get<double>(le) : 0};
+        size_t width = z ? sizeof(Position) : 2 * sizeof(double);
+        if (buf.size() < width)
+            throw std::invalid_argument("Truncated WKB point");
+        auto p = load_pos(buf.data(), z);
+        buf.remove_prefix(width);
+        return le == little_endian() ? p : swapped(p, z);
     }
     template <class T> T sequence(bool le, bool z)
     {
@@ -402,31 +396,38 @@ struct WkbReader
             size_t width = (z ? 3 : 2) * sizeof(double);
             if (count > buf.size() / width)
                 throw std::invalid_argument("Truncated WKB coordinates");
-            if (count && le == little_endian()) {
+            if (count) {
                 v.resize(count);
-                if (z)
-                    std::memcpy(v.data(), buf.data(), count * width);
+                auto src = buf.data();
+                if (le != little_endian()) {
+                    for (auto &p : v) {
+                        p = swapped(load_pos(src, z), z);
+                        src += width;
+                    }
+                } else if (z)
+                    std::memcpy(v.data(), src, count * width);
                 else
-                    for (size_t i = 0; i < count; ++i)
-                        std::memcpy(static_cast<void *>(&v[i]),
-                                    buf.data() + i * width, 2 * sizeof(double));
+                    for (auto &p : v) {
+                        std::memcpy(static_cast<void *>(&p), src,
+                                    2 * sizeof(double));
+                        src += 2 * sizeof(double);
+                    }
                 buf.remove_prefix(count * width);
-                return v;
             }
-            v.reserve(count);
-        }
-        while (count--) {
-            if constexpr (std::is_same_v<typename T::value_type, Position>)
-                v.push_back(pos(le, z));
-            else
+        } else {
+            while (count--)
                 v.push_back(sequence<typename T::value_type>(le, z));
         }
         return v;
     }
-    Node read(int depth = 0)
+    struct Header
     {
-        if (depth > 100)
-            throw std::invalid_argument("WKB nesting too deep");
+        uint32_t code;
+        bool le, z;
+        int srid;
+    };
+    Header header()
+    {
         auto order = get<uint8_t>(true);
         if (order > 1)
             throw std::invalid_argument("Bad WKB byte order");
@@ -441,6 +442,37 @@ struct WkbReader
         }
         if (code < 1 || code > 7)
             throw std::invalid_argument("Unsupported WKB type");
+        return {code, le, z, srid};
+    }
+    // Multi-geometries have a WKB header per member. Read each directly
+    // into the typed Mapbox container, respecting its own order and dimension.
+    template <class T> T multi(bool le, uint32_t code)
+    {
+        auto count = get<uint32_t>(le);
+        // At least a header plus either XY or a coordinate/ring count.
+        if (count > buf.size() / (code == 1 ? 21 : 9))
+            throw std::invalid_argument("Truncated WKB members");
+        T out;
+        out.reserve(count);
+        while (count--) {
+            auto h = header();
+            if (h.code != code)
+                throw std::invalid_argument("Unexpected multi-geometry member");
+            if constexpr (std::is_same_v<T, MultiPt>) {
+                auto p = pos(h.le, h.z);
+                if (std::isnan(p.x) && std::isnan(p.y))
+                    throw std::invalid_argument("Empty MultiPoint member");
+                out.push_back(p);
+            } else
+                out.push_back(sequence<typename T::value_type>(h.le, h.z));
+        }
+        return out;
+    }
+    Node read(int depth = 0)
+    {
+        if (depth > 100)
+            throw std::invalid_argument("WKB nesting too deep");
+        auto [code, le, z, srid] = header();
         auto n = empty(code < 3 ? code - 1 : code);
         if (code == 1) {
             auto p = pos(le, z);
@@ -450,37 +482,60 @@ struct WkbReader
             n.data = sequence<Line>(le, z);
         else if (code == 3)
             n.data = sequence<Poly>(le, z);
+        else if (code == 4)
+            n.data = multi<MultiPt>(le, 1);
+        else if (code == 5)
+            n.data = multi<MultiLine>(le, 2);
+        else if (code == 6)
+            n.data = multi<MultiPoly>(le, 3);
         else {
-            std::vector<Node> children;
+            auto &children = std::get<Node::Children>(n.data);
             auto count = get<uint32_t>(le);
             while (count--)
                 children.push_back(read(depth + 1));
-            n = group(code, std::move(children));
         }
         n.srid = srid;
         n.xyz = z;
         return n;
     }
 };
-struct WkbWriter
+// The size pass visits headers and coordinate counts only. Run the same
+// layout a second time directly into the caller's final string or byte buffer.
+class WkbWriter
 {
     bool le;
     int dim;
     bool iso;
-    std::string data;
+    char *data = nullptr;
+    size_t offset = 0, capacity = SIZE_MAX;
+
+    char *take(size_t count)
+    {
+        if (count > capacity - offset)
+            throw std::length_error("WKB buffer too small");
+        auto dst = data ? data + offset : nullptr;
+        offset += count;
+        return dst;
+    }
     template <class T> void put(T value)
     {
-        if (le == little_endian()) {
-            data.append(reinterpret_cast<const char *>(&value), sizeof(T));
-            return;
+        if (auto dst = take(sizeof(T))) {
+            if (le != little_endian())
+                value = swap_wkb(value);
+            std::memcpy(dst, &value, sizeof(T));
         }
-        uint64_t bits = 0;
-        if constexpr (std::is_same_v<T, double>)
-            std::memcpy(&bits, &value, 8);
-        else
-            bits = static_cast<uint64_t>(value);
-        for (size_t i = 0; i < sizeof(T); ++i)
-            data += char(bits >> (8 * (le ? i : sizeof(T) - 1 - i)));
+    }
+    uint32_t type_code(uint32_t code, bool z, int srid) const
+    {
+        return code + (z ? (iso ? 1000u : 0x80000000u) : 0) +
+               (srid ? 0x20000000u : 0);
+    }
+    void header(uint32_t code, bool z, int srid)
+    {
+        put(uint8_t(le));
+        put(type_code(code, z, srid));
+        if (srid)
+            put(uint32_t(srid));
     }
     void pos(const Position &p, bool z)
     {
@@ -489,32 +544,61 @@ struct WkbWriter
         if (z)
             put(p.z);
     }
+    void count(size_t size)
+    {
+        if (size > UINT32_MAX)
+            throw std::length_error("Too many WKB elements");
+        put(uint32_t(size));
+    }
     template <class T> void sequence(const T &v, bool z)
     {
-        if (v.size() > UINT32_MAX)
-            throw std::length_error("Too many WKB coordinates");
-        put(uint32_t(v.size()));
+        count(v.size());
         if constexpr (std::is_same_v<typename T::value_type, Position>) {
-            if (le == little_endian() && !v.empty()) {
-                if (z)
-                    data.append(reinterpret_cast<const char *>(v.data()),
-                                v.size() * sizeof(Position));
-                else {
-                    constexpr size_t width = 2 * sizeof(double);
-                    auto offset = data.size();
-                    data.resize(offset + v.size() * width);
-                    for (size_t i = 0; i < v.size(); ++i)
-                        std::memcpy(data.data() + offset + i * width, &v[i],
-                                    width);
-                }
+            if (v.empty())
                 return;
-            }
-        }
-        for (auto &p : v) {
-            if constexpr (std::is_same_v<typename T::value_type, Position>)
-                pos(p, z);
+            size_t width = (z ? 3 : 2) * sizeof(double);
+            auto dst = take(v.size() * width);
+            if (!dst)
+                return;
+            if (le != little_endian()) {
+                for (auto &p : v) {
+                    store_pos(dst, swapped(p, z), z);
+                    dst += width;
+                }
+            } else if (z)
+                std::memcpy(dst, v.data(), v.size() * width);
             else
-                sequence(p, z);
+                for (size_t i = 0; i < v.size(); ++i)
+                    std::memcpy(dst + i * width, &v[i], 2 * sizeof(double));
+        } else
+            for (auto &part : v)
+                sequence(part, z);
+    }
+    void multipoint(const MultiPt &v, bool z)
+    {
+        count(v.size());
+        // Every member has a five-byte Point header and the same dimension.
+        size_t stride = 5 + (z ? 3 : 2) * sizeof(double);
+        if (v.size() > SIZE_MAX / stride)
+            throw std::length_error("WKB too large");
+        auto dst = take(v.size() * stride);
+        if (!dst)
+            return;
+        auto code = type_code(1, z, 0);
+        auto write_points = [&](auto convert) {
+            for (auto &p : v) {
+                dst[0] = char(le);
+                std::memcpy(dst + 1, &code, sizeof(code));
+                store_pos(dst + 5, convert(p), z);
+                dst += stride;
+            }
+        };
+        if (le == little_endian())
+            write_points(
+                [](const Position &p) -> const Position & { return p; });
+        else {
+            code = swap_wkb(code);
+            write_points([&](const Position &p) { return swapped(p, z); });
         }
     }
     void write(const Node &n, bool srid)
@@ -523,30 +607,52 @@ struct WkbWriter
         if (id < 0)
             throw std::invalid_argument("Missing geometry");
         bool z = dim == 3 && has_z(n);
-        srid = srid && n.srid;
-        put(uint8_t(le));
-        uint32_t code = id < 2 ? id + 1 : id;
-        put(uint32_t(code + (z ? (iso ? 1000u : 0x80000000u) : 0) +
-                     (srid ? 0x20000000u : 0)));
-        if (srid)
-            put(uint32_t(n.srid));
-        if (id == 0) {
-            if (auto p = std::get_if<Position>(&n.data))
-                pos(*p, z);
-            else
-                pos({NAN, NAN, NAN}, z);
-        } else if (id == 1)
-            sequence(std::get<Line>(n.data), z);
-        else if (id == 2)
-            sequence(std::get<Ring>(n.data), z);
-        else if (id == 3)
-            sequence(std::get<Poly>(n.data), z);
-        else {
-            int count = get_num_geometries(n);
-            put(uint32_t(count));
-            for (int i = 0; i < count; ++i)
-                write(get_geometry(n, i), false);
-        }
+        header(id < 2 ? id + 1 : id, z, srid ? n.srid : 0);
+        std::visit(
+            [&](const auto &v) {
+                using T = std::decay_t<decltype(v)>;
+                if constexpr (std::is_same_v<T, std::monostate>)
+                    pos({NAN, NAN, NAN}, z);
+                else if constexpr (std::is_same_v<T, Position>)
+                    pos(v, z);
+                else if constexpr (std::is_same_v<T, Node::Children>) {
+                    count(v.size());
+                    for (auto &child : v)
+                        write(child, false);
+                } else if constexpr (std::is_same_v<T, MultiPt>)
+                    multipoint(v, z);
+                else if constexpr (std::is_same_v<T, MultiLine> ||
+                                   std::is_same_v<T, MultiPoly>) {
+                    count(v.size());
+                    for (auto &part : v) {
+                        header(id - 3, z, 0);
+                        sequence(part, z);
+                    }
+                } else
+                    sequence(v, z);
+            },
+            n.data);
+    }
+
+    WkbWriter(int dim, int order, bool srid, bool iso)
+        : le(order < 0 ? little_endian() : order == 1), dim(dim), iso(iso)
+    {
+        if (dim < 2 || dim > 3 || order < -1 || order > 1 || (srid && iso))
+            throw std::invalid_argument("Invalid WKB options");
+    }
+
+  public:
+    template <class Allocate>
+    static void encode(const Node &n, int dim, int order, bool srid, bool iso,
+                       Allocate allocate)
+    {
+        WkbWriter writer(dim, order, srid, iso);
+        auto &g = unbox(n);
+        writer.write(g, srid);
+        writer.capacity = writer.offset;
+        writer.offset = 0;
+        writer.data = allocate(writer.capacity);
+        writer.write(g, srid);
     }
 };
 } // namespace io
@@ -577,13 +683,12 @@ inline Node from_wkb(std::string_view s)
 inline std::string to_wkb(const Node &n, int dim = 3, int order = -1,
                           bool srid = false, bool iso = false)
 {
-    if (dim < 2 || dim > 3 || order < -1 || order > 1 || (srid && iso))
-        throw std::invalid_argument("Invalid WKB options");
-    io::WkbWriter w{order < 0 ? io::little_endian() : order == 1, dim, iso, {}};
-    w.data.reserve(16 +
-                   (dim == 3 && has_z(n) ? 24 : 16) * get_num_coordinates(n));
-    w.write(unbox(n), srid);
-    return std::move(w.data);
+    std::string result;
+    io::WkbWriter::encode(n, dim, order, srid, iso, [&](size_t size) {
+        result.resize(size);
+        return result.data();
+    });
+    return result;
 }
 inline Node from_geojson(const std::string &s)
 {

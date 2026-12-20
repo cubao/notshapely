@@ -53,6 +53,27 @@ def test_numpy():
     assert not hasattr(n.Point, "to_numpy")
 
 
+def test_indexed_lines_numpy():
+    # Also runs on wasm32, where NumPy indices use four bytes.
+    xy = np.empty((2, 1025, 2))
+    xy[:, :, 0] = np.arange(1025)
+    xy[:, :, 1] = [[0], [10]]
+    lines = n.linestrings(xy)
+    tree = n.STRtree(lines)
+    window = n.box(31.5, -1, 48.25, 1)
+    probe = n.Point(32, 2)
+    for _ in range(3):
+        ids = tree.query(window, predicate="intersects")
+        assert ids.dtype == np.intp
+        np.testing.assert_array_equal(ids, [0])
+        np.testing.assert_array_equal(tree.query(probe, "dwithin", 2), [0])
+        assert lines[0].project(probe) == 32
+        assert lines[0].intersection(window).length == 16.75
+    xy[1, 100, 0] = np.nan
+    with pytest.raises(ValueError, match="Non-finite"):
+        n.linestrings(xy)
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_index(tmp_path, legacy):
     old = pytest.importorskip("pybind11_geobuf") if legacy else n

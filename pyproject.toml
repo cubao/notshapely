@@ -3,7 +3,7 @@ requires=["scikit-build-core>=0.10","nanobind>=2.10"]
 build-backend="scikit_build_core.build"
 [project]
 name="notshapely"
-version="0.3.0"
+version="0.4.0"
 requires-python=">=3.9"
 dependencies=["numpy"]
 readme="README.md"
@@ -14,3 +14,13 @@ wheel.license-files = ["docs/licenses/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.cibuildwheel.pyodide]
+build-frontend = {name = "build", args = ["--exports", "whole_archive"]}
+test-requires = ["pytest"]
+test-command = """\
+python -m pytest -q --capture=sys -p no:cacheprovider \
+  "{project}/tests/test_core.py" "{project}/tests/test_extras.py" \
+  "{project}/tests/test_typing.py" "{project}/tests/test_polyline.py" \
+  "{project}/tests/test_coordinate_transforms.py" "{project}/tests/test_coordinate_updates.py"\
+"""

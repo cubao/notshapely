@@ -233,3 +233,81 @@ def test_number_syntax_and_range():
     point = ns.from_geojson(data)
     assert point.x.hex() == (-0.0).hex()
     assert point.custom_properties()["big"] == "1e9999"
+
+
+def test_geojson_double_round_trip():
+    import numpy as np
+
+    rng = np.random.default_rng(4401)
+    values = rng.bit_generator.random_raw(8192).view(np.float64)
+    values = values[np.isfinite(values)]
+    limits = [
+        5e-324,
+        -2.2250738585072014e-308,
+        1.7976931348623157e308,
+        1e-4,
+        1e-5,
+        1e6,
+        1e16,
+        1e17,
+        -0.0,
+        0.0,
+    ]
+    a = np.concatenate([limits, values[: 2 * (len(values) // 2)]]).reshape(-1, 2)
+    line = ns.LineString(a)
+    for text in [line.to_json(), ns.to_geojson(line)]:
+        coords = json.loads(text)["coordinates"]
+        np.testing.assert_array_equal(coords, a)
+        np.testing.assert_array_equal(ns.get_coordinates(ns.from_geojson(text)), a)
+    # jsoncons emits floating-point coordinates even for whole numbers.
+    assert ns.from_wkt("POINT (-0 2)").to_json().endswith('"coordinates":[0.0,2.0]}')
+    raw = sh.to_wkb(sh.LineString([(0, 1), (float("inf"), 2)]))
+    assert json.loads(ns.to_geojson(ns.from_wkb(raw)))["coordinates"][1] == [None, 2]
+
+
+@pytest.mark.parametrize("order", [0, 1])
+@pytest.mark.parametrize("dim", [2, 3])
+@pytest.mark.parametrize("srid", [False, True])
+def test_wkb_nested_layout(order, dim, srid):
+    text = (
+        "GEOMETRYCOLLECTION Z (POINT Z EMPTY,"
+        "MULTIPOINT Z ((1 2 3), (3 -4 5)),"
+        "MULTILINESTRING Z ((0 0 1,1 2 3),(4 5 6,7 8 9)),"
+        "MULTIPOLYGON Z (((0 0 1,5 0 2,5 5 3,0 0 1),"
+        "(2 1 4,3 1 5,3 2 6,2 1 4))),"
+        "GEOMETRYCOLLECTION Z (POINT Z (9 8 7)))"
+    )
+    a, b = [lib.set_srid(lib.from_wkt(text), 4326) for lib in [ns, sh]]
+    options = dict(byte_order=order, output_dimension=dim, include_srid=srid)
+    expected = sh.to_wkb(b, **options)
+    assert ns.to_wkb(a, **options) == expected
+    assert ns.to_wkb(ns.Feature(a), **options) == expected
+    assert ns.to_wkb(a, hex=True, **options) == expected.hex().upper()
+    assert ns.to_wkb(ns.from_wkb(expected), **options) == expected
+    assert a.wkb == sh.to_wkb(b)
+    assert a.wkb_hex == sh.to_wkb(b, hex=True)
+
+
+@pytest.mark.parametrize(
+    "code, kind, members",
+    [
+        (4, "MULTIPOINT", ["POINT (1 2)", "POINT (3 4)"]),
+        (5, "MULTILINESTRING", ["LINESTRING EMPTY", "LINESTRING (1 2,3 4)"]),
+        (6, "MULTIPOLYGON", ["POLYGON ((0 0,2 0,1 1,0 0))", "POLYGON EMPTY"]),
+    ],
+)
+def test_wkb_mixed_member_byte_orders(code, kind, members):
+    prefix = b"\x01" + code.to_bytes(4, "little")
+    parts = [
+        sh.to_wkb(sh.from_wkt(text), byte_order=i) for i, text in enumerate(members)
+    ]
+    data = prefix + len(parts).to_bytes(4, "little") + b"".join(parts)
+    obj = ns.from_wkb(data)
+    assert obj.geom_type.upper() == kind
+    assert obj.wkb == sh.from_wkb(data).wkb
+    one = prefix + (1).to_bytes(4, "little")
+    other = "POINT (1 2)" if code != 4 else "LINESTRING (0 0,1 1)"
+    for invalid in [prefix + b"\xff" * 4, data[:-1], one + sh.from_wkt(other).wkb]:
+        with pytest.raises(ValueError):
+            ns.from_wkb(invalid)
+        assert ns.from_wkb(invalid, on_invalid="ignore") is None
