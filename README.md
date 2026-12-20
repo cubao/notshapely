@@ -239,7 +239,7 @@ Use a Pyodide runtime matching the wheel. This example assumes the page has load
 ```js
 const pyodide = await loadPyodide();
 await pyodide.loadPackage("numpy");
-await pyodide.loadPackage("./dist/notshapely-0.5.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
+await pyodide.loadPackage("./dist/notshapely-0.6.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
 console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area")); // 12
 ```
 

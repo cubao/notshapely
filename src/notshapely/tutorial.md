@@ -419,5 +419,5 @@ Import these names from `notshapely`. An object attribute such as `g.area` corre
 
 1. **Dimensions and formats.** XY and XYZ are supported. Results can retain Z differently from GEOS. There is no M or XYZM storage. Check non-finite coordinates and EMPTY components of multipart geometries. Convert historical pickles to WKB or GeoJSON in their original environment.
 2. **Numerics and topology.** Test nearly collinear or cocircular points, nested rings, narrow gaps and invalid geometries on real inputs. Repair, coverage cleaning, simplification and triangulation can differ. A constrained triangulation can raise an error if it cannot recover an edge.
-3. **Arrays and errors.** Check output types, shapes, missing values, defaults and exception handling. Some serializers, interpolation routines and constructors take only scalars. The installed type stubs expose signatures to editors.
+3. **Arrays and errors.** Check output types, shapes, missing values, defaults and exception handling. Line interpolation and projection accept arrays. Some serializers and constructors take only scalars. The installed type stubs expose signatures to editors.
 4. **Scale.** Noding, Voronoi construction, coverage checks and minimum clearance may require pairwise comparisons. Time representative inputs before choosing indexes, batch point queries or partitioning the data.

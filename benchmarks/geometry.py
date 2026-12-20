@@ -4,6 +4,7 @@ import csv
 import statistics
 import sys
 import timeit
+from importlib.metadata import version
 
 import numpy as np
 import shapely as sh
@@ -123,29 +124,25 @@ def linear_arrays(size):
     )
     line, ref = ns.from_wkt(path), sh.from_wkt(path)
     points, targets = ns.from_wkt(queries), sh.from_wkt(queries)
-    np.testing.assert_allclose(
-        ns.line_locate_point(line, points),
-        sh.line_locate_point(ref, targets),
-        atol=1e-10,
-    )
-    np.testing.assert_allclose(
-        ns.get_coordinates(ns.line_interpolate_point(line, distances)),
-        sh.get_coordinates(sh.line_interpolate_point(ref, distances)),
-        atol=1e-10,
-    )
-    for lib, route, probes in [(ns, line, points), (sh, ref, targets)]:
-        record(
-            "line_locate_point.128",
-            size,
-            measure(lambda: lib.line_locate_point(route, probes), 5),
-            lib,
-        )
-        record(
-            "line_interpolate_point.128",
-            size,
-            measure(lambda: lib.line_interpolate_point(route, distances), 5),
-            lib,
-        )
+    scalar_only = version("notshapely") in {"0.4.1", "0.5.0"}
+    for name, values, other, dtype in [
+        ("line_locate_point", points, targets, float),
+        ("line_interpolate_point", distances, distances, object),
+    ]:
+        fn, oracle = getattr(ns, name), getattr(sh, name)
+
+        def batch():
+            if scalar_only:
+                return np.fromiter((fn(line, v) for v in values), dtype, len(values))
+            return fn(line, values)
+
+        actual, expected = batch(), oracle(ref, other)
+        if dtype is object:
+            actual = ns.get_coordinates(actual)
+            expected = sh.get_coordinates(expected)
+        np.testing.assert_allclose(actual, expected, atol=1e-10)
+        record(name + ".128", size, measure(batch, 5))
+        record(name + ".128", size, measure(lambda: oracle(ref, other), 5), sh)
 
 
 def polygon_distances(size):

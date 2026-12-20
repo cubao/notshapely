@@ -32,6 +32,7 @@ jobs:
           python -m pytest -q tests/test_core.py tests/test_extras.py tests/test_typing.py
           tests/test_tutorial.py tests/test_geobuf_compat.py tests/test_geobuf_index.py tests/test_collections.py
           tests/test_polyline.py tests/test_coordinate_transforms.py
+          tests/test_array_extras.py tests/test_linear_arrays.py
 
   test:
     runs-on: ${{ matrix.os }}
