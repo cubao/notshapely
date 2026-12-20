@@ -1,16 +1,23 @@
 """Run with make benchmark. Construction and cache invalidation are untimed."""
 
+import csv
 import statistics
+import sys
 import timeit
 
 import numpy as np
 import shapely as sh
+
 import notshapely as ns
 
 
 def measure(fn, number=500, setup=lambda: None):
     runs = timeit.Timer(fn, setup=setup).repeat(7, number)
     return statistics.median(runs) * 1e6 / number
+
+
+def record(name, size, value, lib=ns):
+    writer.writerow([name, size, lib.__name__, round(value, 4)])
 
 
 def run(vertices):
@@ -36,9 +43,8 @@ def run(vertices):
 
     cold = measure(areas, 1, reset) / 64
     warm = measure(areas, 1) / 64
-    print(
-        f"{vertices} vertices: area cold {cold:.3f} us, warm {warm:.3f} us, ratio {cold / warm:.2f}x"
-    )
+    record("area.cold", vertices, cold)
+    record("area.warm", vertices, warm)
     for name, fn, oracle in [
         ("area", lambda: p.area, lambda: ref.area),
         ("length", lambda: p.length, lambda: ref.length),
@@ -52,13 +58,8 @@ def run(vertices):
         ),
         ("distance", lambda: p.distance(q), lambda: ref.distance(ref_q)),
     ]:
-        print(f"{name:20} {measure(fn):10.3f} {measure(oracle):10.3f}")
-
-
-if __name__ == "__main__":
-    print(f"Median us/op       notshapely   shapely {sh.__version__}")
-    for size in (64, 1024, 4096):
-        run(size)
+        record(name, vertices, measure(fn))
+        record(name, vertices, measure(oracle), sh)
 
 
 def compare_batch():
@@ -74,19 +75,18 @@ def compare_batch():
     assert feature.from_geobuf(data).as_numpy().shape == (1024, 3)
     np.testing.assert_array_equal(index.nearest(a), oracle.nearest(b))
     np.testing.assert_allclose(ns.distance(left, a[0]), sh.distance(right, b[0]))
-    print("Batch median us/call, 1024 sites or 128 queries")
     for name, fn, other in [
         (
-            "distance[1024]",
+            "distance.batch",
             lambda: ns.distance(left, a[0]),
             lambda: sh.distance(right, b[0]),
         ),
         (
-            "coords[1024]",
+            "coords.batch",
             lambda: ns.get_coordinates(left),
             lambda: sh.get_coordinates(right),
         ),
-        ("nearest[128]", lambda: index.nearest(a), lambda: oracle.nearest(b)),
+        ("nearest.128", lambda: index.nearest(a), lambda: oracle.nearest(b)),
         ("from_wkb", lambda: ns.from_wkb(wkb), lambda: sh.from_wkb(wkb)),
         ("to_wkb", lambda: ns.to_wkb(line), lambda: sh.to_wkb(ref)),
         ("buffer", lambda: ns.buffer(a[0], 1), lambda: sh.buffer(b[0], 1)),
@@ -96,14 +96,9 @@ def compare_batch():
             lambda: sh.line_locate_point(ref, b[0]),
         ),
     ]:
-        print(f"{name:20} {measure(fn, 20):10.3f} {measure(other, 20):10.3f}")
-    print(
-        f"from_geobuf[1024] {measure(lambda: feature.from_geobuf(data), 50):10.3f} us"
-    )
-
-
-if __name__ == "__main__":
-    compare_batch()
+        record(name, len(sites), measure(fn, 20))
+        record(name, len(sites), measure(other, 20), sh)
+    record("from_geobuf", len(sites), measure(lambda: feature.from_geobuf(data), 50))
 
 
 def compare_frames():
@@ -127,11 +122,19 @@ def compare_frames():
         return encode(build())
 
     assert reuse() == rebuild()
-    print("64 lines x 64 points, median us/frame")
-    print(f"set_coordinates {measure(lambda: fc.set_coordinates(positions), 100):.3f}")
-    print(f"update + encode {measure(reuse, 20):.3f}")
-    print(f"rebuild + encode {measure(rebuild, 10):.3f}")
+    record(
+        "set_coordinates",
+        len(positions),
+        measure(lambda: fc.set_coordinates(positions), 100),
+    )
+    record("update + encode", len(positions), measure(reuse, 20))
+    record("rebuild + encode", len(positions), measure(rebuild, 10))
 
 
 if __name__ == "__main__":
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["operation", "size", "library", "median_us"])
+    for size in (64, 1024, 4096):
+        run(size)
+    compare_batch()
     compare_frames()

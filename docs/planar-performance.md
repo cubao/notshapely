@@ -1,134 +1,116 @@
-# 点索引、批量运算与几何读写性能
+# Planar geometry, indexes and serialization
 
-与同机重建的 `01a5ea6` 相比，10 万个均匀分布的点建树耗时降到 2.61 ms，提速 6.00 倍。对已有点数组和固定点执行 `dwithin`，使用统一阈值时提速 8.36 倍。65536 顶点多边形的 GeoJSON 写出提速 3.03 倍。
+[Run or refresh the benchmarks](benchmarks.md) · [Measurement environment](benchmarks.md#measurement-environment) · [Historical measurements](history/README.md)
 
-[全部 240 组数据](planar-performance.csv)包含新旧版本每个进程的中位数和参考库汇总。下表耗时均为每次 Python 调用的微秒数，提速为改前除以改后。表中横线和 CSV 空白表示缺少对等操作。旧版和新版均使用同一份[基准脚本](../benchmarks/compare_gometry.py)。[0.3.0 历史记录](gometry-0.3.0.md)来自另一轮测量。
+[compare_gometry.py](../benchmarks/compare_gometry.py) runs each operation on the same input geometry or coordinates. The table shows the largest measured input for **every** operation. The linked CSV includes all sizes and individual process medians. Times are per Python call. A dash indicates an unmeasured operation.
 
-## 10 万点索引
+## Workloads
 
-| 操作 | 改前 | 改后 | 提速 | Shapely | gometry |
-|---|---:|---:|---:|---:|---:|
-| 建树 | 15648.75 | 2607.50 | 6.00× | 10601.58 | 6673.54 |
-| 取出全部几何，独立容器 | 16652.33 | 8712.33 | 1.91× | 225.09 | 18442.58 |
-| 最近点 | 0.6907 | 0.6069 | 1.14× | 3.10 | 1.0793 |
-| 128 个独立查询点找最近点 | 127.88 | 124.91 | 1.02× | 153.73 | 188.93 |
-| 矩形相交，命中 8 点 | 0.6605 | 0.6361 | 1.04× | 2.03 | 0.2806 |
-| 矩形相交，命中 981 点 | 9.02 | 4.35 | 2.08× | 53.58 | 3.66 |
-| 矩形相交，命中 80929 点 | 396.04 | 135.85 | 2.92× | 9811.75 | 183.54 |
-| 不相交的大面首次查询 | 70.38 | 25.25 | 2.79× | 2.00 | 22.50 |
-| 圆形查询，命中 7 点 | 2.99 | 0.6548 | 4.56× | 3.26 | 0.7392 |
-| 圆形查询，命中 63609 点 | 892.00 | 212.66 | 4.19× | 5245.21 | 2226.96 |
-| 带孔面 contains | 2091.46 | 929.90 | 2.25× | 11140.17 | 6564.33 |
-| 四个点簇加一个离群点，建树 | 15233.12 | 4942.33 | 3.08× | 10747.33 | 6625.42 |
-| 点簇内找最近点 | 0.8091 | 0.6535 | 1.24× | 3.09 | 1.6722 |
+- **Polygons and overlays.** Size counts vertices before ring closure. Scalar measurements use a regular polygon on the unit circle. The four `contains` probes are the center, a vertex, a point outside the bounds and a point inside the bounds but outside the polygon. Set operations use two overlapping squares. Topological equality is checked with Shapely.
+- **Linear referencing.** `locate` and `interpolate` use a straight line, `bent` a sine curve and `jumps` a sequence of independent random positions. The `first` cases start from a fresh WKB decode outside the timer. The `second` cases exclude the first projection and include any index construction on the second call. Subsequent calls reuse the geometry. Overlapping segment bounds can cause the [projection algorithm](../src/notshapely/include/analysis.hpp) to scan the line.
+- **Point arrays.** `points` includes construction. `distance` reuses the points. `points+distance` measures both. `loop` runs scalar calls in Python. `dwithin` uses a shared limit of 0.9 or limits spaced from 0 to 1. notshapely and Shapely return NumPy object arrays, while gometry uses a GeometryArray. The measurements include the work each representation requires.
+- **Spatial indexes.** Uniform points use seed 42 in the unit square. The suffix in `bbox` and `query` names is the side length of a square starting at the origin. The former checks bounds and the latter tests intersection. Radial queries use radii 0.01 and 0.9. The hole query removes the central square from 0.2 to 0.8 on both axes. The disjoint query uses a fresh polygon outside the index. Independent nearest probes use seed 43. `cluster` uses four compact clusters and a remote outlier with seed 44. Queries are checked against NumPy outside the timed region.
+- **Interchange.** `shared` reads identical Shapely text in each library. The other WKT and GeoJSON cases read each library's own default output, which can vary in length and precision. A leading foreign member in `ordered.from_json` selects the ordered JSON reader. For XYZ WKB the suffix `0` means big-endian and `1` means little-endian. An unsuffixed write uses the library default. See [interchange tests](../tests/test_interchange.py).
+- **Polyline.** `encode` and `decode` use a straight line at precision 5. `route` uses scaled random steps at XY precision 6 and optional Z precision 2. The short and jump cases change step magnitudes. notshapely and gometry use native line objects. polyline-rs takes Python sequences. The suite checks 2D bytes against polyline-rs and verifies XYZ round trips. See [Polyline conventions](../src/notshapely/tutorial.md#google-polyline).
 
-- 均匀点在单位正方形内，种子为 42。矩形从原点开始，边长为 0.01、0.1 或 0.9。不相交样例在计时前用 WKB 重建一个有 65536 个顶点的圆形多边形，圆心为 (4, 0)，半径为 1。本库只在有候选点时准备多边形。圆形距离查询的圆心为原点，半径分别为 0.01 和 0.9。带孔面从单位正方形中挖去两轴都在 0.2 到 0.8 之间的区域。128 个独立探针使用种子 43，逐一与 NumPy 全扫描核对。
-- 聚簇样本使用种子 44，在四个边长 0.0001 的正方形里生成点，最后一个点移到 (10¹⁰, 10¹⁰)。[点分块](../src/notshapely/include/point_blocks.hpp)用 Hilbert 键排序，遇到大量同键点时在局部范围内重排，分块在点簇边界结束。排序键只影响分组，包围盒、距离与谓词始终用原始双精度坐标。
-- 至少 256 个原生单点可使用紧凑快照。它们需要具有相同维度和有限的 XY，且没有需要保留的字段布局、SRID、精度设置或缓存。缺失值、空几何、Feature 和混合几何等继续使用逐条索引。Python 读取 `tree.geometries` 时直接把独立节点写入新的 NumPy 对象数组。两条路径都保留原始输入序号，密集命中使用位图恢复顺序。
-- 对点做圆形查询时，只有最远角到圆心的距离明显小于半径，才整块接收。临界分块逐点判断。矩形环可直接比较四条边，保留[孔洞边界的判断](../src/notshapely/include/polygon_query.hpp)。
-- [最近点搜索](../src/notshapely/include/strtree.hpp)在用包围盒距离剪枝时为平方和开方的舍入留出余量，避免漏掉与 `hypot` 结果相差一个浮点间隔的并列候选。最终比较仍用实际距离。[回归测试](../tests/test_tree.py)覆盖跨分块等距点、重合点、边界、孔洞、快照和不同节点容量。
+## Memory and snapshots
 
-## 10 万点批量运算
+[geometry_memory.py](../benchmarks/geometry_memory.py) starts a separate process for each library and records peak resident memory after generating the input, constructing the points, building the index and reading all geometries. Each stage retains the previous objects. RSS includes the interpreter and dependencies. It cannot isolate the size of an individual object.
 
-| 操作 | 改前 | 改后 | 提速 | Shapely | gometry |
-|---|---:|---:|---:|---:|---:|
-| 构造点 | 10277.42 | 8601.71 | 1.19× | 7757.12 | 15767.38 |
-| 逐点距离 | 935.88 | 665.79 | 1.41× | 1664.96 | 911.19 |
-| 构造再求距离 | 12123.42 | 9472.54 | 1.28× | 9332.67 | 16491.46 |
-| 逐点范围 | 755.04 | 431.60 | 1.75× | 644.78 | 245.62 |
-| 逐点判空 | 900.35 | 406.33 | 2.22× | 305.13 | 0.5459 |
-| dwithin，统一阈值 0.9 | 6131.12 | 733.38 | 8.36× | 1896.38 | 860.33 |
-| dwithin，逐点阈值从 0 到 1 | 5980.04 | 730.44 | 8.19× | 1333.25 | 2305.62 |
+The snapshot uses `tree.geometries`, Shapely's `tree.geometries.copy()` or gometry's `list(tree.values())`. Each creates a separate container in input order. Shapely can share immutable geometries. notshapely returns independent mutable objects. Memory covers the first read, while the timing uses repeated reads. See the [snapshot and query tests](../tests/test_tree.py).
 
-[批量绑定](../src/notshapely/bindings/arrays.hpp)对已初始化的原生 Point 直接取节点，其他对象继续做常规类型转换。距离阈值和容差支持标量或连续 float64 缓冲区，结果直接写入布尔数组。保留缺失值、非连续数组和广播语义。notshapely 和 Shapely 返回 NumPy 对象数组，gometry 返回 GeometryArray。逐点判空尤其受存储形式影响。
+<!-- benchmark:begin -->
 
-## 65536 个顶点或点的读写与范围
+## Largest input for each operation
 
-| 操作 | 改前 | 改后 | 提速 | Shapely | gometry |
-|---|---:|---:|---:|---:|---:|
-| 多边形首次求范围 | 69.67 | 20.71 | 3.36× | 1.1250 | 22.29 |
-| 多边形重复求范围 | 0.0622 | 0.0630 | 0.99× | 0.7343 | 0.0551 |
-| 多边形 WKB 读入 | 42.81 | 37.88 | 1.13× | 432.77 | 24.51 |
-| 多边形 WKB 写出 | 60.59 | 35.92 | 1.69× | 1095.88 | 38.37 |
-| XYZ 线大端 WKB 读入 | 817.44 | 44.48 | 18.38× | 497.98 | 37.10 |
-| XYZ 线小端 WKB 读入 | 28.47 | 26.30 | 1.08× | 476.38 | 36.53 |
-| XYZ 线大端 WKB 写出 | 3362.21 | 40.38 | 83.25× | 1613.21 | — |
-| XYZ 线默认 WKB 写出 | 43.65 | 18.69 | 2.33× | 1625.04 | 47.78 |
-| MultiPoint WKB 读入 | 2666.42 | 409.96 | 6.50× | 5388.71 | 1352.88 |
-| MultiPoint WKB 写出 | 2750.00 | 35.87 | 76.67× | 2780.08 | 292.42 |
-| 多边形 GeoJSON 写出 | 11526.00 | 3800.00 | 3.03× | 12308.50 | 4478.88 |
-| 同一份 GeoJSON 读入 | 6831.96 | 6870.12 | 0.99× | 21838.88 | 12837.33 |
+Time (µs) · [All 240 cases](planar-performance.csv)
 
-- [范围计算](../src/notshapely/include/operations.hpp)将长坐标序列分为四段独立求极值，再按输入顺序合并，保留相等极值中第一个零的符号。首次求范围前从 WKB 重建几何，重建耗时排除在外，各库读入时完成的工作量会影响这一行。
-- [WKB](../src/notshapely/include/interchange.hpp)按头部与计数计算大小，直接写到最终字节缓冲区。MultiPoint 读写直接使用点数组，省去逐点中间节点。需要交换字节序时，在坐标读写时完成转换。gometry 4.0.0 的写出接口没有字节序参数。测试覆盖嵌套集合、ISO、SRID、不同字节序、空点和截断输入。
-- [GeoJSON](../src/notshapely/include/geojson_io.hpp)直接输出坐标。在支持浮点 `std::to_chars` 的平台使用可往返的十进制表示，部分小数或指数的文本形式会变化。其他平台沿用 jsoncons 数字格式化。附加字段仍由 jsoncons 按原顺序写出。各库写出使用默认选项，读入对比使用同一份 Shapely 文本。
+| Operation | Size | notshapely | Shapely | gometry | polyline-rs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `intersection` | 4 | 4.01 | 6.40 | 3.86 | — |
+| `union` | 4 | 2.61 | 6.31 | 4.01 | — |
+| `difference` | 4 | 2.37 | 6.21 | 3.96 | — |
+| `symmetric_difference` | 4 | 8.27 | 6.52 | 4.17 | — |
+| `bent.locate.first` | 65,536 | 213.29 | 688.50 | 2252.21 | — |
+| `bent.locate.second` | 65,536 | 174.38 | 688.33 | 1.17 | — |
+| `bent.locate` | 65,536 | 0.5745 | 689.56 | 0.9097 | — |
+| `bent.interpolate` | 65,536 | 0.2047 | 445.95 | 0.2583 | — |
+| `jumps.locate.first` | 65,536 | 213.21 | 1385.67 | 5942.50 | — |
+| `jumps.locate.second` | 65,536 | 247.96 | 1386.46 | 3553.92 | — |
+| `jumps.locate` | 65,536 | 214.00 | 1371.58 | 3534.75 | — |
+| `jumps.interpolate` | 65,536 | 0.2059 | 451.66 | 0.2620 | — |
+| `area` | 65,536 | 0.0394 | 49.64 | 42.68 | — |
+| `length` | 65,536 | 0.0393 | 40.73 | 57.96 | — |
+| `bounds` | 65,536 | 0.0635 | 0.7374 | 0.0541 | — |
+| `area.first` | 65,536 | 48.79 | 49.79 | 42.92 | — |
+| `length.first` | 65,536 | 52.96 | 40.79 | 57.96 | — |
+| `bounds.first` | 65,536 | 22.04 | 1.04 | 22.25 | — |
+| `contains.inside` | 65,536 | 0.0715 | 76.04 | 0.1786 | — |
+| `contains.edge` | 65,536 | 0.0470 | 0.8734 | 0.2154 | — |
+| `contains.outside` | 65,536 | 0.0419 | 0.6715 | 0.1185 | — |
+| `contains.corner` | 65,536 | 0.1117 | 64.29 | 0.1422 | — |
+| `from_wkb` | 65,536 | 37.56 | 430.36 | 24.59 | — |
+| `to_wkb` | 65,536 | 23.96 | 1097.08 | 37.62 | — |
+| `to_wkt` | 65,536 | 3553.12 | 5718.04 | 4560.62 | — |
+| `from_wkt` | 65,536 | 1517.50 | 5611.25 | 1887.67 | — |
+| `to_geojson` | 65,536 | 3748.29 | 12229.83 | 4502.58 | — |
+| `from_geojson` | 65,536 | 6905.58 | 21806.71 | 11989.71 | — |
+| `shared.from_wkt` | 65,536 | 1656.83 | 7223.58 | 1755.83 | — |
+| `shared.from_geojson` | 65,536 | 6911.33 | 21713.46 | 12084.29 | — |
+| `ordered.from_json` | 65,536 | 11728.08 | — | — | — |
+| `locate.first` | 65,536 | 224.00 | 708.71 | 9697.62 | — |
+| `locate.second` | 65,536 | 141.92 | 712.00 | 7628.83 | — |
+| `locate` | 65,536 | 0.5801 | 712.50 | 7597.29 | — |
+| `interpolate.first` | 65,536 | 51.67 | 410.29 | 173.62 | — |
+| `interpolate` | 65,536 | 0.1807 | 412.80 | 0.2402 | — |
+| `encode` | 65,536 | 223.12 | — | 514.99 | 717.77 |
+| `decode` | 65,536 | 301.79 | — | 380.01 | 2356.08 |
+| `loop` | 10,000 | 377.32 | 6696.29 | 1787.29 | — |
+| `points` | 100,000 | 8645.29 | 7959.50 | 16305.17 | — |
+| `distance` | 100,000 | 662.50 | 1663.17 | 909.67 | — |
+| `points+distance` | 100,000 | 9325.62 | 9439.96 | 17206.12 | — |
+| `points.bounds` | 100,000 | 431.83 | 647.65 | 244.57 | — |
+| `points.is_empty` | 100,000 | 408.20 | 308.72 | 0.5552 | — |
+| `dwithin.scalar` | 100,000 | 729.58 | 1892.96 | 854.62 | — |
+| `dwithin.array` | 100,000 | 730.75 | 1317.67 | 2310.25 | — |
+| `build` | 100,000 | 2603.79 | 10594.38 | 6626.42 | — |
+| `nearest` | 100,000 | 0.6029 | 3.07 | 1.08 | — |
+| `bbox.0.01` | 100,000 | 0.6304 | 1.47 | 0.2491 | — |
+| `query.0.01` | 100,000 | 0.6596 | 2.11 | 0.2850 | — |
+| `bbox.0.1` | 100,000 | 4.45 | 6.91 | 3.58 | — |
+| `query.0.1` | 100,000 | 4.51 | 54.10 | 3.62 | — |
+| `bbox.0.9` | 100,000 | 134.53 | 454.56 | 183.58 | — |
+| `query.0.9` | 100,000 | 138.24 | 10490.17 | 181.71 | — |
+| `nearest.128` | 100,000 | 123.17 | 159.79 | 183.80 | — |
+| `query.dwithin.small` | 100,000 | 0.6380 | 3.29 | 0.7381 | — |
+| `query.dwithin` | 100,000 | 210.41 | 5323.12 | 2210.12 | — |
+| `query.hole` | 100,000 | 937.62 | 12822.83 | 6492.50 | — |
+| `query.disjoint.first` | 100,000 | 22.04 | 1.96 | 22.58 | — |
+| `tree.geometries` | 100,000 | 8580.21 | 224.09 | 18081.33 | — |
+| `cluster.build` | 100,000 | 5046.42 | 10767.29 | 6686.25 | — |
+| `cluster.nearest` | 100,000 | 0.6503 | 3.16 | 1.71 | — |
+| `from_wkb.xyz.0` | 65,536 | 45.36 | 498.47 | 37.11 | — |
+| `to_wkb.xyz.0` | 65,536 | 40.53 | 1660.04 | — | — |
+| `from_wkb.xyz.1` | 65,536 | 26.46 | 474.44 | 36.22 | — |
+| `to_wkb.xyz` | 65,536 | 18.97 | 1605.83 | 47.69 | — |
+| `from_wkb.multipoint` | 65,536 | 409.26 | 5202.62 | 1357.08 | — |
+| `to_wkb.multipoint` | 65,536 | 35.79 | 2734.21 | 291.81 | — |
+| `route.encode` | 65,536 | 225.88 | — | 741.27 | 1211.33 |
+| `route.decode` | 65,536 | 446.11 | — | 507.65 | 2633.92 |
+| `route.encode.short` | 65,536 | 218.31 | — | 358.24 | — |
+| `route.encode.jumps` | 65,536 | 876.56 | — | 1175.71 | — |
+| `route.encode_xyz` | 65,536 | 302.99 | — | — | — |
+| `route.decode_xyz` | 65,536 | 591.47 | — | — | — |
 
-## 65536 点长线投影
+## Memory by stage
 
-| 操作 | 改前 | 改后 | 提速 | Shapely | gometry |
-|---|---:|---:|---:|---:|---:|
-| 直线，第二次投影 | 185.54 | 137.58 | 1.35× | 708.88 | 7598.88 |
-| 弯线，第一次投影 | 215.71 | 215.12 | 1.00× | 696.67 | 2267.12 |
-| 弯线，第二次投影 | 201.62 | 181.62 | 1.11× | 688.25 | 1.1670 |
-| 弯线，随后投影 | 0.5835 | 0.5884 | 0.99× | 688.88 | 0.9050 |
-| 跳跃线，第一次投影 | 219.12 | 215.71 | 1.02× | 1379.42 | 5908.08 |
-| 跳跃线，第二次投影 | 442.71 | 248.54 | 1.78× | 1367.54 | 3528.29 |
-| 跳跃线，随后投影 | 218.34 | 218.69 | 1.00× | 1369.21 | 3527.96 |
+Peak RSS (MiB) · [All 4 cases](geometry-memory.csv)
 
-[线性参考](../src/notshapely/include/analysis.hpp)在第二次投影时按每 16 段建一个包围盒。这里直接从 XY 坐标更新极值，和整体范围使用同一计算方法。直线和弯线可在后续调用中复用索引。随机跳跃线的包围盒高度重叠，仍要扫描原线。第二次的计时排除了读入和第一次投影，包含本库决定是否建树的成本。测试覆盖[分块端点与不满一块的尾段](../tests/test_analysis.py)。
+| Operation | Size | notshapely | Shapely | gometry |
+| --- | ---: | ---: | ---: | ---: |
+| `Input` | 100,000 | 33.12 | 33.88 | 40.34 |
+| `Points` | 100,000 | 58.09 | 54.08 | 48.39 |
+| `Tree` | 100,000 | 58.72 | 65.84 | 49.02 |
+| `Snapshot` | 100,000 | 83.05 | 65.84 | 82.45 |
 
-## Polyline 轨迹编码
-
-| 操作 | 改前 | 改后 | 提速 | Shapely | gometry |
-|---|---:|---:|---:|---:|---:|
-| 直线，精度 5 | 344.33 | 223.19 | 1.54× | — | 511.79 |
-| 小步长，单字节增量 | 258.95 | 219.54 | 1.18× | — | 360.17 |
-| 变向轨迹，一或两字节增量 | 463.64 | 225.05 | 2.06× | — | 764.81 |
-| 大步长，最长三字节增量 | 857.77 | 829.35 | 1.03× | — | 1167.25 |
-| 变向轨迹，带 Z | 668.67 | 321.06 | 2.08× | — | — |
-
-[Polyline 编码](../src/notshapely/include/polyline.hpp)使用局部指针写出增量，合并最后一至两组的处理，保留半值取整和有符号溢出检查。直线沿 X 轴相邻点相距 0.001，使用默认精度 5。其余轨迹 XY 精度为 6，三维轨迹的 Z 精度为 2。变向轨迹以种子 42 生成每轴 −100 至 100 的整数增量，小步长和大步长以种子 45 生成每轴分别不超过 8 和 1024 的整数增量，再按精度缩放。二维编码逐字节与 polyline-rs 核对，三维编码检查坐标往返。Shapely 没有对应的 Polyline 接口。
-
-## 10 万点的峰值内存
-
-| 库 | 输入就绪 | 已构造点 | 已建树 | 已取出全部几何 |
-|---|---:|---:|---:|---:|
-| 改前 | 32.78 | 57.75 | 75.31 | 108.59 |
-| 改后 | 32.70 | 57.73 | 58.56 | 82.88 |
-| Shapely | 33.70 | 53.91 | 65.47 | 65.47 |
-| gometry | 40.28 | 48.33 | 48.95 | 82.41 |
-
-单位为 MiB。每个库分别在三个独立进程中运行[内存脚本](../benchmarks/geometry_memory.py)，取各阶段的峰值 RSS 中位数。进程保留输入、点数组与树，最后一列还保留全部几何的独立容器。建树后本库峰值降低 22.2%，取出全部几何后降低 23.7%。峰值包含解释器与依赖，不能直接推算对象大小。
-
-“取出全部几何”对应本库的 `tree.geometries`、Shapely 的 `tree.geometries.copy()`、gometry 的 `list(tree.values())`。三者均按输入顺序创建独立容器。Shapely 可以直接复用不可变几何的引用。本库返回的几何可单独修改，读取时需要创建新对象。[测试](../tests/test_tree.py)覆盖了重复引用、缺失值、空点与 Feature 的独立性。内存按首次读取计，耗时表按重复读取计。
-
-## 对比时需要注意的差距
-
-- 10 万点中只命中 8 个或 981 个点的矩形窗口，gometry 较快。密集命中时，本库用位图按输入顺序返回序号，避免逐项排序。三库在计时外排序并核对结果。
-- gometry 的 GeometryArray 在逐点判空、取范围和建树后的峰值内存上仍有优势。这里的输入均由各库各自的 `points` 构造，结果类型和内存布局不同。
-- 65536 顶点二维多边形的 WKB 读入仍慢于 gometry。Shapely 首次求范围和首次不相交查询的耗时更低，这两项均排除了 WKB 加载。读入后只查一次的场景还需考虑加载本身的成本。
-- 弯线投影的差距与调用顺序有关。65536 点弯线第二次投影时，本库花 181.62 µs 建索引并查询，gometry 只用 1.17 µs。第一次投影则分别耗时 215.12 和 2267.12 µs。索引可复用后，本库每次约 0.59 µs。
-- 与改前相比，五个规模的多边形 WKT 写出中位耗时增加了 1.7% 到 3.2%。65536 顶点从 3.57 ms 增到 3.68 ms。4096 点三维 Polyline 解码从 31.29 µs 增到 32.54 µs。这两项新旧进程的测量区间有重叠，尚不能确认变化是否稳定。
-
-## 验证与复现
-
-本机为 Apple M3、macOS 27.3 arm64、Apple Clang 21.0.0.21000503、CPython 3.12.10、NumPy 2.5.5。新旧版本均使用 Command Line Tools 构建。参考包为 Shapely 2.2.0、gometry 4.0.0、polyline-rs 3.0.2。对照无 CRS 的平面 XY，XYZ 仅对照读写和编码。没有手动调用 Shapely 的 `prepare`。限制 Rayon 为单线程，其他线程池保持默认。新旧 wheel 按旧、新、新、旧、旧、新交替启动，单个进程每项测七轮，先取每次调用耗时中位数，再取三个进程的中位数。参考库取新版同进程结果。建树包括释放，短调用包含 Python 调度成本。单次测量与中位数都有波动，微小差异不宜当作稳定的性能变化。
-
-开发环境和三个隔离安装的 wheel 各通过 6473 项测试，包括 [34 项 gometry 对照](../tests/test_gometry.py)。wheel 覆盖 CPython 3.12、3.13 和使用 macOS 11 部署目标构建的 3.12，均在同一台 macOS 27.3 机器上运行。主模块和 extras 的类型存根以及 `py.typed` 与基线 wheel 一致。13 条运行时警告来自 Shapely 的 `oriented_envelope` 和 `minimum_width`。另在 3.12 wheel 上用固定随机种子 8023 补充检查了 7680 组树查询和 3600 组几何读写。另用种子 4306 对照独立的 Python 整数编码器，核对 108150 个坐标分量的 Polyline 编码字节。
-
-补充压力测试用种子 8024 生成 1000003 个点，令首尾两点同为 (0.5, 0.5)。13 个矩形窗口从零命中到全命中，8 个半径从 0 到 0.8，另有 8 个独立探针和一组并列最近点，结果均与 NumPy 全扫描一致。GeoJSON 另查了 120 组字段顺序、数据内容和 WKB 往返。
-
-CPython 3.9.21、nanobind 2.10.0、NumPy 1.26.4、Shapely 2.0.7 的组合通过 210 项打包测试和 85 项专项测试。此组合构建时设置 `CMAKE_ARGS=-DNB_USE_SUBMODULE_DEPS=ON`，使用该版 nanobind 附带的 robin-map。完整差分测试依赖 Shapely 2.2.0 的上游测试表。
-
-在仓库根目录运行以下命令可复现单轮。要复测新旧版本，可用相同构建选项分别从 `01a5ea6` 与当前源码构建 wheel，依次安装到使用相同依赖的独立环境，再用当前脚本交替测量。
-
-```sh
-make lint
-make test
-make benchmark
-make benchmark_gometry
-RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/compare_gometry.py > results.csv
-for lib in notshapely gometry shapely; do
-    RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/geometry_memory.py "$lib" --snapshot
-done
-```
+<!-- benchmark:end -->

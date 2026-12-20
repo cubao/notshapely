@@ -1,8 +1,10 @@
-"""Run with a library name and optionally --snapshot. RSS units follow getrusage."""
+"""Report peak RSS in native getrusage units or in MiB with --csv."""
 
+import csv
 import importlib
 import resource
 import sys
+
 import numpy as np
 
 lib = importlib.import_module(sys.argv[1])
@@ -27,4 +29,12 @@ if "--snapshot" in sys.argv[2:]:
         items = idx.geometries
     assert len(items) == len(points)
     stages.append(peak())
-print(sys.argv[1], *stages)
+if "--csv" in sys.argv:
+    # getrusage reports bytes on macOS and KiB on Linux.
+    divisor = 1024**2 if sys.platform == "darwin" else 1024
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["operation", "size", "library", "peak_mib"])
+    for stage, value in zip(("Input", "Points", "Tree", "Snapshot"), stages):
+        writer.writerow([stage, len(xy), sys.argv[1], value / divisor])
+else:
+    print(sys.argv[1], *stages)

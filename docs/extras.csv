@@ -1,0 +1,10 @@
+operation,size,library,run_1_us,run_2_us,run_3_us
+contains_xy.reset + first,4096,notshapely,84.0333,89.5375,83.7708
+contains_xy.per_point,10000,notshapely,0.0243,0.027,0.0248
+contains_xy.per_point,10000,shapely,0.0568,0.0598,0.0577
+Flatbush.build,10000,notshapely,3332.083,3310.125,3327.333
+Flatbush.search,10000,notshapely,0.4806,0.4829,0.4825
+Flatbush.nearest.5,10000,notshapely,1.5286,1.537,1.5208
+RBush.build,10000,notshapely,4272.208,4250.917,4278.875
+RBush.search,10000,notshapely,0.5689,0.6693,0.662
+RBush.nearest.5,10000,notshapely,1.4821,1.5296,1.5315

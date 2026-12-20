@@ -1,12 +1,14 @@
 """Verify and time conversions against the wheels in make benchmark_transforms."""
 
+import csv
+import sys
 from statistics import median
 from timeit import Timer
 
 import fast_crossing as fc
-from mpmath import mp
 import numpy as np
 import pybind11_coordtransform as ct
+from mpmath import mp
 
 import notshapely as ns
 from notshapely import extras as tf
@@ -58,6 +60,7 @@ def accuracy(xy):
     with mp.workdps(80):
         expected = np.array([reference(*p) for p in samples])
     inside = np.all((samples >= [73.66, 3.86]) & (samples <= [135.05, 53.55]), axis=1)
+    forward = {}
     for lib, actual in [
         ("pybind11_coordtransform", ct.wgs84_to_gcj02_Nx2(samples, False)),
         ("notshapely", tf.wgs84_to_gcj02(samples)),
@@ -65,10 +68,7 @@ def accuracy(xy):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=5e-14)
         diff = abs(actual - expected)
         ulps = diff[inside] / np.spacing(expected[inside])
-        print(
-            f"{lib} forward max absolute error (degrees): {diff.max():.5g}, "
-            f"max ULP in sampling rectangle: {ulps.max():.0f}"
-        )
+        forward[lib] = [len(samples), diff.max(), ulps.max()]
 
     # Supply identical GCJ-02 inputs. Convert small residuals into local metres
     # at each sample's latitude. These are numerical errors, not survey errors.
@@ -84,12 +84,14 @@ def accuracy(xy):
     ]:
         diff = restored - xy
         errors = np.linalg.norm(diff * scale, axis=1)
-        print(
-            lib,
-            "inverse p50/p95/max (m)",
-            np.quantile(errors, [0.5, 0.95, 1]),
-            "max (degrees)",
-            abs(diff).max(),
+        writer.writerow(
+            [
+                lib,
+                *forward[lib],
+                len(xy),
+                *np.quantile(errors, [0.5, 0.95, 1]),
+                abs(diff).max(),
+            ]
         )
     np.testing.assert_allclose(tf.gcj02_to_wgs84(gcj), xy, atol=5e-12, rtol=0)
     np.testing.assert_allclose(
@@ -111,29 +113,34 @@ def benchmark(xy):
     lla = fc.tf.enu2lla(enu, anchor_lla=anchor, cheap_ruler=True)
     np.testing.assert_allclose(tf.lla2enu_cheap(lla, anchor), enu, atol=2e-9, rtol=0)
     np.testing.assert_allclose(tf.enu2lla_cheap(enu, anchor), lla, atol=1e-12, rtol=0)
-    for label, ours, other in [
+    for label, ours, other, lib in [
         (
             "lla2enu_cheap",
             lambda: tf.lla2enu_cheap(lla, anchor),
             lambda: fc.tf.lla2enu(lla, anchor_lla=anchor, cheap_ruler=True),
+            "fast_crossing",
         ),
         (
             "enu2lla_cheap",
             lambda: tf.enu2lla_cheap(enu, anchor),
             lambda: fc.tf.enu2lla(enu, anchor_lla=anchor, cheap_ruler=True),
+            "fast_crossing",
         ),
         (
             "wgs84_to_gcj02",
             lambda: tf.wgs84_to_gcj02(xy),
             lambda: ct.wgs84_to_gcj02_Nx2(xy, False),
+            "pybind11_coordtransform",
         ),
         (
             "gcj02_to_wgs84",
             lambda: tf.gcj02_to_wgs84(gcj),
             lambda: ct.gcj02_to_wgs84_Nx2(gcj, False),
+            "pybind11_coordtransform",
         ),
     ]:
-        print(f"{label},{size},{measure(ours):.4f},{measure(other):.4f}")
+        writer.writerow([label, size, "notshapely", round(measure(ours), 4)])
+        writer.writerow([label, size, lib, round(measure(other), 4)])
     fc_geo = ns.FeatureCollection([ns.Feature(ns.LineString(lla))])
 
     def roundtrip():
@@ -141,15 +148,22 @@ def benchmark(xy):
 
     elapsed = measure(roundtrip)
     np.testing.assert_allclose(fc_geo.as_numpy(), lla, atol=1e-10, rtol=0)
-    print(f"FeatureCollection.lla_enu_roundtrip,{size},{elapsed:.4f},")
+    writer.writerow(
+        ["FeatureCollection.lla_enu_roundtrip", size, "notshapely", round(elapsed, 4)]
+    )
 
 
 if __name__ == "__main__":
-    print("fast-crossing", fc.__version__, "pybind11-coordtransform", ct.__version__)
+    writer = csv.writer(sys.stdout, lineterminator="\n")
     xy = np.random.default_rng(20261219).uniform(
         [73.66, 3.86], [135.05, 53.55], (100000, 2)
     )
-    accuracy(xy)
-    print("operation,size,notshapely_us,reference_us")
-    for n in (16, 1024, 100000):
-        benchmark(xy[:n])
+    if "--timings" not in sys.argv:
+        writer.writerow(
+            "library forward_points max_deg max_ulp inverse_points p50_m p95_m max_m inverse_max_deg".split()
+        )
+        accuracy(xy)
+    if "--accuracy" not in sys.argv:
+        writer.writerow(["operation", "size", "library", "median_us"])
+        for n in (16, 1024, 100000):
+            benchmark(xy[:n])

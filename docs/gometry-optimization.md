@@ -1,92 +1,38 @@
-# 平面几何优化复测
+# Paired planar geometry measurements
 
-本文记录 `9a1bc6d` 的平面优化，以 [0704595 的对标记录](gometry-comparison.md)为基线。加入 fast_float 和 Polyline 后的数据见 [0.3.0 最终对比](gometry-0.3.0.md)。
+The [paired CSV](gometry-optimization.csv) compares `0704595` with `9a1bc6d`. It includes the process medians for both builds, the aggregate times in microseconds and the ratio `before_us / after_us`. The [initial comparison](gometry-comparison.md) used a different suite. The [0.3.0 comparison](gometry-0.3.0.md) adds fast_float and Polyline.
 
-参考 `../pkgs/gometry` 的平面实现，在本库的 Mapbox 容器、Boost.Geometry 和 nanobind 上实现。没有导入 Rust 源码或增加运行时依赖。几何计算仍使用 XY，不做 CRS 转换。
+## Method
 
-## 复测方法
+Both builds ran the same extended comparison script on an Apple M3 with macOS 27.0.1 arm64, CPython 3.12.10, NumPy 2.5.5, gometry 4.0.0 and Shapely 2.2.0. The script alternated the starting build across three pairs of processes. Each process measured seven rounds. Each reported time is the median of the three process medians. Reference library values come from processes running the later build. Memory measurements used [separate processes](history/peak-memory.csv).
 
-同一台 Apple M3，macOS 27.0.1 arm64，CPython 3.12.10，NumPy 2.5.5，gometry 4.0.0，Shapely 2.2.0。两版均使用本次扩展后的 [compare_gometry.py](../benchmarks/compare_gometry.py)。脚本对结果做断言并输出中位数、最小值和最大值。首次测量在计时前用同一份 WKB 重建几何，第二次投影还会在计时前做一次投影。其余调用复用对象，包含返回对象释放的时间。
+Fresh calls exclude WKB reconstruction. Second projections exclude the first projection. Repeated calls reuse objects and include disposal of results. The measurements use planar XY coordinates without a CRS transformation. For a new paired comparison, follow the [current instructions](benchmarks.md#comparing-two-builds).
 
-两版各用三个独立进程，按旧、新、新、旧、旧、新的顺序交替运行。每个进程测七轮，先取单次调用耗时的中位数，再取三个进程的中位数。下表单位为微秒，提速倍数为旧版耗时除以新版耗时。gometry 和 Shapely 取同一轮新版进程内的数据。[配对数据](gometry-optimization.csv)保留了每个规模的汇总和本库六次中位数。首次对标保留在 [gometry-results.csv](gometry-results.csv)，机器负载和脚本覆盖面有变化，提速倍数只用本次配对数据计算。
+## Implementation at this revision
 
-复现单轮可运行 `make benchmark_gometry`。比较两个版本时，在各自的虚拟环境安装对应版本和相同的可选依赖，使用同一份新版脚本。内存单独启动进程测量。
+The planar code used the Mapbox containers, Boost.Geometry and nanobind. The gometry implementation in `../pkgs/gometry` was an algorithm reference. This revision added no Rust sources or runtime dependencies.
 
-```sh
-RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/compare_gometry.py > results.csv
-RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/geometry_memory.py notshapely
-```
+### Point arrays and STRtree
 
-## 复测结果
+notshapely retained NumPy object arrays and read numeric buffers directly, converting to aligned contiguous float64 when necessary. Batch operations read geometries from object arrays and wrote into numeric arrays. Objects with standard fields deferred allocating ordered JSON templates. Existing GeoJSON retained its field order. C++ callers could obtain the template from `Node::materialized_fields()` and the full object from `Node::value()`.
 
-| 项目 | 规模 | 旧版 µs | 新版 µs | 提速 | gometry µs | Shapely µs |
-|---|---:|---:|---:|---:|---:|---:|
-| 批量构造点 | 100000 | 63216.25 | 9925.04 | 6.37× | 15321.46 | 8221.25 |
-| 点数组到单点距离 | 100000 | 1460.75 | 897.85 | 1.63× | 907.27 | 1663.71 |
-| 构造后立即求距离 | 100000 | 64337.63 | 11028.87 | 5.83× | 16142.12 | 9891.54 |
-| 点数组逐行范围 | 100000 | 16636.96 | 718.44 | 23.16× | 244.03 | 652.35 |
-| 建点索引 | 100000 | 32912.54 | 14908.58 | 2.21× | 7512.38 | 10651.58 |
-| 最近点 | 100000 | 1.21 | 0.7260 | 1.66× | 1.12 | 3.05 |
-| 小窗口精确相交 | 100000 | 1.75 | 0.6995 | 2.50× | 0.3011 | 2.19 |
-| 大窗口精确相交 | 100000 | 4541.67 | 383.41 | 11.85× | 182.37 | 9215.25 |
-| 短直线重复投影 | 16 | 0.1092 | 0.1058 | 1.03× | 1.02 | 0.9612 |
-| 长直线重复投影 | 65536 | 225.66 | 0.6175 | 365.44× | 7554.58 | 708.02 |
-| 正弦线首次投影 | 65536 | 431.92 | 215.96 | 2.00× | 2278.92 | 688.83 |
-| 正弦线第二次投影 | 65536 | 346.33 | 173.17 | 2.00× | 1.42 | 689.17 |
-| 正弦线重复投影 | 65536 | 344.59 | 0.6184 | 557.23× | 0.9051 | 691.21 |
-| 随机跳跃线重复投影 | 65536 | 342.79 | 218.31 | 1.57× | 3515.62 | 1388.04 |
-| 直线首次插值 | 65536 | 216.75 | 53.04 | 4.09× | 170.87 | 404.58 |
-| 直线重复插值 | 65536 | 70.33 | 0.1827 | 384.93× | 0.2562 | 399.26 |
-| 多边形首次面积 | 65536 | 236.12 | 48.75 | 4.84× | 43.00 | 49.71 |
-| 多边形首次周长 | 65536 | 208.33 | 45.33 | 4.60× | 58.04 | 40.71 |
-| 多边形首次范围 | 65536 | 235.63 | 73.00 | 3.23× | 22.25 | 1.08 |
-| 多边形重复面积 | 65536 | 0.0394 | 0.0392 | 1.01× | 42.71 | 49.73 |
-| 固定内部点 contains | 65536 | 0.0705 | 0.0722 | 0.98× | 0.1726 | 75.98 |
-| 读取 WKB | 65536 | 647.42 | 42.98 | 15.06× | 24.46 | 429.10 |
-| 写出 WKB | 65536 | 660.08 | 56.06 | 11.78× | 37.70 | 1092.29 |
-| 读取 WKT | 65536 | 19581.13 | 3245.17 | 6.03× | 1889.12 | 5574.71 |
-| 写出 WKT | 65536 | 25120.33 | 3679.71 | 6.83× | 4533.42 | 5615.88 |
-| 读取 GeoJSON | 65536 | 13712.42 | 8496.58 | 1.61× | 11846.42 | 23175.67 |
-| 写出 GeoJSON | 65536 | 18753.17 | 11452.50 | 1.64× | 4476.54 | 12850.33 |
-| 矩形交集 | 4 | 3.91 | 3.79 | 1.03× | 3.85 | 6.61 |
-| 矩形并集 | 4 | 3.51 | 2.64 | 1.33× | 3.97 | 6.59 |
-| 矩形差集 | 4 | 2.96 | 2.55 | 1.16× | 3.89 | 6.57 |
-| 矩形对称差 | 4 | 10.43 | 8.96 | 1.16× | 4.12 | 6.98 |
+For an index of finite, nonempty points, a closed axis-aligned rectangle without holes can use bounds for `intersects` and `covers`. Rotated rectangles, holes, mixed geometries and boundary-sensitive `contains` need further checks. Dense matches used a bitmap to restore input order and sparse matches used sorting. Results went directly into NumPy `intp` arrays, preserving distinct positions for duplicate inputs.
 
-- 10 万个点在输入就绪、生成点、建树三个阶段的进程峰值 RSS 中位数，旧版为 35.12 → 75.33 → 135.48 MiB，新版为 35.28 → 60.33 → 77.91 MiB。保留全部输入和索引后，进程峰值降低约 42.5%，其中包含解释器及依赖。
-- 长线上的数百倍提速来自重复查询。正弦线第二次投影仍有构建成本，随机跳跃线主要依赖顺序扫描。256 点直线第二次投影从 1.04 µs 升至 1.17 µs，随后从 0.95 µs 降至 0.37 µs。16 点短线的重复投影基本持平。短调用的时间也包含 Python 调度。
-- gometry 在大规模建树、高命中窗口、WKB 读写和 GeoJSON 写出上仍然领先。首次求范围时 Shapely 更快，此项未计入 WKB 解析。针对同一个大面，本库已有的重复面积、长度和点面判断优势保留。新版本的 WKT 写出和 GeoJSON 读入在这组样例中耗时更少。
-- 对称差仍慢于两家。矩形计时只能说明这一组输入，选择当前算法还考虑了多交点面输出的有效性。
+### Linear referencing
 
-## 哪些做法值得保留
+The implementation used cumulative lengths and spatial pruning, with `geometry/line_index.rs` and `line_index/locate.rs` in gometry as references. Long lines and rings built a prefix table for binary search during interpolation. The first projection scanned segments and recorded total length. The next projection could build an R-tree over consecutive blocks of 16 edges. Short and multipart lines used a scan.
 
-### 批量点和 STRtree
+When more than half of the block boxes covered the center of the line's bounds, the algorithm retained a scan for overlapping blocks. Ties preferred the smaller offset along the line. Empty projections returned NaN and normalized projection on a nonempty zero-length line returned zero. Coordinate setters replaced nodes, preserving earlier snapshots.
 
-gometry 的 GeometryArray 能直接处理一批坐标。本库保留 NumPy 对象数组返回值，直接读取数值缓冲区，按需转换为对齐的连续 float64。批量度量和谓词从对象数组读取几何，结果直接写入数值数组。几何只带标准字段时，生成对象延迟创建有序 JSON 的字段模板。读取已有 GeoJSON 时保留原始字段顺序。直接使用 C++ 的调用者可以用 `Node::materialized_fields()` 取得完整字段模板，或用 `Node::value()` 取得带坐标的完整对象。
+### Measurements, overlays and I/O
 
-参考 `gometry/src/py/index/impl_query/refine.rs` 的矩形筛选。仅当索引内所有有效条目都是有限坐标的单点，且查询几何是闭合、无孔、轴对齐的矩形时，包围盒才能直接回答 `intersects` 和 `covers`。带孔面、旋转矩形、混合索引和需要区分边界的 `contains` 继续逐个检查。命中密集时用位图恢复输入顺序，稀疏时排序。返回下标直接写入 NumPy intp，保留重复几何对应的不同输入序号。
+- Area, length, bounds and empty checks read native coordinates. Polygon area accumulated relative to the first vertex and subtracted absolute hole areas from the absolute exterior area.
+- Polygon unions and differences used Boost. Symmetric difference used union minus intersection with consistent operand order. General intersection retained lines and points for touching inputs.
+- WKB parsing checked byte counts before allocation. Native byte order allowed bulk copies. WKT read and wrote numbers directly with a fixed C numeric locale for older macOS deployment targets.
+- The jsoncons event reader could fill Mapbox containers directly on large lines, polygons and multipart inputs with leading `type` and `coordinates` fields. Other layouts, features and collections used the ordered JSON reader.
 
-窗口 0.01 和 0.9 指单位方形里的边长，分别预计命中 0.01% 和 81% 的均匀随机点。此项结果不代表复杂面或任意空间谓词。
+## Regression coverage
 
-### 线性参考
+The differential tests cover non-contiguous, read-only, non-native-endian and empty NumPy arrays, mixed geometry and missing-value broadcasting, index snapshots and boundaries, line cache invalidation, return trips, zero length, polygon holes and multiple intersections, WKB byte order, truncation and ordered GeoJSON properties. Numeric point arrays of shape `(0, 2)` produce an empty object array. Shape `(N, 0)` produces N empty points.
 
-参考 `gometry/src/geometry/line_index.rs` 和 `line_index/locate.rs` 的累计长度与空间剪枝。单条 LineString 或 LinearRing 达到 128 个坐标时，插值按需构建前缀表，二分定位所在段。65536 个坐标的前缀表约占 512 KiB。首次投影顺序扫描并记录总长。已有总长时，将连续 16 条边分成一块，用现有 Boost R 树索引各块的包围盒。第二次投影的计时包含这笔构建成本。短线和多部件线顺序扫描，避免跨部件连边。
-
-块包围盒超过半数覆盖全线包围盒中心时，保留扫描路径，避免对高度重叠的块做大量树遍历。随机跳跃线用来检验这种情况。它也能从点到直线的距离下界提前排除较远的段。等距时优先选择较小的沿线距离。空线投影仍为 NaN，非空零长线的归一化投影与 Shapely 一致，返回 0。坐标 setter 替换节点，旧快照继续使用旧缓存。
-
-### 度量、叠加和读写
-
-- 面积、长度、范围和判空直接遍历原生坐标。面积以首顶点为原点求和，外环取绝对面积并减去各孔的绝对面积。保留已有的热缓存和点面判断。
-- 纯面并集、差集和对称差走 Boost 的面算法。对称差以并集减交集，保持两次运算的操作数顺序，减少同一交点因舍入不同产生的无效边界。相交保留一般路径，使共边、共点能产生线或点。
-- 同字节序的 WKB 坐标块先核对剩余字节，再分配和复制，异字节序逐值处理。WKT 直接解析和写入数字，旧版 macOS 部署目标使用固定 C 数字区域设置。
-- GeoJSON 使用 jsoncons。至少 4096 字节、前两个键依次为 `type` 和 `coordinates` 的线、面及 Multi 几何可直接从解析事件填充 Mapbox 容器。其他布局、Feature 和集合沿用原有的有序 JSON 解析。普通几何按顺序写出坐标，保留扩展属性及顺序。各库 WKT 和 GeoJSON 默认精度及格式不尽相同，耗时包含输出长度的影响。
-
-## 正确性检查
-
-`make test` 中新增的差分覆盖非连续、只读、非本机字节序和空 NumPy 数组，混合几何和空值广播，索引快照及边界，长线缓存失效、折返、零长度，带孔面与多交点面，以及 WKB 字节序、截断数据和有序 GeoJSON 属性。`points` 对形状为 `(0, 2)` 的数值数组返回空对象数组，形状为 `(N, 0)` 时保留原先的 N 个空点。
-
-另外做了以下固定种子的本机抽查，覆盖范围限于这批数据。
-
-- 种子 8433，400 条线包括随机游走、取整折返、横向递增和重复往返。5600 次投影对照首次扫描、重复查询与 Shapely，2000 次归一化插值对照 XY。投影沿线距离和插值坐标在绝对及相对容差 1e-10 内一致。精确等距的多条候选在不同平台上仍可能选中不同位置。
-- 种子 31203，平移矩形、星形、带孔面和 MultiPolygon 共 2200 组对称差，Shapely 判无效的结果从 139 个降到 0 个。另用种子 7 对不同顶点数、孔洞和接触位置检查 660 次并集、差集和对称差，旧版有 8 次对称差未通过，新版全部通过。检查结果有效性、面积差及与 Shapely 结果对称差的面积，容差为 1e-9。
-- 种子 59，XY 和 XYZ 的线、多点和多线，含大数、小数、不同字节序，多档 WKT 精度及额外 GeoJSON 属性。WKB、WKT 和 GeoJSON 的样例输出与旧版逐字节一致。
+Additional local checks used fixed seeds for projection and interpolation on walks and return trips (8433), polygon validity after overlays (31203 and 7) and XY/XYZ interchange in multiple formats (59). These samples were specific to this revision.

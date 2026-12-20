@@ -1,5 +1,7 @@
 """Time point-in-polygon and spatial queries with fixed random inputs."""
 
+import csv
+import sys
 from statistics import median
 from timeit import repeat
 
@@ -9,9 +11,11 @@ import shapely as sh
 import notshapely as ns
 
 
-def measure(name, fn, units=1, number=10):
+def measure(name, fn, size, units=1, number=10, lib=ns):
     elapsed = median(repeat(fn, number=number, repeat=7))
-    print(f"{name:38s} {elapsed * 1e6 / (units * number):9.3f} us/op")
+    writer.writerow(
+        [name, size, lib.__name__, round(elapsed * 1e6 / (units * number), 4)]
+    )
 
 
 def main():
@@ -28,12 +32,14 @@ def main():
         ns.destroy_prepared(poly)
         ns.contains_xy(poly, 0.0, 0.0)
 
-    measure("4096 edges, reset + first contains_xy", cold)
-    measure("random XY batch, per point", lambda: ns.contains_xy(poly, x, y), len(x))
+    measure("contains_xy.reset + first", cold, len(ring))
+    measure("contains_xy.per_point", lambda: ns.contains_xy(poly, x, y), len(x), len(x))
     measure(
-        "Shapely random XY batch, per point",
+        "contains_xy.per_point",
         lambda: sh.contains_xy(oracle, x, y),
         len(x),
+        len(x),
+        lib=sh,
     )
     rows = points.tolist()
     queries = [(a, b, a + 0.05, b + 0.05) for a, b in rows[:256]]
@@ -47,18 +53,22 @@ def main():
             assert len(tree.search(a, b, c, d)) == np.count_nonzero(
                 (x >= a) & (x <= c) & (y >= b) & (y <= d)
             )
-        measure(f"{cls.__name__} build 10000 points", build, number=1)
+        measure(f"{cls.__name__}.build", build, len(rows), number=1)
         measure(
-            f"{cls.__name__} search",
+            f"{cls.__name__}.search",
             lambda tree=tree: [tree.search(q) for q in queries],
+            len(rows),
             len(queries),
         )
         measure(
-            f"{cls.__name__} nearest 5",
+            f"{cls.__name__}.nearest.5",
             lambda tree=tree: [tree.neighbors(a, b, 5) for a, b in rows[:256]],
+            len(rows),
             256,
         )
 
 
 if __name__ == "__main__":
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["operation", "size", "library", "median_us"])
     main()
