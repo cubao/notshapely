@@ -5,3 +5,5 @@ src/notshapely/include/mio/**
 src/notshapely/include/protozero/**
 src/notshapely/include/mapbox/geometry/**
 src/notshapely/include/boost/**
+src/notshapely/include/extras/cubao/**
+src/notshapely/include/extras/concave_hull/**
