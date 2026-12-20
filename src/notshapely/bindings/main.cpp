@@ -687,7 +687,11 @@ NB_MODULE(_core, m)
     base.def("buffer", buf, "distance"_a, "quad_segs"_a = 16,
              "cap_style"_a = "round", "join_style"_a = "round",
              "mitre_limit"_a = 5., "single_sided"_a = false);
-    auto interp = [](nb::object a, nb::object d, bool norm, nb::object out) {
+    auto interp = [](const GeoJSON &a, double d, bool norm) {
+        return wrap(ns::line_interpolate_point(a.node, d, norm));
+    };
+    auto interp_batch = [](nb::object a, nb::object d, bool norm,
+                           nb::object out) {
         auto points =
             batch::parameter(a, d, [&](const Node &line, double dist) {
                 return ns::line_interpolate_point(line, dist, norm);
@@ -705,15 +709,19 @@ NB_MODULE(_core, m)
             });
         return batch::write_output(std::move(distances), out);
     };
-    m.def("line_interpolate_point", interp, "line"_a.none(), "distance"_a,
+    m.def("line_interpolate_point", interp, "line"_a, "distance"_a,
+          "normalized"_a = false);
+    m.def("line_interpolate_point", interp_batch, "line"_a.none(), "distance"_a,
           "normalized"_a = false, nb::kw_only(), "out"_a = nb::none());
     m.def("line_locate_point", locate, "line"_a, "other"_a,
           "normalized"_a = false);
     m.def("line_locate_point", locate_batch, "line"_a.none(), "other"_a.none(),
           "normalized"_a = false, nb::kw_only(), "out"_a = nb::none());
-    for (auto k : {"interpolate", "line_interpolate_point"})
-        base.def(k, interp, "distance"_a, "normalized"_a = false, nb::kw_only(),
-                 "out"_a = nb::none());
+    for (auto k : {"interpolate", "line_interpolate_point"}) {
+        base.def(k, interp, "distance"_a, "normalized"_a = false);
+        base.def(k, interp_batch, "distance"_a, "normalized"_a = false,
+                 nb::kw_only(), "out"_a = nb::none());
+    }
     for (auto k : {"project", "line_locate_point"}) {
         base.def(k, locate, "other"_a, "normalized"_a = false);
         base.def(k, locate_batch, "other"_a.none(), "normalized"_a = false,

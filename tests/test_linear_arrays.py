@@ -82,6 +82,12 @@ def test_collection_components():
 
 def test_linear_scalar_missing_and_output():
     line = ns.LineString([[0, 0], [1, 0], [1, 3]])
+    assert ns.line_interpolate_point(line, 0.5, normalized=True).coords[0] == (1, 1)
+    one = line.interpolate(np.array([0.5]), normalized=True)
+    assert one.shape == (1,) and one[0].coords[0] == (1, 1)
+    scalar_out = np.empty((), dtype=object)
+    assert line.interpolate(2.0, out=scalar_out) is scalar_out
+    assert scalar_out.item().coords[0] == (1, 1)
     assert ns.line_interpolate_point(None, 0.5) is None
     assert ns.line_interpolate_point(line, np.nan) is None
     assert np.isnan(ns.line_locate_point(None, ns.Point(1, 2)))
