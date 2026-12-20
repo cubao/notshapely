@@ -1,18 +1,24 @@
 # notshapely
 
-notshapely 是一个提供 Shapely 风格 API 的 Python 几何库。你可以直接对 Geometry 和 Feature 做平面运算，批量查询 NumPy 坐标，读写 GeoJSON、MessagePack 和 Geobuf，并在内存或文件中建立空间索引。
+A Python library for planar geometry with a Shapely-style API.
 
-几何与有序属性存储在定制的 Mapbox GeoJSON 容器中。C++17 实现通过 nanobind 暴露给 Python，按需缓存 Boost.Geometry 运算对象。运行时依赖 NumPy，无需安装 Shapely 或 GEOS。
+[Get started](src/notshapely/tutorial.md) · [Shapely compatibility](docs/compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Dependencies](docs/dependencies.md)
 
-## 使用教程
+## Install
 
-[使用教程及 Shapely、pybind11-geobuf 迁移指南](src/notshapely/tutorial.md) 随 Python 包安装。运行 `python3 -m notshapely` 可在终端阅读，也可将原始 Markdown 保存到文件。
+Use Python 3.9 or later. NumPy is the only runtime dependency. The wheel includes the geometry engine, so you can use it without installing Shapely or GEOS.
+
+```sh
+python3 -m pip install notshapely
+```
+
+The [tutorial and migration guide](src/notshapely/tutorial.md) covers Shapely and pybind11-geobuf. Run `python3 -m notshapely` to read the installed version in your terminal, or save the Markdown for offline use.
 
 ```sh
 python3 -m notshapely > tutorial.md
 ```
 
-## Shapely 风格的平面运算
+## Planar operations
 
 ```python
 import notshapely as ns
@@ -24,12 +30,14 @@ assert f.geometry().contains(ns.Point(1, 1))
 assert ns.intersection(f, poly).equals(poly)
 ```
 
-以下操作同时提供模块函数和对象接口。Feature 自动取其几何，构造结果返回独立的 Mapbox 几何，不携带原 Feature 的属性。运算使用 XY，原始 XYZ 坐标保留。首次运算按需生成 Boost 表示。`area`、`length`、`bounds` 和 `centroid` 各自按需缓存结果，同一几何重复读取为 O(1)。每次读取质心都会返回独立的 Point。替换坐标、替换几何或调用 `destroy_prepared` 后按需重建缓存，单独修改属性会保留缓存。
+Module functions and object methods share the same C++ implementation. A function that accepts a geometry can also use the geometry of a Feature. Constructive operations return independent geometries without the input feature's properties. Planar calculations use XY and leave the input XYZ coordinates intact.
 
-- 属性包括 area、length、bounds、centroid、convex_hull、envelope、is_empty、is_valid。
-- 方法包括 distance、intersects、disjoint、contains、within、covers、covered_by、equals、intersection、union、difference、symmetric_difference。
+- Geometry attributes include `area`, `length`, `bounds`, `centroid`, `convex_hull`, `envelope`, `is_empty` and `is_valid`.
+- Methods include `distance`, `intersects`, `disjoint`, `contains`, `within`, `covers`, `covered_by`, `equals`, `intersection`, `union`, `difference` and `symmetric_difference`.
 
-常用度量、谓词、集合运算支持列表和 NumPy 对象数组广播。另有线性参考、缓冲区、空间索引、坐标变换、WKT、WKB、剖分和面覆盖操作。完整范围、参数差异及测试方法见 [Shapely 兼容性](docs/compatibility.md)。
+The library builds Boost.Geometry representations on demand. It caches area, length, bounds and centroid separately. Subsequent reads take constant time, and each centroid read returns an independent Point. Replacing coordinates or geometry, or calling `destroy_prepared`, invalidates the cache. Editing properties preserves it.
+
+Many measurements, predicates and set operations broadcast over lists and NumPy object arrays. See [Shapely compatibility](docs/compatibility.md) for supported arguments, differences and tests.
 
 ```python
 import notshapely as ns
@@ -44,7 +52,7 @@ assert ns.from_wkb(region.wkb).equals(region)
 
 ## Google Polyline
 
-`ns.to_polyline` 和 `g.to_polyline()` 接受 Point、LineString 或包装它们的 Feature。默认按 Google 二维格式输出，`precision` 默认为 5。需要保留 Z 时，编解码两端都要提供 `z_precision`。两种精度分别取 0 到 11 的整数。
+Use `ns.to_polyline` or `g.to_polyline()` with a Point, a LineString or a Feature containing either. The default is Google's two-dimensional format with `precision=5`. To retain Z, supply `z_precision` when encoding and decoding. Both precision arguments accept integers from 0 to 11.
 
 ```python
 import notshapely as ns
@@ -55,11 +63,11 @@ text = line.to_polyline(**options)
 assert ns.from_polyline(text, **options).coordinates() == line.coordinates()
 ```
 
-二维串按 Y、X 顺序写入。三维串使用本库的 Y、X、Z 扩展，只能与约定相同的解码器互读。串中不记录维度、精度或 CRS。详见[使用教程](src/notshapely/tutorial.md#google-polyline)。
+The two-dimensional format encodes deltas in Y, X order. The three-dimensional extension uses Y, X, Z and requires a decoder that follows the same convention. The string carries no dimension, precision or CRS metadata. See [Google Polyline](src/notshapely/tutorial.md#google-polyline).
 
-## 局部坐标和 GCJ-02
+## Local coordinates and GCJ-02
 
-`notshapely.extras` 提供四个转换函数，接收单点、末维为 2 或 3 的坐标数组，也可以传入几何、Feature 或 FeatureCollection。函数返回新数组或新对象。对象上的同名方法更新自身并返回 `self`。
+The four conversion functions in `notshapely.extras` accept a point, an array with a final dimension of 2 or 3, a geometry, a Feature or a FeatureCollection. Functions return a new array or object. The corresponding methods update the object and return `self`.
 
 ```python
 import numpy as np
@@ -77,14 +85,14 @@ local.enu2lla_cheap(anchor).wgs84_to_gcj02().gcj02_to_wgs84()
 np.testing.assert_allclose(local.as_numpy(), fc.as_numpy(), rtol=0, atol=1e-10)
 ```
 
-经纬度按经度、纬度排列。局部 ENU 用锚点处的比例换算为东、北、上三个方向的米数，适合小范围使用。GCJ-02 转换逐点计算，不判断是否在中国境内，保留原有 Z。详见[转换约定](src/notshapely/tutorial.md#局部坐标和-gcj-02)和[精度复测](docs/coordinate-transforms.md)。
+Pass longitude before latitude. Local ENU uses fixed scale factors at the anchor to express east, north and up in metres over a small area. GCJ-02 conversion applies the formula to every point and preserves Z, regardless of location. See the [coordinate conventions](src/notshapely/tutorial.md#local-coordinates-and-gcj-02) and [numerical error measurements](docs/coordinate-transforms.md).
 
-## GeoJSON 与 Geobuf
+## GeoJSON and Geobuf
 
 ```python
 import notshapely as ns
 
-f = ns.Feature().geometry(ns.Point(1, 2, 3)).properties({"name": "上海"}).id(7)
+f = ns.Feature().geometry(ns.Point(1, 2, 3)).properties({"name": "Shanghai"}).id(7)
 data = f.to_geobuf()
 copy = ns.Feature().from_geobuf(data)
 coords = copy.as_numpy()
@@ -92,17 +100,17 @@ ns.FeatureCollection([f]).dump("points.pbf")
 ns.GeobufIndex.indexing("points.pbf", "points.idx")
 index = ns.GeobufIndex()
 index.mmap_init("points.idx", "points.pbf")
-assert index.decode_feature_of_id("7").properties()["name"] == "上海"
+assert index.decode_feature_of_id("7").properties()["name"] == "Shanghai"
 assert index.query([0, 0], [2, 3]) == {0}
 ```
 
-属性无参读取，传值修改并返回自身。读取的几何和属性是副本。as_numpy() 返回只读 float64 N×3 快照，二维坐标补零，复合几何按顺序展开。
+A getter takes no arguments. Pass a value to set it and return the object. Geometry and property getters return copies. `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z values with zero and flattens components in order.
 
-to_json()/from_json() 使用字符串，to_msgpack()/from_msgpack() 和 to_geobuf()/from_geobuf() 使用 bytes。文件 load()/dump() 支持 .json、.geojson、.mpk、.msgpack、.pbf 和 .geobuf。Geobuf 使用统一坐标维度，默认最多保留八位小数，数字 ID 沿用 pybind11-geobuf 的 int64 编码。LinearRing 作为多边形环使用，Geobuf 没有独立环类型。空间查询返回包围盒相交的要素序号。
+`to_json()` and `from_json()` use strings. The MessagePack and Geobuf methods use bytes. `load()` and `dump()` recognize `.json`, `.geojson`, `.mpk`, `.msgpack`, `.pbf` and `.geobuf`. Geobuf uses a single coordinate dimension and encodes numeric IDs as int64 for compatibility with pybind11-geobuf. A LinearRing is a polygon component in Geobuf. Spatial queries return the indices of features whose bounding boxes intersect the window.
 
-### 逐帧更新坐标
+### Update coordinates for each frame
 
-Geometry、Feature 和 FeatureCollection 都支持以下对象方法。它们更新自身并返回 `self`，保留要素 ID、属性和集合结构。绝对位姿可以共用一份初始快照，避免逐帧累积变换。
+Geometry, Feature and FeatureCollection methods preserve feature IDs, properties and collection structure. To apply a sequence of absolute poses, start each frame from the same snapshot.
 
 ```python
 import numpy as np
@@ -117,12 +125,12 @@ for dx in (1, 2, 3):
     data = fc.to_geobuf(precision=3, only_xy=True)
 ```
 
-- `obj.set_coordinates(a)` 按 `as_numpy()` 顺序写入有限的 N×2 或 N×3 坐标，列数决定 XY 或 XYZ。行数必须匹配，包含环的闭合点，调用方需保持首尾一致。全局 `ns.set_coordinates(obj, a)` 对单个对象返回副本，对普通二维几何沿用 Shapely 的规则，忽略第三列。
-- `obj.affine(T)` 和 `obj.transform(T)` 都将当前坐标作为齐次列向量左乘 4×4 矩阵，最后一行必须为 `[0, 0, 0, 1]`。连续调用会累积变换。
-- `obj.transform(lambda pt: pt + [1, 2, 3])` 逐点传入形状为 `(3,)` 的 NumPy 数组，返回三元向量。矩阵和回调都将 XY 的 Z 视为 0，生成非零 Z 时将该几何升为 XYZ。全局 `ns.transform` 仍使用数组回调。
-- `obj.custom_properties()` 读取当前层的扩展属性副本，`obj.custom_properties({"source": "gps"})` 替换整组扩展属性。Feature 的 `properties()` 和 `id()` 独立保存。JSON、MessagePack 和 Geobuf 均保留扩展属性。坐标更新不会重算用户提供的 `bbox`。读取完整要素请用 `from_json`，全局 `ns.from_geojson` 只取几何。
+- `obj.set_coordinates(a)` writes finite N×2 or N×3 coordinates in snapshot order. The column count selects XY or XYZ. Match the original row count and keep the closing vertex of each ring equal to its first vertex. The module function `ns.set_coordinates(obj, a)` returns a copy for a single geometry and ignores the third column for ordinary 2D geometries, following Shapely.
+- `obj.affine(T)` and `obj.transform(T)` left-multiply each homogeneous column vector by a 4×4 matrix. Its last row must be `[0, 0, 0, 1]`. Repeated calls accumulate transformations.
+- `obj.transform(lambda pt: pt + [1, 2, 3])` passes each point as a NumPy array of shape `(3,)` and expects a three-component result. Both forms treat missing Z as zero and promote XY to XYZ if they produce a nonzero Z. The top-level `ns.transform` takes an array callback.
+- `obj.custom_properties()` returns a copy of the current object's foreign members. Pass a dictionary to replace them. A Feature stores `properties()` and `id()` separately. JSON, MessagePack and Geobuf preserve foreign members. Coordinate changes leave user-supplied `bbox` values untouched. Use `from_json` to read a full feature. The top-level `ns.from_geojson` extracts its geometry.
 
-### Geobuf 精度和纯内存索引
+### Geobuf precision and in-memory indexes
 
 ```python
 import notshapely as ns
@@ -137,13 +145,15 @@ index.init(idx, data)
 assert index.decode_feature_of_id("7").id() == 7
 ```
 
-`to_geobuf` 和 `dump` 的关键字参数为 `precision=8`、`only_xy=False` 和 `round_z=None`。precision 是小数位数上限，取值 0 到 18，坐标缩放后超出可编码范围会报错。only_xy 丢弃 Z，round_z 在编码前单独舍入 Z。独立的 `ns.Encoder(max_precision=10**6)` 与 pybind11-geobuf 一样接受十进制缩放倍数，可传入几何、要素、集合或字典。Geobuf 使用统一维度，混合维度可能补零。跨库测试比较解码值，属性顺序与编码字节可能不同。
+`to_geobuf` and `dump` accept `precision=8`, `only_xy=False` and `round_z=None`. Precision caps decimal places at an integer from 0 to 18. Scaled coordinates outside the encodable range raise an error. `only_xy` drops Z and `round_z` rounds Z separately before encoding. Mixed dimensions may introduce zero padding.
 
-`GeobufIndex.indexing_bytes(data)` 和单参数 `indexing(data)` 等价。只用索引查询时可调用 `init(idx)`，随机解码时使用 `init(idx, data)`，C++ 保存数据副本。文件版仍可使用 mmap_init。
+The standalone `ns.Encoder(max_precision=10**6)` takes a decimal scale factor and accepts a geometry, feature, collection or dictionary. Compare decoded values when exchanging data with pybind11-geobuf. Property order and encoded bytes can differ.
 
-## 批量点查询与空间索引
+`GeobufIndex.indexing_bytes(data)` and `indexing(data)` both return bytes. For spatial queries alone use `init(idx)`. For random access use `init(idx, data)`, which also stores a copy of the data in C++. Use `mmap_init` for files.
 
-`contains_xy(poly, xy)` 和 `intersects_xy(poly, x, y)` 支持 NumPy 坐标。前者排除边界，后者包含边界。多边形首次查询时按 Y 区间缓存边，后续查询复用。修改几何或调用 `destroy_prepared` 会清除缓存。
+## Spatial queries and indexes
+
+`contains_xy(poly, xy)` excludes the polygon boundary. `intersects_xy(poly, x, y)` includes it. Both accept NumPy coordinates and reuse polygon edges indexed by Y interval until the geometry changes or you call `destroy_prepared`.
 
 ```python
 from notshapely.extras import Flatbush, RBush
@@ -158,68 +168,58 @@ dynamic.insert((5, 5)).remove(items[0])
 assert dynamic.search((3, 3)) == [items[1]]
 ```
 
-两个索引都接受点、外包框、Geometry 和 Feature。查询按插入时的二维外包框计算，相交包括接触，最近邻按到框的距离排序，同距离按插入顺序返回。对象的几何发生变化时，Flatbush 需要重建。使用 RBush 时，在修改前删除原条目，修改后重新插入。精确几何关系需对候选项另行判断。
+Both indexes accept points, bounding boxes, geometries and features. They store 2D bounds at insertion time. Touching boxes intersect. Neighbors are ordered by distance to the box, then by insertion order. Apply a geometry predicate to filter candidates when you need exact matches.
 
-- Flatbush 返回从零开始的插入编号。也可预设容量，用 `add` 或 `add_all` 填充，未填满时用 `trim()`，再 `finish()`。二进制读写支持 Flatbush v3 Float64，读取时从叶节点重建索引。
-- RBush 保留原始对象，内部合并多棵 PackedRTree，删除时过滤失效条目并定期重建。结构和遍历顺序可能与 JS 不同。`to_json()` 返回包含原始对象的树形字典，传给 `from_json()` 可恢复。要与 JS 交换 JSON，请使用带 minX、minY、maxX、maxY 的可序列化字典。
+- `Flatbush` returns zero-based insertion indices. You can also reserve capacity, call `add` or `add_all`, call `trim()` if space remains, and finish with `finish()`. It supports Flatbush v3 Float64 data and rebuilds the index from leaf nodes on read. Rebuild after changing geometries.
+- `RBush` keeps the original objects. Remove an item before changing its geometry and reinsert it afterwards. Internally it combines packed R-trees, filters deleted entries and periodically rebuilds. Tree shape and traversal order can differ from JavaScript. `to_json()` returns a tree dictionary for `from_json()`. For JSON exchange with JavaScript, use serializable items with `minX`, `minY`, `maxX` and `maxY`.
 
-## 开发与验证
+## Development
 
-运行时支持 Python 3.9 及以上版本，依赖 NumPy。开发时准备 uv、CMake 和 C++17 编译器。源码包内置 Boost.Geometry 及其所需的 Boost 1.93.0 头文件，并使用随包提供的 fast_float 9.0.1 解析 WKT 和 JSON 浮点数。
+Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.Geometry headers and fast_float for WKT and JSON number parsing. [Dependency notes](docs/dependencies.md) list the upstream revisions, licenses and update procedures. Builds use the vendored sources.
 
-用 `make build` 在 .venv 中安装可编辑包，`make test` 运行 Python 测试。安装 pybind11-geobuf 后会额外运行跨库测试。用 `make package` 生成 sdist 和 wheel，`make install` 安装 wheel。用 `make format` 和 `make lint` 格式化和检查代码。
+| Command | Purpose |
+| --- | --- |
+| `make lint_install` | Install the Git hook on first setup |
+| `make build` | Install an editable package in `.venv` |
+| `make test` | Run the Python tests, including interoperability tests when their optional packages are present |
+| `make lint` or `make format` | Run pre-commit across the repository. Review automatic changes and rerun if it edits files |
+| `make benchmark` | Run the geometry and spatial query benchmarks locally |
+| `make benchmark_docs` | Run the comparison suites and regenerate the [benchmark reports](docs/benchmarks.md) |
+| `make benchmark_docs_check` | Check the reports against saved measurements without timing anything |
+| `make package` | Build the source distribution and wheel |
+| `make install` | Install the local wheel |
 
-首次开发执行 `make lint_install` 安装 Git hook。`make lint` 和 `make format` 都通过 pre-commit 检查并格式化全仓，有自动改动时检查退出非零，复核后重跑。执行 `make benchmark` 比较冷、热缓存及 Shapely 的耗时。基准分别报告索引构建和查询耗时，取七轮中位数。`make benchmark_gometry` 另行安装可选依赖，验证平面接口和 Polyline 互读。最新的[平面性能对比](docs/planar-performance.md)覆盖点索引、批量距离判断、范围和几何读写，另有 [0.3.0 基准记录](docs/gometry-0.3.0.md)。
+For C++, add `src/notshapely/include` to your include path. Start with `api.hpp`, `polyline.hpp` or `geobuf/index.hpp` and the [native example](tests/native.cpp). See [development guidelines](AGENTS.md) for reference repositories and implementation conventions.
 
-`make benchmark_fast_crossing` 对照 fast-crossing 0.2.1、Shapely 和 gometry。见[折线窗口查询、裁剪与投影](docs/line-performance.md)，其中分别记录了首次查询、第二次建索引和预热后的耗时。可用 `FAST_CROSSING=/path/to/wheel.whl` 指定本地构建的对照包。
+### Type hints and continuous integration
 
-C++ 使用 src/notshapely/include 作为包含目录，入口为 api.hpp、polyline.hpp 和 geobuf/index.hpp。独立示例见 tests/native.cpp。依赖版本见 [依赖清单](docs/dependencies.md)。
+During installation nanobind generates `notshapely/_core/__init__.pyi` and `notshapely/_core/extras.pyi`. Both ship with `py.typed`. GitHub Actions checks formatting, installation and tests across Linux, macOS and Windows on pull requests and pushes to `main`. Running the Wheels workflow manually or pushing a tag starting with `v` builds distribution artifacts. Publishing requires an explicit workflow input.
 
-### 类型提示和持续集成
+### Pyodide and WebAssembly
 
-构建时 nanobind 递归生成 `notshapely/_core/__init__.pyi` 和 `extras.pyi`，与 `py.typed` 一起安装。GitHub Actions 在主分支和 PR 上运行格式检查、三平台安装与测试。手动运行 Wheels 或推送 v 开头的标签会生成源码包和 wheel 构件，默认不发布。
+`make pyodide_wheel` uses uv and the Pyodide cross-compilation toolchain to write a `*wasm32.whl` to `dist/`. The default Python 3.12 build targets Pyodide 0.27.8 and ABI `2024_0`. Select another interpreter with `make pyodide_wheel PYODIDE_PYTHON=3.13`. The SDK's Node.js runs the target interpreter to generate the type stubs.
 
-### Pyodide 和 WebAssembly
-
-运行 `make pyodide_wheel`，用 uv 和 Pyodide 的交叉编译工具链在 `dist/` 下生成 `*wasm32.whl`。默认使用 Python 3.12，对应 Pyodide 0.27.8 和 ABI `2024_0`。可用 `make pyodide_wheel PYODIDE_PYTHON=3.13` 选择其他 Python 版本。构建时用 SDK 的 Node.js 运行目标解释器，为 WebAssembly 扩展生成与原生包相同的类型存根。
-
-浏览器中用与 wheel 匹配的 Pyodide 运行时。下面示例假定网页和 `dist/` 由同一 HTTP 服务提供，网页已引入 Pyodide 0.27.8。
+Use a Pyodide runtime matching the wheel. This example assumes the page has loaded Pyodide 0.27.8 and serves `dist/` from the same HTTP origin.
 
 ```js
 const pyodide = await loadPyodide();
 await pyodide.loadPackage("numpy");
-await pyodide.loadPackage("./dist/notshapely-0.4.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
+await pyodide.loadPackage("./dist/notshapely-0.4.1-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
 console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area")); // 12
 ```
 
-PR 的 Wheels 工作流会构建源码包和 Pyodide wheel，安装后验证 NumPy 几何、空间索引、Geobuf、Polyline、坐标转换和类型存根。可从工作流下载 `wheels-pyodide`，按 Python 版本和 Pyodide ABI 选择对应文件。
+On pull requests the Wheels workflow builds a source distribution and tests the Pyodide wheel with NumPy, spatial indexes, Geobuf, Polyline, coordinate transforms and type stubs. Download `wheels-pyodide` and select the file matching your Python and Pyodide ABI.
 
-### 发布到 PyPI
+### Publishing to PyPI
 
-首次发布前，在 PyPI 为 `notshapely` 配置 Trusted Publisher，仓库填 `cubao/notshapely`，工作流文件填 `wheels.yml`，环境填 `pypi`。用 `gh auth login` 登录 GitHub CLI，确认远端 `main` 上的 `pyproject.toml` 版本和测试结果后，在仓库根目录执行以下命令。
+Set up a PyPI Trusted Publisher for `notshapely` using repository `cubao/notshapely`, workflow `wheels.yml` and environment `pypi`. Authenticate with `gh auth login`. Verify the version in `pyproject.toml` and the tests on remote `main` before running the release command from the repository root.
 
 ```sh
 make release_to_pypi
 ```
 
-该命令通过 [GitHub CLI](https://cli.github.com/manual/gh_workflow_run) 触发远端 `main` 的 [Wheels 工作流](https://github.com/cubao/notshapely/actions/workflows/wheels.yml)，等同于在 Actions 中选择 `main` 并勾选 `publish`。CI 构建源码包、三平台原生 wheel 和 Pyodide wheel，检查通过后上传。命令返回时仅表示已提交任务，发布进度可用 `gh run list --workflow wheels.yml --branch main --limit 1` 查看。未推送的本地改动不会随包发布。
+This submits the [Wheels workflow](https://github.com/cubao/notshapely/actions/workflows/wheels.yml) on remote `main` with `publish=true` through the [GitHub CLI](https://cli.github.com/manual/gh_workflow_run). CI builds and checks the source distribution, native wheels and Pyodide wheels before upload. Local changes must be pushed and merged first. Check progress with `gh run list --workflow wheels.yml --branch main --limit 1`.
 
-为已有版本只补发 manylinux2014 wheel 时，运行 `make release_to_pypi MANYLINUX2014_ONLY=true`。源码包仍会检查但不会上传。重复发布会跳过 PyPI 已存在的同名文件。仅补充同版本缺少的平台包时可复用版本号，修改包代码时必须升级版本。
+To add missing manylinux2014 wheels for an existing release, run `make release_to_pypi MANYLINUX2014_ONLY=true`. CI still checks the source distribution and uploads only the requested wheels. PyPI files with existing names are skipped. Increase the version when the package changes.
 
-Linux x86-64 的 CPython 3.9–3.13 另提供 manylinux2014（glibc 2.17 及以上）包，适用于 Ubuntu 16.04 上另行安装的受支持 Python。建议用 `python -m pip install --only-binary=:all: notshapely` 安装，让 pip 选取兼容的 NumPy wheel，避免在旧系统上编译 NumPy。CPython 3.14 的 NumPy 官方 x86-64 wheel 要求 glibc 2.27 及以上。
-
-## 开发参考仓库
-
-- ../shapely/ 提供 API 与行为参考。
-- ../boost/ 提供 Boost.Geometry 头文件，导入后保持原样。
-- ../geobuf-cpp/ 提供 pybind11-geobuf 的 fluent API、编解码和索引。
-- ../headers/ 提供上述项目通过 cubao_headers 使用的 Mapbox XYZ、mio 和 packedrtree。
-- ../protozero/ 提供官方 Geobuf 编解码依赖，版本见 docs/dependencies.md。
-- ../fast-crossing/ 和 ../headers/ 提供点在多边形内判断的实现参考。
-- ../fast-crossing/ 的 cheap-ruler 模式和 ../pybind11_coordtransform/ 提供坐标转换参考。
-- ../flatbush/ 和 ../rbush/ 提供空间索引接口参考，C++ 实现复用 packedrtree.hpp。
-- ../pybind11-jsoncons/ 提供 Python 值转换参考。
-- ../jsoncons/ 提供 jsoncons::ojson 和 MessagePack，保留属性插入顺序。
-- ../fast_float/ 提供 WKT 和 JSON 的浮点数解析头文件。
-- ../pkgs/gometry/ 提供平面几何及 Google Polyline 的接口和行为参考。
-- ../eigen-core-amalgamate/ 提供合并后的 Eigen 头文件。
+Linux x86-64 builds for CPython 3.9–3.13 include manylinux2014 wheels for glibc 2.17 and later. On older systems with a supported Python, use `python -m pip install --only-binary=:all: notshapely` so pip selects a compatible NumPy wheel. The official CPython 3.14 NumPy x86-64 wheels require glibc 2.27 or later.

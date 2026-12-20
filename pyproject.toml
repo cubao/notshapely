@@ -3,10 +3,24 @@ requires=["scikit-build-core>=0.10","nanobind>=2.10"]
 build-backend="scikit_build_core.build"
 [project]
 name="notshapely"
-version="0.4.0"
+version="0.4.1"
 requires-python=">=3.9"
 dependencies=["numpy"]
-readme="README.md"
+description = "A Python library for planar geometry with a Shapely-style API."
+readme = { content-type = "text/markdown", text = """
+# notshapely
+
+Start with the [README](https://github.com/cubao/notshapely/blob/main/README.md)
+in the [GitHub repository](https://github.com/cubao/notshapely).
+The [tutorial and migration guide](https://github.com/cubao/notshapely/blob/main/src/notshapely/tutorial.md)
+is also available offline. Run `python -m notshapely` to read the guide for your installed version.
+""" }
+
+[project.urls]
+Repository = "https://github.com/cubao/notshapely"
+Documentation = "https://github.com/cubao/notshapely/blob/main/README.md"
+Issues = "https://github.com/cubao/notshapely/issues"
+
 [tool.scikit-build]
 build-dir="build/{wheel_tag}"
 wheel.exclude=["**/include/**","**/bindings/**"]
