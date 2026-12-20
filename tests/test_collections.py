@@ -200,3 +200,65 @@ def test_numpy_lines_reject_nonfinite_tail(name, dim):
             coords[-1, -1, -1] = value
             with pytest.raises(ValueError, match="Non-finite"):
                 make(coords)
+
+
+@pytest.mark.parametrize(
+    "ctor", [ns.LineString, ns.LinearRing, ns.MultiPoint, ns.Polygon]
+)
+@pytest.mark.parametrize("dim", [2, 3])
+def test_native_array_constructors(ctor, dim):
+    coords = np.array([[0, 0, 1], [3, 0, 2], [3, 4, 3], [0, 0, 4]])[:, :dim]
+    raw = bytearray(1 + coords.size * 8)
+    unaligned = np.ndarray(coords.shape, dtype="float64", buffer=raw, offset=1)
+    unaligned[:] = coords
+    for a in (
+        coords,
+        unaligned,
+        coords[::-1],
+        coords.astype(">f8"),
+        coords.astype("f"),
+        coords[:0],
+    ):
+        a.setflags(write=False)
+        expected = ctor(a.tolist())
+        geom = ctor(a)
+        assert geom.to_json() == expected.to_json()
+        assert geom.has_z == expected.has_z
+        assert geom.to_msgpack() == expected.to_msgpack()
+        assert geom.custom_properties() == {}
+        feature = ns.Feature(geom, {"label": "route"}).id(7)
+        assert feature.geometry().to_json() == expected.to_json()
+    a = coords.copy()
+    g = ctor(a)
+    before = g.to_json()
+    a[:] = 0
+    assert g.to_json() == before
+    for bad in [np.zeros((5, 4)), np.array([[np.inf, 0]]), np.array([[0, np.nan]])]:
+        with pytest.raises(ValueError):
+            ctor(bad)
+
+
+@pytest.mark.parametrize("make", [ns.Polygon, ns.polygons])
+def test_polygon_from_array_with_holes(make):
+    shell = np.array([[0, 0], [8, 0], [8, 8], [0, 8]])
+    h = np.array([[1, 1], [1, 3], [3, 2]])
+    rings = [h, h + 3]
+    expected = ns.Polygon(shell.tolist(), [r.tolist() for r in rings])
+    for holes in [rings, np.stack(rings), [h, (h + 3).tolist()], iter(rings)]:
+        actual = make(shell, holes=holes)
+        assert actual.to_dict() == expected.to_dict()
+        assert actual.area == 60
+    with pytest.raises(ValueError):
+        make(shell, holes=[np.array([[1, 1], [2, np.nan], [3, 3]])])
+
+
+@pytest.mark.parametrize(
+    "make,ctor", [(ns.polygons, ns.Polygon), (ns.multipoints, ns.MultiPoint)]
+)
+def test_sequence_factories(make, ctor):
+    a = np.arange(2 * 3 * 4 * 3).reshape((2, 3, 4, 3))
+    for v in (a, a[::-1, :, :, :2], a[:0], a[:, :, :0]):
+        out = make(v)
+        assert out.dtype == object and out.shape == v.shape[:-2]
+        for i in np.ndindex(out.shape):
+            assert out[i].to_dict() == ctor(v[i].tolist()).to_dict()

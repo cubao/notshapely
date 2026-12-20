@@ -18,17 +18,31 @@ The [tutorial and migration guide](src/notshapely/tutorial.md) covers Shapely an
 python3 -m notshapely > tutorial.md
 ```
 
-## Planar operations
+## From coordinates to geometries and features
+
+Pass a NumPy array or a list of coordinates directly to the geometry constructor. The same rows can represent a path, a set of points or a polygon, so choose the geometry type before adding properties with `Feature`.
 
 ```python
+import numpy as np
 import notshapely as ns
 
-poly = ns.from_wkt("POLYGON ((0 0, 3 0, 3 2, 0 2, 0 0))")
-f = ns.Feature(poly)
+arr = np.array([[0, 0], [3, 0], [3, 2], [0, 2]], dtype=float)
+point = ns.Point(arr[0])
+line = ns.LineString(arr)
+poly = ns.Polygon(arr)  # Closes the ring automatically.
+f = ns.Feature(poly, {"name": "lot A"}).id(7)
+
+assert line.length == 8
 assert f.geometry().area == ns.area(f) == 6
 assert f.geometry().contains(ns.Point(1, 1))
 assert ns.intersection(f, poly).equals(poly)
+assert ns.MultiPoint(arr).convex_hull.equals(poly)
+assert ns.points(arr).shape == (4,)
 ```
+
+See [constructing geometries from arrays](src/notshapely/tutorial.md#constructing-geometries-from-arrays) for XYZ, holes and batches.
+
+## Planar operations
 
 Module functions and object methods share the same C++ implementation. A function that accepts a geometry can also use the geometry of a Feature. Constructive operations return independent geometries without the input feature's properties. Planar calculations use XY and leave the input XYZ coordinates intact.
 

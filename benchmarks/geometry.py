@@ -1,4 +1,4 @@
-"""Run with make benchmark. Construction and cache invalidation are untimed."""
+"""Run with make benchmark. Setup and cache invalidation are untimed."""
 
 import csv
 import statistics
@@ -60,6 +60,17 @@ def run(vertices):
     ]:
         record(name, vertices, measure(fn))
         record(name, vertices, measure(oracle), sh)
+
+
+def compare_constructors(size):
+    angles = np.arange(size) * (2 * np.pi / size)
+    xy = np.column_stack([np.cos(angles), np.sin(angles)])
+    for name in ("LineString", "LinearRing", "MultiPoint", "Polygon"):
+        expected = sh.get_coordinates(getattr(sh, name)(xy))
+        for lib in [ns, sh]:
+            make = getattr(lib, name)
+            np.testing.assert_array_equal(lib.get_coordinates(make(xy)), expected)
+            record(name + ".array", size, measure(lambda: make(xy), 40), lib)
 
 
 def compare_batch():
@@ -181,5 +192,7 @@ if __name__ == "__main__":
         run(size)
     for size in (128, 4096, 65536):
         polygon_distances(size)
+    for size in (8, 4096):
+        compare_constructors(size)
     compare_batch()
     compare_frames()

@@ -119,28 +119,68 @@ template <class F> nb::object geometry_array(nb::handle np, size_t count, F get)
     }
     return out;
 }
-inline nb::object coordinate_array(nb::handle input, int id)
+// Retain the sequence path for subclasses (e.g. masked arrays), object
+// arrays containing geometries and non-numeric values.
+using CoordinateBuffer =
+    nb::ndarray<nb::numpy, const double, nb::c_contig, nb::device::cpu>;
+inline CoordinateBuffer numeric_coordinates(nb::handle input)
+{
+    if (!PyObject_CheckBuffer(input.ptr()) ||
+        !input.type().is(batch::numpy().attr("ndarray")))
+        return {};
+    CoordinateBuffer a;
+    if (nb::try_cast(input, a, false) &&
+        reinterpret_cast<uintptr_t>(a.data()) % alignof(double) == 0)
+        return a;
+    auto kind = nb::cast<std::string>(input.attr("dtype").attr("kind"));
+    if (kind != "f" && kind != "i" && kind != "u")
+        return {};
+    return nb::cast<CoordinateBuffer>(
+        batch::numpy().attr("require")(input, "float64", "CA"));
+}
+
+inline std::optional<Node> sequence_node(nb::handle input, Kind kind)
+{
+    auto a = numeric_coordinates(input);
+    if (!a.is_valid() || a.ndim() != 2)
+        return {};
+    return ns::create_sequence(kind, a.data(), a.shape(0), a.shape(1));
+}
+
+inline std::optional<Node> polygon_node(nb::handle shell, nb::handle holes)
+{
+    auto node = sequence_node(shell, Kind::Polygon);
+    if (!node || holes.is_none())
+        return node;
+    // Only inspect reusable sequences. A generator must be consumed once.
+    if (!PyList_CheckExact(holes.ptr()) && !PyTuple_CheckExact(holes.ptr()) &&
+        !holes.type().is(batch::numpy().attr("ndarray")))
+        return {};
+    for (auto h : nb::borrow<nb::iterable>(holes)) {
+        auto a = numeric_coordinates(h);
+        if (!a.is_valid() || a.ndim() != 2)
+            return {};
+        ns::append_ring(*node, a.data(), a.shape(0), a.shape(1));
+    }
+    return node;
+}
+
+inline nb::object coordinate_array(nb::handle input, const CoordinateBuffer &a,
+                                   int id)
 {
     auto np = batch::numpy();
-    // A noncontiguous view or an integer array needs at most one numeric
-    // conversion. Keep the original shape, including zero-sized batch axes.
-    using Buffer = nb::ndarray<nb::numpy, const double, nb::c_contig>;
-    Buffer a;
-    if (!nb::try_cast(input, a, false) ||
-        reinterpret_cast<uintptr_t>(a.data()) % alignof(double) != 0) {
-        auto data =
-            np.attr("require")(input, "float64", nb::make_tuple("C", "A"));
-        a = nb::cast<Buffer>(data);
-    }
     auto dim = a.shape(a.ndim() - 1);
     if (dim != 2 && dim != 3)
         throw nb::value_error("Expected XY or XYZ");
     if (id != 0) {
         size_t count = a.shape(a.ndim() - 2);
+        constexpr Kind kinds[] = {Kind::Point, Kind::LineString,
+                                  Kind::LinearRing, Kind::Polygon,
+                                  Kind::MultiPoint};
         auto make = [&](size_t i) {
             auto data = a.data();
-            return ns::create_line(count ? data + i * count * dim : data, count,
-                                   dim, id == 2);
+            return ns::create_sequence(
+                kinds[id], count ? data + i * count * dim : data, count, dim);
         };
         if (a.ndim() == 2)
             return wrap(make(0));
@@ -169,15 +209,11 @@ inline nb::object factory(nb::object input, int id, int rank)
 {
     if (input.is_none())
         return nb::none();
-    // Subclasses (notably masked arrays) may give tolist() special meaning.
-    // Preserve the existing empty-point constructor for zero-column rows.
-    if (id <= 2 && input.type().is(batch::numpy().attr("ndarray"))) {
-        nb::tuple shape = nb::cast<nb::tuple>(input.attr("shape"));
-        auto kind = nb::cast<std::string>(input.attr("dtype").attr("kind"));
-        if (shape.size() >= 2 &&
-            (id || nb::cast<size_t>(shape[shape.size() - 1])) &&
-            (kind == "f" || kind == "i" || kind == "u"))
-            return coordinate_array(input, id);
+    if (id <= 4) {
+        auto data = numeric_coordinates(input);
+        if (data.is_valid() && data.ndim() >= 2 &&
+            (id || data.shape(data.ndim() - 1)))
+            return coordinate_array(input, data, id);
     }
     if (nb::isinstance<GeoJSON>(input))
         input = python(unbox(batch::node(input)).value().at("coordinates"));
@@ -332,6 +368,8 @@ inline void bind_collections(nb::module_ &m)
         [](nb::object a, nb::object holes) {
             if (holes.is_none())
                 return factory(a, 3, 2);
+            if (auto node = polygon_node(a, holes))
+                return wrap(std::move(*node));
             if (nb::isinstance<GeoJSON>(a))
                 a = python(unbox(batch::node(a)).value().at("coordinates"));
             Json rings = array();

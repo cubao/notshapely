@@ -12,12 +12,12 @@ python3 -m notshapely
 python3 -m notshapely > tutorial.md
 ```
 
-Each Python example runs independently. Start by reading a rectangle from WKT, testing an interior point and a boundary point, and intersecting two regions.
+Each Python example runs independently. Start by constructing a rectangle from its corners, testing an interior point and a boundary point, and intersecting two regions.
 
 ```python
 import notshapely as ns
 
-region = ns.from_wkt("POLYGON ((0 0, 4 0, 4 3, 0 3, 0 0))")
+region = ns.Polygon([(0, 0), (4, 0), (4, 3), (0, 3)])
 assert region.area == ns.area(region) == 12
 assert region.contains(ns.Point(1, 1))
 edge = ns.Point(0, 1)
@@ -67,6 +67,58 @@ assert new.interpolate(5).equals(ns.Point(3, 4))
 Compare geometry types, empty values and topology first. Then compare coordinates and measurements with tolerances appropriate to the data. Ring start positions, winding, component order and the order of equidistant matches can differ. Use `equals` for topology or `equals_exact(a, b, tolerance=1e-8, normalize=True)` for normalized coordinate structure. Check Z, SRID and application properties separately. Equivalent shapes can have different WKT strings.
 
 ## 3. Geometries, features and properties
+
+### Constructing geometries from arrays
+
+Use a row of two or three numbers for one point and an N×2 or N×3 array for a sequence. Choose a geometry type explicitly, then pass the geometry and optional properties to `Feature`. Geometry constructors copy coordinates, so the input can be reused or modified immediately.
+
+```python
+import numpy as np
+import notshapely as ns
+
+arr = np.array([[0, 0, 10], [3, 4, 20], [6, 4, 30]], dtype=float)
+start = ns.Point(arr[0])
+route = ns.Feature(ns.LineString(arr), {"name": "trail"}).id(42)
+assert start.z == 10 and route.length == 8  # Length uses XY.
+np.testing.assert_array_equal(route.as_numpy(), arr)
+arr[:, 2] += 5
+assert route.geometry().coords[0] == (0, 0, 10)
+route.set_coordinates(arr)
+assert route.geometry().coords[0] == (0, 0, 15)
+```
+
+Pass one array for the outer ring and a sequence of arrays for the holes. The rings may have different vertex counts. `Polygon` closes open rings.
+
+```python
+import numpy as np
+import notshapely as ns
+
+shell = np.array([[0, 0], [6, 0], [6, 4], [0, 4]])
+hole = np.array([[1, 1], [1, 3], [3, 3], [3, 1]])
+lot = ns.Polygon(shell, holes=[hole])
+assert lot.area == 20
+assert not lot.contains(ns.Point(2, 2))
+lots = ns.FeatureCollection([ns.Feature(lot, {"zone": "A"}).id(7)])
+assert lots[0].geometry().equals(lot)
+```
+
+Use the lowercase factories for independent geometries. For example, `ns.points(arr)` returns one Point per row and `ns.MultiPoint(arr)` groups the same rows into one geometry. With equal vertex counts, stack the inputs on a new axis. For different counts use a list of geometries or `from_ragged_array`.
+
+```python
+import numpy as np
+import notshapely as ns
+
+xy = np.array([[0, 0], [3, 0], [3, 4]])
+batch = np.stack([xy, xy + [10, 0]])  # (2 paths, 3 vertices, 2 ordinates)
+assert ns.points(batch).shape == (2, 3)
+lines = ns.linestrings(batch)
+np.testing.assert_allclose(ns.length(lines), [7, 7])
+np.testing.assert_allclose(ns.area(ns.polygons(batch)), [6, 6])
+features = ns.FeatureCollection([ns.Feature(line).id(i) for i, line in enumerate(lines)])
+assert features[1].geometry().bounds == (10, 0, 13, 4)
+```
+
+### Working with features
 
 A Geometry holds a shape. A Feature adds an ID and ordered properties. A FeatureCollection holds a sequence of features. Geometry operations extract a feature's shape and return results without the original properties. To keep properties, write the result back to the feature or create a new Feature with a copy of the properties.
 

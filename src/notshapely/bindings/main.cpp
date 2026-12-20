@@ -142,6 +142,10 @@ template <int K> void bind_type(nb::module_ &m)
             c.def(
                 "__init__",
                 [](T *self, nb::object shell, nb::object holes) {
+                    if (auto node = binding::polygon_node(shell, holes)) {
+                        new (self) T(std::move(*node));
+                        return;
+                    }
                     Json rings = array();
                     if (!shell.is_none()) {
                         Json a = nb::isinstance<GeoJSON>(shell)
@@ -174,6 +178,12 @@ template <int K> void bind_type(nb::module_ &m)
             c.def(
                 "__init__",
                 [](T *self, nb::object v) {
+                    if constexpr (K == 3 || K == 4 || K == 5) {
+                        if (auto node = binding::sequence_node(v, Kind(K))) {
+                            new (self) T(std::move(*node));
+                            return;
+                        }
+                    }
                     auto a = convert(v);
                     if constexpr (K == 3 || K == 4 || K == 5 || K == 6 ||
                                   K == 8) {

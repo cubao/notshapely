@@ -114,42 +114,67 @@ inline std::vector<Node> components(const Node &input, int mode, bool include_z)
     }
     return out;
 }
-// A contiguous row of XY or XYZ coordinates, including an empty line.
-// Match create() for LinearRing closure, including the Z ordinate.
-inline Node create_line(const double *data, size_t count, size_t dim, bool ring)
+// Read a contiguous XY or XYZ array into owned Mapbox storage. Closing
+// rings compares all ordinates, as in the JSON constructors below.
+inline void read_positions(std::vector<Position> &line, const double *data,
+                           size_t count, size_t dim, bool ring)
 {
     if (dim != 2 && dim != 3)
         throw std::invalid_argument("Expected XY or XYZ");
-    auto node = op::output(ring ? Kind::LinearRing : Kind::LineString);
-    node.xyz = dim == 3 && count;
-    auto read = [&](auto &line) {
-        if (ring)
-            line.reserve(count + 1);
-        line.resize(count);
-        bool finite = true;
-        if (dim == 2) {
-            for (size_t i = 0; i < count; ++i) {
-                auto x = data[2 * i], y = data[2 * i + 1];
-                finite &= std::isfinite(x) && std::isfinite(y);
-                line[i] = Position{x, y};
-            }
-        } else {
-            for (size_t i = 0; i < count; ++i) {
-                auto x = data[3 * i], y = data[3 * i + 1], z = data[3 * i + 2];
-                finite &=
-                    std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
-                line[i] = Position{x, y, z};
-            }
-        }
-        if (!finite)
-            throw std::invalid_argument("Non-finite value");
-        if (ring && count && line.front() != line.back())
-            line.push_back(line.front());
-    };
     if (ring)
-        read(node.data.emplace<Ring>());
-    else
-        read(node.data.emplace<Line>());
+        line.reserve(count + 1);
+    line.resize(count);
+    bool finite = true;
+    if (dim == 2) {
+        for (size_t i = 0; i < count; ++i) {
+            auto x = data[2 * i], y = data[2 * i + 1];
+            finite &= std::isfinite(x) && std::isfinite(y);
+            line[i] = Position{x, y};
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            auto x = data[3 * i], y = data[3 * i + 1], z = data[3 * i + 2];
+            finite &= std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+            line[i] = Position{x, y, z};
+        }
+    }
+    if (!finite)
+        throw std::invalid_argument("Non-finite value");
+    if (ring && count && line.front() != line.back())
+        line.push_back(line.front());
+}
+
+inline void append_ring(Node &node, const double *data, size_t count,
+                        size_t dim)
+{
+    auto &ring = std::get<Poly>(node.data).emplace_back();
+    read_positions(ring, data, count, dim, true);
+    node.xyz |= dim == 3 && count;
+}
+
+inline Node create_sequence(Kind kind, const double *data, size_t count,
+                            size_t dim)
+{
+    auto node = op::output(kind);
+    node.xyz = dim == 3 && count;
+    switch (kind) {
+    case Kind::LineString:
+        read_positions(node.data.emplace<Line>(), data, count, dim, false);
+        break;
+    case Kind::LinearRing:
+        read_positions(node.data.emplace<Ring>(), data, count, dim, true);
+        break;
+    case Kind::MultiPoint:
+        read_positions(node.data.emplace<MultiPt>(), data, count, dim, false);
+        break;
+    case Kind::Polygon:
+        node.data.emplace<Poly>();
+        if (count)
+            append_ring(node, data, count, dim);
+        break;
+    default:
+        throw std::invalid_argument("Expected a single coordinate sequence");
+    }
     return node;
 }
 inline Node create(int id, Json a)
