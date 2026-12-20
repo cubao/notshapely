@@ -1,4 +1,4 @@
-"""Python R-tree benchmarks on identical float64 rectangles and probes."""
+"""Packed and mutable rectangle trees and Geobuf feature indexes."""
 
 import csv
 import sys
@@ -48,6 +48,31 @@ def scalar_batch(tree, windows):
     rows = [tree.search(q) for q in windows]
     offsets = np.cumsum([0, *map(len, rows)], dtype=np.intp)
     return np.fromiter(chain.from_iterable(rows), np.intp, offsets[-1]), offsets
+
+
+def geobuf(xy, probes):
+    # Integer coordinates make the encoded geometry exact. Keep feature rows
+    # in random order so index writers see the same unsorted source.
+    n = len(xy)
+    scale = 1_000_000
+    points = np.floor(xy * scale)
+    data = ns.FeatureCollection(
+        [ns.Feature(ns.Point(x, y), {}) for x, y in points]
+    ).to_geobuf(precision=0)
+    packed = ns.GeobufIndex.indexing_bytes(data)
+    tree = ns.GeobufIndex()
+    tree.init(packed)
+    measure("geobuf.build", n, ns, lambda: ns.GeobufIndex.indexing_bytes(data))
+    measure("geobuf.open", n, ns, lambda: ns.GeobufIndex().init(packed))
+    for width in [0.01, 0.1, 1.0]:
+        starts = np.floor(np.asarray(probes) * (1 - width) * scale)
+        if width == 1.0:
+            starts = starts[:1]
+        windows = [(a.tolist(), (a + width * scale).tolist()) for a in starts]
+        for a, b in windows:
+            inside = ((points >= a) & (points <= b)).all(axis=1)
+            assert tree.query(a, b) == set(np.flatnonzero(inside).tolist())
+        measure(f"geobuf.query.{width}", n, ns, tree.query, windows)
 
 
 def compare(data, probes, outlier=False):
@@ -157,3 +182,4 @@ if __name__ == "__main__":
         compare(boxes, queries)
         boxes[-1] += 1e8
         compare(boxes, queries, outlier=True)
+        geobuf(xy, queries)

@@ -237,6 +237,7 @@ assert index.decode_feature_of_id("7").properties()["name"] == "A"
 - `to_geobuf` and `dump` support `precision=8`, `only_xy=False` and `round_z=None`. Precision caps decimal places from 0 to 18. Very large scaled coordinates can overflow. `only_xy` drops Z. `round_z` rounds Z separately. A payload has one dimension, so mixed inputs can introduce zero padding. Geobuf has no standalone LinearRing type.
 - For pybind11-geobuf interoperability, `Encoder(max_precision=10**6).encode(obj)` takes a decimal scale factor and defaults to at most six decimal places. `Decoder().decode(data)` returns a notshapely object. Check precision, Z and property order when comparing decoded values. Encoded bytes may differ.
 - `indexing_bytes(data)` and `indexing(data)` return bytes. Use `init(idx)` for candidate searches. For `decode_feature(i)` or lookup by string ID, pass matching data with `init(idx, data)`, which stores a copy. Rebuild the index after encoding new data.
+- Indexes written before 0.5.0 remain readable. A new index groups nearby feature bounds using Hilbert order. Rebuilding the `.idx` file leaves a matching `.pbf` file and its feature numbers unchanged. Features without bounds remain accessible by row or ID.
 - For large files, build with `ns.GeobufIndex.indexing("sites.pbf", "sites.idx")`, then map with `index.mmap_init("sites.idx", "sites.pbf")`. The two methods take file paths in opposite order.
 
 ## 7. Migrating from pybind11-geobuf

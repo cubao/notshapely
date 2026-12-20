@@ -57,7 +57,7 @@ SPATIAL_REFS = geoindex-rs==0.2.1 arro3-core==0.9.1 rstar-python==0.3.0
 .PHONY: benchmark_fast_crossing benchmark_transforms benchmark_spatial
 benchmark_spatial: build
 	uv pip install $(SPATIAL_REFS)
-	.venv/bin/python -m pytest -q tests/test_extras.py tests/test_spatial_indexes.py
+	.venv/bin/python -m pytest -q tests/test_extras.py tests/test_spatial_indexes.py tests/test_geobuf_index.py
 	RAYON_NUM_THREADS=1 .venv/bin/python benchmarks/compare_spatial.py
 
 benchmark_fast_crossing: build
@@ -74,7 +74,7 @@ benchmark_transforms: build
 benchmark_docs: build
 	uv pip install shapely==2.2.0 gometry==4.0.0 polyline-rs==3.0.2 "$(FAST_CROSSING)" pybind11-coordtransform==0.1.3 mpmath==1.3.0 $(SPATIAL_REFS)
 	.venv/bin/python -m pytest -q tests/test_gometry.py tests/test_fast_crossing.py tests/test_coordinate_transforms.py tests/test_coordinate_transform_compat.py \
-		tests/test_extras.py tests/test_polygon_query.py tests/test_spatial_indexes.py tests/test_tree.py tests/test_line_windows.py
+		tests/test_extras.py tests/test_polygon_query.py tests/test_spatial_indexes.py tests/test_geobuf_index.py tests/test_tree.py tests/test_line_windows.py
 	.venv/bin/python scripts/benchmark_docs.py $(if $(BENCHMARK_RUNS),--runs "$(BENCHMARK_RUNS)") \
 		$(if $(BASELINE),--baseline "$(BASELINE)" $(if $(BASELINE_REF),--baseline-ref "$(BASELINE_REF)"))
 

@@ -1,6 +1,6 @@
 #pragma once
 #include <aggregate.hpp>
-#include <hilbert_order.hpp>
+#include <packedrtree.hpp>
 
 namespace ns
 {
@@ -24,7 +24,7 @@ class SegmentBlocks
             !inputs.front() || inputs.front()->kind != Kind::LineString)
             return false;
         xyz = inputs.front()->xyz;
-        auto extent = spatial::Box::create();
+        auto extent = FlatGeobuf::NodeItem::create();
         double span = 0;
         for (auto n : inputs) {
             if (!n || n->kind != Kind::LineString || !n->fields.empty() ||
@@ -48,7 +48,7 @@ class SegmentBlocks
                          std::sqrt(inputs.size());
         const auto limit =
             span / inputs.size() > spacing ? 1 : std::min<size_t>(capacity, 4);
-        std::vector<spatial::Box> items;
+        std::vector<FlatGeobuf::NodeItem> items;
         std::vector<uint32_t> offsets;
         segments.reserve(inputs.size());
         offsets.reserve(inputs.size() / limit + 2);
@@ -65,7 +65,7 @@ class SegmentBlocks
             segments.push_back({a, b});
         }
         offsets.push_back(uint32_t(segments.size()));
-        spatial::order(items, extent);
+        FlatGeobuf::hilbertSort(items, extent);
         std::vector<op::Box> leaves;
         leaves.reserve(items.size());
         rows.reserve(items.size());

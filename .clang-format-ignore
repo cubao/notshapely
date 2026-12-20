@@ -4,5 +4,4 @@ src/notshapely/include/jsoncons_ext/**
 src/notshapely/include/mio/**
 src/notshapely/include/protozero/**
 src/notshapely/include/mapbox/geometry/**
-src/notshapely/include/packedrtree.hpp
 src/notshapely/include/boost/**

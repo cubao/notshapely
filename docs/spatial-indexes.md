@@ -1,4 +1,4 @@
-# Rectangle indexes
+# Rectangle and Geobuf indexes
 
 [Run or refresh the benchmarks](benchmarks.md) · [Measurement environment](benchmarks.md#measurement-environment) · [Reference projects](dependencies.md#algorithm-and-api-references)
 
@@ -23,7 +23,7 @@ Each row is either a point `[x, y]` or a box `[xmin, ymin, xmax, ymax]`. The two
 
 ## Packing and traversal
 
-The [Flatbush 4.8 announcement](https://x.com/mourner/status/2125344444601794952) and [4.10 release notes](https://github.com/mourner/flatbush/releases/tag/v4.10.0) describe the upstream indexing work. The [C++ sorting code](../src/notshapely/include/hilbert_order.hpp) computes each center's Hilbert key once, sorts compact pairs of keys and row numbers, then gathers the original rectangles in that order. A single leaf needs no sorting. For larger trees, comparison sorting gives way to stable radix sorting at 128 rows. From 2,048 rows onward, three passes cover the 32-bit keys. [Flatbush and RBush](../src/notshapely/include/extras/spatial.hpp) share this packing step with the [segment index](line-performance.md#repeated-queries).
+The [Flatbush 4.8 announcement](https://x.com/mourner/status/2125344444601794952) and [4.10 release notes](https://github.com/mourner/flatbush/releases/tag/v4.10.0) describe the upstream indexing work. The [shared packed R-tree](../src/notshapely/include/packedrtree.hpp) computes each center's Hilbert key once, sorts compact pairs of keys and row numbers, then gathers the original rectangles in that order. A tree with one leaf group needs no sorting. For larger trees, comparison sorting gives way to stable radix sorting at 128 rows. From 2,048 rows onward, three passes cover the 32-bit keys. [Flatbush and RBush](../src/notshapely/include/extras/spatial.hpp) and [GeobufIndex](../src/notshapely/include/geobuf/index.hpp) use the same tree. The [segment index](line-performance.md#repeated-queries) also uses the same Hilbert sort.
 
 A query that covers an entire subtree can take its contiguous range of leaves. When the node capacity is at least 12, the search checks four sibling boxes at a time and visits matches in leaf order. Smaller nodes use a scalar loop. A collision query stops at the first accepted match.
 
@@ -32,6 +32,12 @@ For up to 16 neighbors on trees with fanout at most 32, an unfiltered query visi
 ## Binary exchange
 
 `Flatbush.from_bytes` accepts the [Flatbush v3](https://github.com/mourner/flatbush/tree/v4.10.0) Float64 layout. It validates the leaf coordinates and insertion IDs, retains leaf order and calculates fresh parent bounds. [Interoperability tests](../tests/test_spatial_indexes.py) cover Hilbert and STR packing, both index widths and a byte offset. For a single item geoindex-rs 0.2.1 writes a 42-byte tree without a parent. notshapely reads that form and writes the 76-byte JavaScript form with a root. Use at least two items for exchange in both directions with this version of geoindex-rs.
+
+## Geobuf indexes
+
+The Geobuf `.idx` file stores a tree with the root first. Each node has four double-precision coordinates and a 64-bit offset. A parent points to its first child. A leaf points to the original feature number. New builds order the leaves by Hilbert key without moving any features in the `.pbf` file. A query returns a set of candidate feature numbers. Multiple leaves for the same feature contribute one number, including in older per-segment indexes.
+
+The reader keeps the stored leaf order, checks child links and feature numbers, and reconstructs parent bounds. File and memory indexes use the same bytes. [Tests](../tests/test_geobuf_index.py) read a pair of files written by 0.4.1. You can keep using an existing index with its matching data. Rebuild only the index to give previously unordered leaves the new spatial ordering. Rebuild it whenever the data changes.
 
 ## Workloads
 
@@ -43,46 +49,57 @@ Run `make benchmark_spatial` for the comparison alone. [compare_spatial.py](../b
 - `outlier` moves the final rectangle by 100 million units along both axes. Almost all centers then share one global Hilbert key. Flatbush refines large ties using local bounds. All comparisons still use the original double precision coordinates.
 - `to_bytes` exports a packed tree. `from_bytes` includes validation and reconstruction. geoindex-rs can query compatible buffers directly.
 - `mutable` uses prebuilt Python lists for loading. RBush retains the original objects and returns them on search. rstar-python returns row IDs.
+- `geobuf.build` includes decoding a pre-encoded Geobuf collection of randomly ordered points, packing its bounds and writing the in-memory index. `geobuf.open` loads the index without the source data. Each build reads its own output. The `geobuf.query` suffix gives the window side length as a fraction of the coordinate range. The first two cases average 32 windows. The final case returns every feature. Timings include building the Python set.
 
 ## Measurements
 
 <!-- benchmark:begin -->
 
-Time (µs) · [All 32 cases](spatial-indexes.csv)
+Time (µs) · [All 42 cases](spatial-indexes.csv)
 
 | Operation | Size | notshapely | Baseline | geoindex-rs | rstar-python | Baseline / current |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `flat.build` | 1,024 | 24.75 | 363.58 | 24.86 | 89.51 | 14.69× |
-| `flat.search.0.01` | 1,024 | 0.1191 | 0.1639 | 1.18 | 0.1859 | 1.38× |
-| `flat.search.0.5` | 1,024 | 1.45 | 1.79 | 1.62 | 2.05 | 1.23× |
-| `flat.batch.32.0.01` | 1,024 | 2.13 | 13.95 | — | 1.43 | 6.55× |
-| `flat.batch.1024.0.01` | 1,024 | 43.32 | 422.56 | — | 33.21 | 9.75× |
-| `flat.batch.8.0.5` | 1,024 | 3.62 | 33.24 | — | 3.94 | 9.17× |
-| `flat.nearest.1` | 1,024 | 0.3020 | 0.6161 | 1.50 | — | 2.04× |
-| `flat.nearest.5` | 1,024 | 0.4484 | 0.9177 | 1.67 | — | 2.05× |
-| `flat.nearest.50` | 1,024 | 2.16 | 2.59 | 2.75 | — | 1.20× |
-| `flat.to_bytes` | 1,024 | 2.13 | 22.95 | 0.4752 | — | 10.80× |
-| `flat.from_bytes` | 1,024 | 6.92 | 184.00 | — | — | 26.60× |
-| `mutable.load` | 1,024 | 108.01 | 318.81 | — | 204.52 | 2.95× |
-| `mutable.search.0.01` | 1,024 | 0.0931 | 0.1279 | — | 0.1840 | 1.37× |
-| `outlier.build` | 1,024 | 43.53 | 210.66 | 23.02 | 86.27 | 4.84× |
-| `outlier.search.0.01` | 1,024 | 0.1210 | 4.28 | 1.78 | 0.1851 | 35.36× |
-| `outlier.nearest.5` | 1,024 | 0.5783 | 13.29 | 8.27 | — | 22.98× |
-| `flat.build` | 100,000 | 2283.92 | 54582.00 | 5551.50 | 13783.71 | 23.90× |
-| `flat.search.0.01` | 100,000 | 0.4297 | 0.5513 | 1.25 | 0.4723 | 1.28× |
-| `flat.search.0.5` | 100,000 | 109.32 | 133.43 | 23.09 | 149.73 | 1.22× |
-| `flat.batch.32.0.01` | 100,000 | 5.83 | 31.24 | — | 4.45 | 5.35× |
-| `flat.batch.1024.0.01` | 100,000 | 177.82 | 1193.52 | — | 258.70 | 6.71× |
-| `flat.batch.8.0.5` | 100,000 | 104.58 | 2368.12 | — | 232.14 | 22.64× |
-| `flat.nearest.1` | 100,000 | 0.6257 | 0.9526 | 1.78 | — | 1.52× |
-| `flat.nearest.5` | 100,000 | 0.8672 | 1.31 | 1.98 | — | 1.52× |
-| `flat.nearest.50` | 100,000 | 2.80 | 3.20 | 3.22 | — | 1.14× |
-| `flat.to_bytes` | 100,000 | 202.44 | 2348.12 | 50.41 | — | 11.60× |
-| `flat.from_bytes` | 100,000 | 668.15 | 37315.33 | — | — | 55.85× |
-| `mutable.load` | 100,000 | 12053.33 | 53819.04 | — | 25997.29 | 4.47× |
-| `mutable.search.0.01` | 100,000 | 0.4261 | 1.32 | — | 0.4735 | 3.09× |
-| `outlier.build` | 100,000 | 4160.75 | 20653.42 | 3004.21 | 13776.00 | 4.96× |
-| `outlier.search.0.01` | 100,000 | 0.4262 | 469.14 | 76.98 | 0.4842 | 1100.74× |
-| `outlier.nearest.5` | 100,000 | 1.20 | 2307.24 | 1294.14 | — | 1929.77× |
+| `flat.build` | 1,024 | 25.34 | 406.73 | 27.54 | 103.79 | 16.05× |
+| `flat.search.0.01` | 1,024 | 0.1335 | 0.1888 | 1.42 | 0.2199 | 1.41× |
+| `flat.search.0.5` | 1,024 | 1.71 | 2.05 | 1.91 | 2.38 | 1.20× |
+| `flat.batch.32.0.01` | 1,024 | 2.40 | 16.20 | — | 1.58 | 6.76× |
+| `flat.batch.1024.0.01` | 1,024 | 49.65 | 502.24 | — | 37.94 | 10.12× |
+| `flat.batch.8.0.5` | 1,024 | 4.15 | 38.21 | — | 4.51 | 9.20× |
+| `flat.nearest.1` | 1,024 | 0.3573 | 0.7173 | 1.81 | — | 2.01× |
+| `flat.nearest.5` | 1,024 | 0.5414 | 1.05 | 1.89 | — | 1.95× |
+| `flat.nearest.50` | 1,024 | 2.53 | 3.01 | 3.10 | — | 1.19× |
+| `flat.to_bytes` | 1,024 | 2.34 | 27.25 | 0.6439 | — | 11.64× |
+| `flat.from_bytes` | 1,024 | 6.91 | 216.77 | — | — | 31.39× |
+| `mutable.load` | 1,024 | 120.35 | 376.67 | — | 238.95 | 3.13× |
+| `mutable.search.0.01` | 1,024 | 0.1041 | 0.1522 | — | 0.2118 | 1.46× |
+| `outlier.build` | 1,024 | 51.51 | 247.70 | 26.13 | 104.80 | 4.81× |
+| `outlier.search.0.01` | 1,024 | 0.1388 | 5.04 | 2.13 | 0.2149 | 36.31× |
+| `outlier.nearest.5` | 1,024 | 0.7039 | 17.26 | 10.41 | — | 24.52× |
+| `geobuf.build` | 1,024 | 649.75 | 644.58 | — | — | 0.99× |
+| `geobuf.open` | 1,024 | 7.64 | 11.00 | — | — | 1.44× |
+| `geobuf.query.0.01` | 1,024 | 0.1061 | 2.03 | — | — | 19.18× |
+| `geobuf.query.0.1` | 1,024 | 0.3311 | 3.04 | — | — | 9.19× |
+| `geobuf.query.1.0` | 1,024 | 13.37 | 54.25 | — | — | 4.06× |
+| `flat.build` | 100,000 | 2540.92 | 67581.67 | 6628.38 | 17363.33 | 26.60× |
+| `flat.search.0.01` | 100,000 | 0.4733 | 0.6476 | 1.39 | 0.5527 | 1.37× |
+| `flat.search.0.5` | 100,000 | 121.82 | 150.80 | 26.64 | 190.33 | 1.24× |
+| `flat.batch.32.0.01` | 100,000 | 6.30 | 35.12 | — | 5.20 | 5.57× |
+| `flat.batch.1024.0.01` | 100,000 | 277.81 | 1703.42 | — | 260.02 | 6.13× |
+| `flat.batch.8.0.5` | 100,000 | 128.90 | 3176.12 | — | 306.23 | 24.64× |
+| `flat.nearest.1` | 100,000 | 0.7114 | 1.03 | 2.02 | — | 1.45× |
+| `flat.nearest.5` | 100,000 | 1.06 | 1.45 | 2.26 | — | 1.37× |
+| `flat.nearest.50` | 100,000 | 3.36 | 3.76 | 3.72 | — | 1.12× |
+| `flat.to_bytes` | 100,000 | 237.18 | 2648.71 | 64.87 | — | 11.17× |
+| `flat.from_bytes` | 100,000 | 773.46 | 39435.54 | — | — | 50.99× |
+| `mutable.load` | 100,000 | 16351.29 | 57050.58 | — | 32376.29 | 3.49× |
+| `mutable.search.0.01` | 100,000 | 0.4770 | 1.37 | — | 0.5369 | 2.86× |
+| `outlier.build` | 100,000 | 4684.75 | 21272.42 | 3496.58 | 16626.50 | 4.54× |
+| `outlier.search.0.01` | 100,000 | 0.4684 | 527.75 | 95.91 | 0.5505 | 1126.70× |
+| `outlier.nearest.5` | 100,000 | 1.31 | 2586.46 | 1718.67 | — | 1981.51× |
+| `geobuf.build` | 100,000 | 71064.96 | 63684.88 | — | — | 0.90× |
+| `geobuf.open` | 100,000 | 801.90 | 1190.08 | — | — | 1.48× |
+| `geobuf.query.0.01` | 100,000 | 0.3762 | 212.57 | — | — | 565.05× |
+| `geobuf.query.0.1` | 100,000 | 33.30 | 363.96 | — | — | 10.93× |
+| `geobuf.query.1.0` | 100,000 | 1762.42 | 9123.50 | — | — | 5.18× |
 
 <!-- benchmark:end -->

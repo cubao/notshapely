@@ -7,7 +7,6 @@
 #include <nanobind/stl/filesystem.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
-#include <nanobind/stl/set.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <operations.hpp>
@@ -828,7 +827,13 @@ NB_MODULE(_core, m)
         .def("decode_feature", &I::decode_feature)
         .def("decode_features", &I::decode_features)
         .def("decode_feature_of_id", &I::decode_feature_of_id)
-        .def("query", &I::query)
+        .def("query",
+             [](const I &index, std::array<double, 2> lo,
+                std::array<double, 2> hi) {
+                 nb::typed<nb::set, uint32_t> hits;
+                 index.visit(lo, hi, [&](uint32_t id) { hits.add(id); });
+                 return hits;
+             })
         .def_ro("ids", &I::ids)
         .def_ro("offsets", &I::offsets)
         .def_ro("num_features", &I::num_features)

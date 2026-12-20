@@ -151,6 +151,8 @@ The standalone `ns.Encoder(max_precision=10**6)` takes a decimal scale factor an
 
 `GeobufIndex.indexing_bytes(data)` and `indexing(data)` both return bytes. For spatial queries alone use `init(idx)`. For random access use `init(idx, data)`, which also stores a copy of the data in C++. Use `mmap_init` for files.
 
+Existing Geobuf `.idx` files still open with their matching `.pbf` files. To use [Hilbert ordering](docs/spatial-indexes.md#geobuf-indexes) on an older index, rebuild just the `.idx` file. Feature numbers and IDs stay the same.
+
 ## Spatial queries and indexes
 
 `contains_xy(poly, xy)` excludes the polygon boundary. `intersects_xy(poly, x, y)` includes it. Both accept NumPy coordinates and reuse polygon edges indexed by Y interval until the geometry changes or you call `destroy_prepared`.
@@ -187,7 +189,7 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make test` | Run the Python tests, including interoperability tests when their optional packages are present |
 | `make lint` or `make format` | Run pre-commit across the repository. Review automatic changes and rerun if it edits files |
 | `make benchmark` | Run the geometry and spatial query benchmarks locally |
-| `make benchmark_spatial` | Compare packed and mutable indexes with geoindex-rs and rstar-python |
+| `make benchmark_spatial` | Measure Geobuf indexes and compare rectangle trees with geoindex-rs and rstar-python |
 | `make benchmark_docs` | Run the comparison suites and regenerate the [benchmark reports](docs/benchmarks.md) |
 | `make benchmark_docs_check` | Check the reports against saved measurements without timing anything |
 | `make package` | Build the source distribution and wheel |

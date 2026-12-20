@@ -34,7 +34,7 @@ build-frontend = {name = "build", args = ["--exports", "whole_archive"]}
 test-requires = ["pytest"]
 test-command = """\
 python -m pytest -q --capture=sys -p no:cacheprovider \
-  "{project}/tests/test_core.py" "{project}/tests/test_extras.py" \
+  "{project}/tests/test_core.py" "{project}/tests/test_extras.py" "{project}/tests/test_geobuf_index.py" \
   "{project}/tests/test_typing.py" "{project}/tests/test_polyline.py" \
   "{project}/tests/test_coordinate_transforms.py" "{project}/tests/test_coordinate_updates.py"\
 """
