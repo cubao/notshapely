@@ -109,15 +109,22 @@ inline double length_xy(const Position &a, const Position &b)
 template <class F> void linear_parts(const Node &input, F fn)
 {
     auto &n = unbox(input);
-    if (auto p = std::get_if<Line>(&n.data))
-        fn(*p);
-    else if (auto p = std::get_if<Ring>(&n.data))
-        fn(*p);
-    else if (auto p = std::get_if<MultiLine>(&n.data)) {
+    auto single = [&](const Node &v) {
+        if (auto p = std::get_if<Line>(&v.data))
+            fn(*p, v.xyz);
+        else if (auto p = std::get_if<Ring>(&v.data))
+            fn(*p, v.xyz);
+        else
+            throw std::invalid_argument("Expected linear geometry");
+    };
+    if (auto p = std::get_if<MultiLine>(&n.data)) {
         for (auto &line : *p)
-            fn(line);
+            fn(line, n.xyz);
+    } else if (auto parts = std::get_if<Node::Children>(&n.data)) {
+        for (auto &part : *parts)
+            single(part);
     } else
-        throw std::invalid_argument("Expected linear geometry");
+        single(n);
 }
 namespace op
 {
@@ -154,17 +161,29 @@ inline Node line_interpolate_point(const Node &input, double d, bool normalized)
                        ? &op::line_offsets(v, *line)
                        : nullptr;
     double len = offsets ? offsets->back() : length(v);
+    if (!line) {
+        if (auto parts = std::get_if<MultiLine>(&v.data);
+            parts && !parts->empty() && parts->front().empty())
+            return op::output(Kind::Point);
+        if (auto parts = std::get_if<Node::Children>(&v.data);
+            parts && !parts->empty() && op::single_line(parts->front()) &&
+            is_empty(parts->front()))
+            return op::output(Kind::Point);
+    }
     if (normalized)
         d *= len;
     if (d < 0)
         d += len;
-    d = std::clamp(d, 0., len);
-    if (offsets && std::isfinite(len)) {
-        auto &s = *offsets;
-        if (d <= 0 || len == 0)
+    // Keep the endpoint's own Z even when the final XY segment has zero length.
+    if (line && !line->empty()) {
+        if (d <= 0)
             return make_node(line->front(), v.xyz);
         if (d >= len)
             return make_node(line->back(), v.xyz);
+    }
+    d = std::clamp(d, 0., len);
+    if (offsets && std::isfinite(len)) {
+        auto &s = *offsets;
         size_t i = std::lower_bound(s.begin() + 1, s.end(), d) - s.begin();
         if (d == s[i])
             return make_node((*line)[i], v.xyz);
@@ -173,20 +192,20 @@ inline Node line_interpolate_point(const Node &input, double d, bool normalized)
     }
     auto out = op::output(Kind::Point);
     bool done = false;
-    linear_parts(v, [&](auto &l) {
+    linear_parts(v, [&](auto &l, bool z) {
         if (l.empty() || done)
             return;
         for (size_t i = 1; i < l.size(); ++i) {
             double seg = segment_length(l[i - 1], l[i]);
             if (d <= seg) {
                 out = make_node(
-                    interpolate_xy(l[i - 1], l[i], seg ? d / seg : 0), v.xyz);
+                    interpolate_xy(l[i - 1], l[i], seg ? d / seg : 0), z);
                 done = true;
                 return;
             }
             d -= seg;
         }
-        out = make_node(l.back(), v.xyz);
+        out = make_node(l.back(), z);
     });
     return out;
 }
@@ -242,13 +261,15 @@ inline double line_locate_point(const Node &input, const Node &point,
     if (line)
         scan(*line);
     else
-        linear_parts(v, scan);
+        linear_parts(v, [&](const op::Path &l, bool) { scan(l); });
     if (indexable)
         geometry_cache(v).length = offset;
     return normalized && offset ? where / offset : where;
 }
 inline Node segmentize(const Node &n, double max_length)
 {
+    if (std::isnan(max_length))
+        return missing();
     if (!(max_length > 0))
         throw std::invalid_argument("Expected positive segment length");
     return transform_node(n, [&](Node &v) {
@@ -258,17 +279,24 @@ inline Node segmentize(const Node &n, double max_length)
                     if (line.empty())
                         return;
                     std::decay_t<decltype(line)> out;
+                    out.reserve(line.size());
                     out.push_back(line.front());
                     for (size_t i = 1; i < line.size(); ++i) {
                         auto &a = line[i - 1];
                         auto &b = line[i];
-                        double parts = std::ceil(length_xy(a, b) / max_length);
+                        if (a.x == b.x && a.y == b.y)
+                            continue;
+                        double parts =
+                            std::ceil(segment_length(a, b) / max_length);
                         if (parts > std::numeric_limits<int>::max())
                             throw std::length_error("Too many vertices");
                         for (int j = 1; j < parts; ++j)
                             out.push_back(interpolate_xy(a, b, j / parts));
                         out.push_back(b);
                     }
+                    if (line.size() > 1 && out.size() == 1)
+                        throw std::invalid_argument(
+                            "Expected two distinct points");
                     line = std::move(out);
                 });
             },
@@ -277,6 +305,8 @@ inline Node segmentize(const Node &n, double max_length)
 }
 inline Node remove_repeated_points(const Node &n, double tol)
 {
+    if (std::isnan(tol))
+        return missing();
     return transform_node(n, [&](Node &v) {
         std::visit(
             [&](auto &x) {
@@ -289,6 +319,9 @@ inline Node remove_repeated_points(const Node &n, double tol)
                             line[k++] = line[i];
                     if (k == 1)
                         line[k++] = line.back();
+                    else if (line[k - 1].x != line.back().x ||
+                             line[k - 1].y != line.back().y)
+                        line[k - 1] = line.back();
                     line.resize(k);
                 });
             },
@@ -297,6 +330,8 @@ inline Node remove_repeated_points(const Node &n, double tol)
 }
 inline Node simplify(const Node &n, double tol, bool preserve)
 {
+    if (std::isnan(tol))
+        return missing();
     if (tol < 0)
         throw std::invalid_argument("Negative tolerance");
     auto out = transform_node(n, [&](Node &v) {

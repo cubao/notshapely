@@ -183,8 +183,59 @@ struct Operand
         return &node(v);
     }
 };
-// Unary and binary numeric kernels write into the final array. Python scalar
-// and object-valued calls keep their existing conversion rules.
+template <class T> nb::object new_geometry(nb::handle type, Node &&value)
+{
+    auto obj = nb::inst_alloc(type);
+    new (nb::inst_ptr<T>(obj)) T(std::move(value));
+    nb::inst_mark_ready(obj);
+    return obj;
+}
+// Materialize independent Python values directly in a fresh object array.
+// This also avoids building a second C++ snapshot for STRtree.geometries.
+template <class F> nb::object geometry_array(nb::handle np, size_t count, F get)
+{
+    auto out = np.attr("empty")(count, "object");
+    ObjectBuffer result(out, true);
+    auto point = nb::type<ns::Point>();
+    auto line = nb::type<ns::LineString>();
+    for (size_t i = 0; i < count; ++i) {
+        signal_check(i);
+        Node value = get(i);
+        if (value.kind == Kind::Point && !value.fields.is_null())
+            result.set(i, new_geometry<ns::Point>(point, std::move(value)));
+        else if (value.kind == Kind::LineString && !value.fields.is_null())
+            result.set(i, new_geometry<ns::LineString>(line, std::move(value)));
+        else
+            result.set(i, wrap(std::move(value)));
+    }
+    return out;
+}
+
+template <class F> nb::object geometry_apply(nb::handle layout, F fn)
+{
+    nb::object dims = layout.attr("shape");
+    if (!nb::len(dims))
+        return wrap(fn(0));
+    auto result =
+        geometry_array(numpy(), nb::cast<size_t>(layout.attr("size")), fn);
+    return nb::len(dims) == 1 ? result : result.attr("reshape")(dims);
+}
+
+template <class F> nb::object map_geometry(nb::handle x, F fn)
+{
+    if (x.is_none())
+        return nb::none();
+    if (nb::isinstance<GeoJSON>(x))
+        return wrap(fn(node(x)));
+    auto a = objects(x);
+    Operand values(a);
+    return geometry_apply(a, [&](size_t i) {
+        auto p = values.get(i);
+        return p ? fn(*p) : missing();
+    });
+}
+
+// Unary and binary numeric kernels write into the final array.
 template <class T, class F> nb::object numeric_apply(nb::handle layout, F fn)
 {
     constexpr bool bounds = std::is_same_v<T, std::array<double, 4>>;
@@ -214,6 +265,8 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
         name,
         [f, key = std::string(name)](nb::object x) {
             using T = decltype(f(std::declval<const Node &>()));
+            if constexpr (std::is_same_v<T, Node>)
+                return map_geometry(x, f);
             if (x.is_none())
                 return absent<T>(key);
             if (nb::isinstance<GeoJSON>(x))
@@ -274,49 +327,85 @@ nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
     auto limits = t.attr("ravel")();
     return apply_limit([&](size_t i) { return nb::cast<double>(limits[i]); });
 }
+// Broadcast a numeric parameter against geometries. Avoid expanding a
+// fixed geometry or a scalar parameter into an array of repeated values.
+template <class F> nb::object parameter(nb::handle x, nb::handle value, F fn)
+{
+    double scalar;
+    if (scalar_limit(value, scalar))
+        return map_geometry(x, [&](const Node &n) { return fn(n, scalar); });
+
+    auto np = numpy();
+    bool fixed = nb::isinstance<GeoJSON>(x);
+    auto a = fixed ? nb::borrow<nb::object>(x) : objects(x);
+    auto t = np.attr("asarray")(value, "float64");
+    if (!fixed) {
+        auto pair = np.attr("broadcast_arrays")(a, t);
+        a = pair[0];
+        t = pair[1];
+    }
+    Operand values(a);
+    using Numbers =
+        nb::ndarray<nb::numpy, const double, nb::c_contig, nb::device::cpu>;
+    Numbers data;
+    if (!nb::try_cast(t, data, false) ||
+        uintptr_t(data.data()) % alignof(double))
+        data = nb::cast<Numbers>(np.attr("require")(t, "float64", "CA"));
+    return geometry_apply(t, [&](size_t i) {
+        auto p = values.get(i);
+        return p ? fn(*p, data.data()[i]) : missing();
+    });
+}
+
+template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
+{
+    using T = decltype(fn(std::declval<const Node &>(),
+                          std::declval<const Node &>()));
+    bool left = nb::isinstance<GeoJSON>(x), right = nb::isinstance<GeoJSON>(y);
+    if (left && right)
+        return result(fn(node(x), node(y)));
+    auto a = left ? x : objects(x);
+    auto b = right ? y : objects(y);
+    if (!left && !right) {
+        auto pair = numpy().attr("broadcast_arrays")(a, b);
+        a = pair[0];
+        b = pair[1];
+    }
+    auto &layout = left ? b : a;
+    Operand lhs(a), rhs(b);
+    if constexpr (std::is_same_v<T, Node>) {
+        return geometry_apply(layout, [&](size_t i) {
+            auto p = lhs.get(i), q = rhs.get(i);
+            return p && q ? fn(*p, *q) : missing();
+        });
+    } else if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, double>) {
+        auto at = [&](size_t i) {
+            auto p = lhs.get(i), q = rhs.get(i);
+            return p && q ? fn(*p, *q) : std::numeric_limits<T>::quiet_NaN();
+        };
+        if (!nb::cast<int>(layout.attr("ndim")))
+            return nb::cast(at(0));
+        return numeric_apply<T>(layout, at);
+    } else {
+        return apply<T>(layout, [&](size_t i) {
+            auto p = lhs.get(i), q = rhs.get(i);
+            return p && q ? result(fn(*p, *q)) : nb::none();
+        });
+    }
+}
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
     m.def(
-        name,
-        [f, key = std::string(name)](nb::object x, nb::object y) {
-            using T = decltype(f(std::declval<const Node &>(),
-                                 std::declval<const Node &>()));
-            bool left = nb::isinstance<GeoJSON>(x),
-                 right = nb::isinstance<GeoJSON>(y);
-            auto a = left ? x : objects(x);
-            auto b = right ? y : objects(y);
-            if (!left && !right) {
-                auto pair = numpy().attr("broadcast_arrays")(a, b);
-                a = pair[0];
-                b = pair[1];
-            }
-            if (left && right)
-                return result(f(node(x), node(y)));
-            auto &layout = left ? b : a;
-            if constexpr (std::is_same_v<T, bool> ||
-                          std::is_same_v<T, double>) {
-                if (nb::cast<int>(layout.attr("ndim")) > 0) {
-                    Operand lhs(a), rhs(b);
-                    return numeric_apply<T>(layout, [&](size_t i) {
-                        auto p = lhs.get(i), q = rhs.get(i);
-                        return p && q ? f(*p, *q)
-                                      : std::numeric_limits<T>::quiet_NaN();
-                    });
-                }
-            }
-            if (left || right) {
-                auto pair =
-                    numpy().attr("broadcast_arrays")(objects(x), objects(y));
-                a = pair[0];
-                b = pair[1];
-            }
-            auto af = a.attr("ravel")(), bf = b.attr("ravel")();
-            return apply<T>(a, [&](size_t i) {
-                nb::object u = af[i], v = bf[i];
-                return u.is_none() || v.is_none() ? absent<T>(key)
-                                                  : result(f(node(u), node(v)));
-            });
-        },
+        name, [f](nb::object x, nb::object y) { return binary_apply(x, y, f); },
         "a"_a.none(), "b"_a.none());
+}
+
+// Copy only after calculation so an output view can alias either input.
+inline nb::object write_output(nb::object value, nb::object out)
+{
+    if (out.is_none())
+        return value;
+    numpy().attr("copyto")(out, value);
+    return out;
 }
 } // namespace batch

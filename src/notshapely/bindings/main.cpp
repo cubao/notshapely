@@ -545,10 +545,11 @@ NB_MODULE(_core, m)
     binary_op("shortest_line", ns::shortest_line);
     m.def(
         "line_merge",
-        [](const GeoJSON &g, bool directed) {
-            return wrap(ns::line_merge(g.node, directed));
+        [](nb::object g, bool directed) {
+            return batch::map_geometry(
+                g, [&](const Node &n) { return ns::line_merge(n, directed); });
         },
-        "line"_a, "directed"_a = false);
+        "line"_a.none(), "directed"_a = false);
 
     batch::unary(m, "get_precision", ns::get_precision);
     batch::unary(m, "normalize", ns::normalize);
@@ -676,21 +677,9 @@ NB_MODULE(_core, m)
             throw nb::value_error("Unknown buffer style");
         };
         int c = style(cap, true), j = style(join, false);
-        auto run = [&](nb::handle g, double d) -> nb::object {
-            if (g.is_none())
-                return nb::none();
-            return wrap(ns::buffer(batch::node(g), d, q, c, j, limit, single));
-        };
-        double d;
-        if ((obj.is_none() || nb::isinstance<GeoJSON>(obj)) &&
-            nb::try_cast(dist, d))
-            return run(obj, d);
-        auto pair =
-            batch::numpy().attr("broadcast_arrays")(batch::objects(obj), dist);
-        nb::object a = pair[0], b = pair[1];
-        auto gs = a.attr("ravel")(), ds = b.attr("ravel")();
-        return batch::apply<Node>(
-            a, [&](size_t i) { return run(gs[i], nb::cast<double>(ds[i])); });
+        return batch::parameter(obj, dist, [&](const Node &n, double d) {
+            return ns::buffer(n, d, q, c, j, limit, single);
+        });
     };
     m.def("buffer", buf, "geometry"_a.none(), "distance"_a, "quad_segs"_a = 8,
           "cap_style"_a = "round", "join_style"_a = "round",
@@ -698,37 +687,57 @@ NB_MODULE(_core, m)
     base.def("buffer", buf, "distance"_a, "quad_segs"_a = 16,
              "cap_style"_a = "round", "join_style"_a = "round",
              "mitre_limit"_a = 5., "single_sided"_a = false);
-    auto interp = [](const GeoJSON &a, double d, bool norm) {
-        return wrap(ns::line_interpolate_point(a.node, d, norm));
+    auto interp = [](nb::object a, nb::object d, bool norm, nb::object out) {
+        auto points =
+            batch::parameter(a, d, [&](const Node &line, double dist) {
+                return ns::line_interpolate_point(line, dist, norm);
+            });
+        return batch::write_output(std::move(points), out);
     };
     auto locate = [](const GeoJSON &a, const GeoJSON &b, bool norm) {
         return ns::line_locate_point(a.node, b.node, norm);
     };
-    m.def("line_interpolate_point", interp, "line"_a, "distance"_a,
-          "normalized"_a = false);
+    auto locate_batch = [](nb::object a, nb::object b, bool norm,
+                           nb::object out) {
+        auto distances =
+            batch::binary_apply(a, b, [&](const Node &line, const Node &point) {
+                return ns::line_locate_point(line, point, norm);
+            });
+        return batch::write_output(std::move(distances), out);
+    };
+    m.def("line_interpolate_point", interp, "line"_a.none(), "distance"_a,
+          "normalized"_a = false, nb::kw_only(), "out"_a = nb::none());
     m.def("line_locate_point", locate, "line"_a, "other"_a,
           "normalized"_a = false);
+    m.def("line_locate_point", locate_batch, "line"_a.none(), "other"_a.none(),
+          "normalized"_a = false, nb::kw_only(), "out"_a = nb::none());
     for (auto k : {"interpolate", "line_interpolate_point"})
-        base.def(k, interp, "distance"_a, "normalized"_a = false);
-    for (auto k : {"project", "line_locate_point"})
+        base.def(k, interp, "distance"_a, "normalized"_a = false, nb::kw_only(),
+                 "out"_a = nb::none());
+    for (auto k : {"project", "line_locate_point"}) {
         base.def(k, locate, "other"_a, "normalized"_a = false);
-    auto densify = [](const GeoJSON &a, double d) {
-        return wrap(ns::segmentize(a.node, d));
+        base.def(k, locate_batch, "other"_a.none(), "normalized"_a = false,
+                 nb::kw_only(), "out"_a = nb::none());
+    }
+    auto densify = [](nb::object a, nb::object d) {
+        return batch::parameter(a, d, ns::segmentize);
     };
-    base.def("segmentize", densify);
-    m.def("segmentize", densify, "geometry"_a, "max_segment_length"_a);
-    auto simp = [](const GeoJSON &a, double t, bool preserve) {
-        return wrap(ns::simplify(a.node, t, preserve));
+    base.def("segmentize", densify, "max_segment_length"_a);
+    m.def("segmentize", densify, "geometry"_a.none(), "max_segment_length"_a);
+    auto simp = [](nb::object a, nb::object t, bool preserve) {
+        return batch::parameter(a, t, [&](const Node &n, double tol) {
+            return ns::simplify(n, tol, preserve);
+        });
     };
     base.def("simplify", simp, "tolerance"_a, "preserve_topology"_a = true);
-    m.def("simplify", simp, "geometry"_a, "tolerance"_a,
+    m.def("simplify", simp, "geometry"_a.none(), "tolerance"_a,
           "preserve_topology"_a = true);
     m.def(
         "remove_repeated_points",
-        [](const GeoJSON &g, double t) {
-            return wrap(ns::remove_repeated_points(g.node, t));
+        [](nb::object g, nb::object t) {
+            return batch::parameter(g, t, ns::remove_repeated_points);
         },
-        "geometry"_a, "tolerance"_a = 0.);
+        "geometry"_a.none(), "tolerance"_a = 0.);
     batch::unary(m, "point_on_surface", ns::point_on_surface);
     for (auto k : {"representative_point", "point_on_surface"})
         base.def(k, [](const GeoJSON &g) {

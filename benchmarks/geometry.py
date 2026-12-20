@@ -112,6 +112,42 @@ def compare_batch():
     record("from_geobuf", len(sites), measure(lambda: feature.from_geobuf(data), 50))
 
 
+def linear_arrays(size):
+    x = np.arange(size, dtype=float)
+    path = sh.to_wkt(
+        sh.LineString(np.column_stack([x, np.sin(x / 20)])), rounding_precision=-1
+    )
+    distances = np.linspace(0, size - 1, 128)
+    queries = sh.to_wkt(
+        sh.points(distances, np.cos(distances / 20)), rounding_precision=-1
+    )
+    line, ref = ns.from_wkt(path), sh.from_wkt(path)
+    points, targets = ns.from_wkt(queries), sh.from_wkt(queries)
+    np.testing.assert_allclose(
+        ns.line_locate_point(line, points),
+        sh.line_locate_point(ref, targets),
+        atol=1e-10,
+    )
+    np.testing.assert_allclose(
+        ns.get_coordinates(ns.line_interpolate_point(line, distances)),
+        sh.get_coordinates(sh.line_interpolate_point(ref, distances)),
+        atol=1e-10,
+    )
+    for lib, route, probes in [(ns, line, points), (sh, ref, targets)]:
+        record(
+            "line_locate_point.128",
+            size,
+            measure(lambda: lib.line_locate_point(route, probes), 5),
+            lib,
+        )
+        record(
+            "line_interpolate_point.128",
+            size,
+            measure(lambda: lib.line_interpolate_point(route, distances), 5),
+            lib,
+        )
+
+
 def polygon_distances(size):
     # Twice as many outer edges as hole edges. Use separate WKT decoders
     # and include inside, boundary, hole, and exterior probes in one batch.
@@ -194,5 +230,6 @@ if __name__ == "__main__":
         polygon_distances(size)
     for size in (8, 4096):
         compare_constructors(size)
+    linear_arrays(1024)
     compare_batch()
     compare_frames()

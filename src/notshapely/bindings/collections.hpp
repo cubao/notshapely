@@ -92,33 +92,6 @@ inline nb::object assign_coords(nb::object x, nb::object coords)
     }
     return out;
 }
-template <class T> nb::object new_geometry(nb::handle type, Node &&value)
-{
-    auto obj = nb::inst_alloc(type);
-    new (nb::inst_ptr<T>(obj)) T(std::move(value));
-    nb::inst_mark_ready(obj);
-    return obj;
-}
-// Materialize independent Python values directly in a fresh object array.
-// This also avoids building a second C++ snapshot for STRtree.geometries.
-template <class F> nb::object geometry_array(nb::handle np, size_t count, F get)
-{
-    auto out = np.attr("empty")(count, "object");
-    batch::ObjectBuffer result(out, true);
-    auto point = nb::type<ns::Point>();
-    auto line = nb::type<ns::LineString>();
-    for (size_t i = 0; i < count; ++i) {
-        batch::signal_check(i);
-        Node value = get(i);
-        if (value.kind == Kind::Point && !value.fields.is_null())
-            result.set(i, new_geometry<ns::Point>(point, std::move(value)));
-        else if (value.kind == Kind::LineString && !value.fields.is_null())
-            result.set(i, new_geometry<ns::LineString>(line, std::move(value)));
-        else
-            result.set(i, wrap(std::move(value)));
-    }
-    return out;
-}
 // Retain the sequence path for subclasses (e.g. masked arrays), object
 // arrays containing geometries and non-numeric values.
 using CoordinateBuffer =
@@ -189,10 +162,10 @@ inline nb::object coordinate_array(nb::handle input, const CoordinateBuffer &a,
         size_t size = 1;
         for (auto n : shape)
             size *= n;
-        auto out = geometry_array(np, size, make);
+        auto out = batch::geometry_array(np, size, make);
         return shape.size() == 1 ? out : out.attr("reshape")(nb::cast(shape));
     }
-    auto out = geometry_array(np, a.size() / dim, [&](size_t i) {
+    auto out = batch::geometry_array(np, a.size() / dim, [&](size_t i) {
         auto p = a.data() + dim * i;
         if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
             (dim == 3 && !std::isfinite(p[2])))

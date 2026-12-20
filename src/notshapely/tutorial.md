@@ -200,6 +200,29 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 - For polygons, `contains_xy` excludes the boundary and `intersects_xy` includes it. Repeated queries reuse cached edges. Call `prepare` to warm caches, `is_prepared` to inspect them and `destroy_prepared` to clear them. The implementation differs from GEOS.
 - `None` is missing and `ns.Point()` is empty. Check them with `is_missing` and `is_empty` respectively. Reading coordinates from an empty point raises `ValueError`. Invalid WKT or WKB raises by default. Pass `on_invalid="ignore"` to get `None`.
 
+### Interpolation and projection
+
+Pass an array of distances to sample a route. Project the resulting points back to distances along the line. Set `normalized=True` to work in fractions of total length. Negative distances count from the end.
+
+```python
+import numpy as np
+import notshapely as ns
+
+arr = np.array([[0, 0], [3, 4], [6, 4]])
+route = ns.Feature(ns.LineString(arr), {"name": "trail"})
+samples = route.interpolate([0, 5, -1])
+np.testing.assert_allclose(ns.get_coordinates(samples), [[0, 0], [3, 4], [5, 4]])
+offsets = np.empty(3)
+ns.line_locate_point(route, samples, out=offsets)
+np.testing.assert_allclose(offsets, [0, 5, 7])
+
+routes = ns.linestrings(np.stack([arr, arr + [10, 0]]))
+result = ns.line_interpolate_point(routes[:, None], [0, 0.5, 1], normalized=True)
+assert result.shape == (2, 3)
+```
+
+Both operations broadcast over arrays and accept a NumPy `out` array. Use object dtype for points and float64 for distances. For missing inputs interpolation returns `None` and projection returns NaN. `segmentize`, `simplify` and `remove_repeated_points` also broadcast numeric parameters across geometries. To subdivide by XY distance on a geometry use `segmentize`. For XYZ distances on a coordinate array use `extras.densify_polyline`.
+
 ### Local coordinates and GCJ-02
 
 The four functions below in `notshapely.extras` accept a vector or an array of shape `(..., 2)` or `(..., 3)` in XY or XYZ order. They return a new float64 array of the same shape. With a Geometry, Feature or FeatureCollection, functions return a transformed copy and methods modify the object and return `self`.

@@ -105,9 +105,9 @@ inline std::vector<Node> components(const Node &input, int mode, bool include_z)
     } else {
         if (get_type_id(n) != 1 && get_type_id(n) != 2)
             throw std::invalid_argument("Expected LineString or LinearRing");
-        linear_parts(n, [&](auto &line) {
+        linear_parts(n, [&](auto &line, bool z) {
             for (size_t i = 1; i < line.size(); ++i) {
-                auto v = make_node(Line{line[i - 1], line[i]}, n.xyz);
+                auto v = make_node(Line{line[i - 1], line[i]}, z);
                 out.push_back(include_z ? std::move(v) : force_2d(v));
             }
         });
