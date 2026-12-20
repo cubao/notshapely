@@ -12,12 +12,12 @@ python3 -m notshapely
 python3 -m notshapely > tutorial.md
 ```
 
-Each Python example runs independently. Start by reading a rectangle from WKT, testing an interior point and a boundary point, and intersecting two regions.
+Each Python example runs independently. Start by constructing a rectangle from its corners, testing an interior point and a boundary point, and intersecting two regions.
 
 ```python
 import notshapely as ns
 
-region = ns.from_wkt("POLYGON ((0 0, 4 0, 4 3, 0 3, 0 0))")
+region = ns.Polygon([(0, 0), (4, 0), (4, 3), (0, 3)])
 assert region.area == ns.area(region) == 12
 assert region.contains(ns.Point(1, 1))
 edge = ns.Point(0, 1)
@@ -67,6 +67,58 @@ assert new.interpolate(5).equals(ns.Point(3, 4))
 Compare geometry types, empty values and topology first. Then compare coordinates and measurements with tolerances appropriate to the data. Ring start positions, winding, component order and the order of equidistant matches can differ. Use `equals` for topology or `equals_exact(a, b, tolerance=1e-8, normalize=True)` for normalized coordinate structure. Check Z, SRID and application properties separately. Equivalent shapes can have different WKT strings.
 
 ## 3. Geometries, features and properties
+
+### Constructing geometries from arrays
+
+Use a row of two or three numbers for one point and an N×2 or N×3 array for a sequence. Choose a geometry type explicitly, then pass the geometry and optional properties to `Feature`. Geometry constructors copy coordinates, so the input can be reused or modified immediately.
+
+```python
+import numpy as np
+import notshapely as ns
+
+arr = np.array([[0, 0, 10], [3, 4, 20], [6, 4, 30]], dtype=float)
+start = ns.Point(arr[0])
+route = ns.Feature(ns.LineString(arr), {"name": "trail"}).id(42)
+assert start.z == 10 and route.length == 8  # Length uses XY.
+np.testing.assert_array_equal(route.as_numpy(), arr)
+arr[:, 2] += 5
+assert route.geometry().coords[0] == (0, 0, 10)
+route.set_coordinates(arr)
+assert route.geometry().coords[0] == (0, 0, 15)
+```
+
+Pass one array for the outer ring and a sequence of arrays for the holes. The rings may have different vertex counts. `Polygon` closes open rings.
+
+```python
+import numpy as np
+import notshapely as ns
+
+shell = np.array([[0, 0], [6, 0], [6, 4], [0, 4]])
+hole = np.array([[1, 1], [1, 3], [3, 3], [3, 1]])
+lot = ns.Polygon(shell, holes=[hole])
+assert lot.area == 20
+assert not lot.contains(ns.Point(2, 2))
+lots = ns.FeatureCollection([ns.Feature(lot, {"zone": "A"}).id(7)])
+assert lots[0].geometry().equals(lot)
+```
+
+Use the lowercase factories for independent geometries. For example, `ns.points(arr)` returns one Point per row and `ns.MultiPoint(arr)` groups the same rows into one geometry. With equal vertex counts, stack the inputs on a new axis. For different counts use a list of geometries or `from_ragged_array`.
+
+```python
+import numpy as np
+import notshapely as ns
+
+xy = np.array([[0, 0], [3, 0], [3, 4]])
+batch = np.stack([xy, xy + [10, 0]])  # (2 paths, 3 vertices, 2 ordinates)
+assert ns.points(batch).shape == (2, 3)
+lines = ns.linestrings(batch)
+np.testing.assert_allclose(ns.length(lines), [7, 7])
+np.testing.assert_allclose(ns.area(ns.polygons(batch)), [6, 6])
+features = ns.FeatureCollection([ns.Feature(line).id(i) for i, line in enumerate(lines)])
+assert features[1].geometry().bounds == (10, 0, 13, 4)
+```
+
+### Working with features
 
 A Geometry holds a shape. A Feature adds an ID and ordered properties. A FeatureCollection holds a sequence of features. Geometry operations extract a feature's shape and return results without the original properties. To keep properties, write the result back to the feature or create a new Feature with a copy of the properties.
 
@@ -148,9 +200,32 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 - For polygons, `contains_xy` excludes the boundary and `intersects_xy` includes it. Repeated queries reuse cached edges. Call `prepare` to warm caches, `is_prepared` to inspect them and `destroy_prepared` to clear them. The implementation differs from GEOS.
 - `None` is missing and `ns.Point()` is empty. Check them with `is_missing` and `is_empty` respectively. Reading coordinates from an empty point raises `ValueError`. Invalid WKT or WKB raises by default. Pass `on_invalid="ignore"` to get `None`.
 
+### Interpolation and projection
+
+Pass an array of distances to sample a route. Project the resulting points back to distances along the line. Set `normalized=True` to work in fractions of total length. Negative distances count from the end.
+
+```python
+import numpy as np
+import notshapely as ns
+
+arr = np.array([[0, 0], [3, 4], [6, 4]])
+route = ns.Feature(ns.LineString(arr), {"name": "trail"})
+samples = route.interpolate([0, 5, -1])
+np.testing.assert_allclose(ns.get_coordinates(samples), [[0, 0], [3, 4], [5, 4]])
+offsets = np.empty(3)
+ns.line_locate_point(route, samples, out=offsets)
+np.testing.assert_allclose(offsets, [0, 5, 7])
+
+routes = ns.linestrings(np.stack([arr, arr + [10, 0]]))
+result = ns.line_interpolate_point(routes[:, None], [0, 0.5, 1], normalized=True)
+assert result.shape == (2, 3)
+```
+
+Both operations broadcast over arrays and accept a NumPy `out` array. Use object dtype for points and float64 for distances. For missing inputs interpolation returns `None` and projection returns NaN. `segmentize`, `simplify` and `remove_repeated_points` also broadcast numeric parameters across geometries. To subdivide by XY distance on a geometry use `segmentize`. For XYZ distances on a coordinate array use `extras.densify_polyline`.
+
 ### Local coordinates and GCJ-02
 
-The four functions in `notshapely.extras` accept a vector or an array of shape `(..., 2)` or `(..., 3)` in XY or XYZ order. They return a new float64 array of the same shape. With a Geometry, Feature or FeatureCollection, functions return a transformed copy and methods modify the object and return `self`.
+The four functions below in `notshapely.extras` accept a vector or an array of shape `(..., 2)` or `(..., 3)` in XY or XYZ order. They return a new float64 array of the same shape. With a Geometry, Feature or FeatureCollection, functions return a transformed copy and methods modify the object and return `self`.
 
 ```python
 import numpy as np
@@ -179,6 +254,48 @@ np.testing.assert_allclose(gcj.gcj02_to_wgs84().as_numpy(), route.as_numpy(),
 - `enu2lla_cheap(enus, anchor_lla)` reverses the conversion using the same anchor. Supply a nonempty Point or a two- or three-component vector. Missing anchor height defaults to zero. Two-dimensional inputs stay two-dimensional. This local approximation ignores changes in curvature and does not wrap across the antimeridian. Anchor latitude must lie strictly between the poles.
 - `wgs84_to_gcj02` and `gcj02_to_wgs84` also accept separate `lng, lat` arguments and return a pair. They preserve Z and apply the approximation to **every point without a regional filter**. The inverse uses iteration. Round-trip error measures numerical consistency of the formula. The model is undefined at the poles, and the inverse can have multiple solutions near them.
 - Transformations retain geometry structure, component dimensions, IDs, properties and foreign members. Update SRIDs, coordinates stored in properties and user-provided `bbox` values separately. New coordinates invalidate internal geometry caches. Existing snapshots and indexes keep the old data. Non-finite values, invalid anchors and failure to converge raise `ValueError` and leave the object unchanged.
+
+### Point hulls and polyline densification
+
+The array functions in `notshapely.extras` work on rows of coordinates. The Shapely-style `ns.convex_hull(geometry)` and `ns.concave_hull(geometry, ratio=...)` continue to return geometries.
+
+```python
+import numpy as np
+from notshapely import extras
+
+points = np.array([[0, 0, 7], [3, 0, 1], [3, 3, 5], [0, 3, 3], [1, 0.2, 9]])
+outer = extras.convex_hull_indexes(points)
+inner = extras.concave_hull_indexes(points, convex_hull_indexes=outer)
+np.testing.assert_array_equal(extras.concave_hull(points), points[inner])
+line = extras.densify_polyline([[0, 0, 0], [3, 4, 12]], max_gap=3)
+assert len(line) == 6
+```
+
+- `convex_hull` and `concave_hull` use XY to select rows, retaining extra columns and the input NumPy dtype. Lists and tuples give a list of original rows. The `_indexes` variants return a one-dimensional int32 array. The boundary omits the repeated closing vertex. A single unique XY gives one row and a collinear cloud gives its endpoints by default.
+- `convex_hull` starts at the smallest (X, Y) pair and proceeds clockwise. Use `include_colinear=True` to retain points along edges or `order_only=True` to sort all rows clockwise around the lowest (Y, X) point.
+- `concave_hull` refines convex edges using Concaveman. Lower `concavity` values add detail (default 2). Infinity keeps the convex hull. Edges shorter than `length_threshold` stop subdividing (default 0). For longitude and latitude use `is_wgs84=True` to measure in metres with the first point as the local origin. The output retains the original coordinates. `wgs84_to_east_north` returns the projected XY coordinates.
+- `densify_polyline(polyline, max_gap)` divides each segment into equal parts using Euclidean distance in all two or three columns. It collapses consecutive identical points. A nonpositive gap returns an unchanged float64 copy.
+
+### 3D coordinate frames
+
+Pass N×3 arrays to `lla2ecef`, `ecef2lla`, `lla2enu`, `enu2lla`, `ecef2enu` and `enu2ecef`. LLA rows hold longitude and latitude in degrees followed by ellipsoidal height in metres. ECEF and ENU use metres. The first two functions also take three separate numbers and return one vector.
+
+```python
+import numpy as np
+from notshapely import extras as tf
+
+lla = np.array([[121.5, 31.2, 14.2], [121.505, 31.223, 84.5]])
+enu = tf.lla2enu(lla, cheap_ruler=False)
+xyz = tf.enu2ecef(enu, anchor_lla=lla[0])
+np.testing.assert_allclose(tf.ecef2lla(xyz), lla, rtol=0, atol=1e-8)
+T = tf.T_ecef_enu(lla[0])
+tf.apply_transform_inplace(T, enu)
+np.testing.assert_allclose(enu, xyz, rtol=0, atol=1e-8)
+```
+
+The first input point sets the origin when converting to ENU unless you pass `anchor_lla=`. Converting from ENU requires the same anchor. LLA ↔ ENU defaults to fixed scales from `cheap_ruler_k(latitude)`. Pass `cheap_ruler=False` for a 3D tangent frame through ECEF. ECEF ↔ ENU uses the tangent frame by default.
+
+`R_ecef_enu(lon, lat)` rotates ENU vectors into ECEF. `T_ecef_enu(lon, lat, alt)` adds the anchor translation. `apply_transform(T, coords)` returns a new array. The in-place version requires a writable, aligned, C-contiguous float64 array and a positive `batch_size` (default 1000).
 
 ## 5. Choosing a spatial index
 
@@ -302,5 +419,5 @@ Import these names from `notshapely`. An object attribute such as `g.area` corre
 
 1. **Dimensions and formats.** XY and XYZ are supported. Results can retain Z differently from GEOS. There is no M or XYZM storage. Check non-finite coordinates and EMPTY components of multipart geometries. Convert historical pickles to WKB or GeoJSON in their original environment.
 2. **Numerics and topology.** Test nearly collinear or cocircular points, nested rings, narrow gaps and invalid geometries on real inputs. Repair, coverage cleaning, simplification and triangulation can differ. A constrained triangulation can raise an error if it cannot recover an edge.
-3. **Arrays and errors.** Check output types, shapes, missing values, defaults and exception handling. Some serializers, interpolation routines and constructors take only scalars. The installed type stubs expose signatures to editors.
+3. **Arrays and errors.** Check output types, shapes, missing values, defaults and exception handling. Line interpolation and projection accept arrays. Some serializers and constructors take only scalars. The installed type stubs expose signatures to editors.
 4. **Scale.** Noding, Voronoi construction, coverage checks and minimum clearance may require pairwise comparisons. Time representative inputs before choosing indexes, batch point queries or partitioning the data.

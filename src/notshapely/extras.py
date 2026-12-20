@@ -1,10 +1,30 @@
-"""Spatial indexes and coordinate transformations."""
+"""Spatial indexes, hulls, polylines and coordinate transformations."""
 
 from ._core.extras import (
     Flatbush as Flatbush,
     RBush as RBush,
+    R_ecef_enu as R_ecef_enu,
+    T_ecef_enu as T_ecef_enu,
+    apply_transform as apply_transform,
+    apply_transform_inplace as apply_transform_inplace,
+    cheap_ruler_k as cheap_ruler_k,
+    clockwise as clockwise,
+    colinear as colinear,
+    concave_hull as concave_hull,
+    concave_hull_indexes as concave_hull_indexes,
+    convex_hull as convex_hull,
+    convex_hull_indexes as convex_hull_indexes,
+    densify_polyline as densify_polyline,
+    ecef2enu as ecef2enu,
+    ecef2lla as ecef2lla,
+    enu2ecef as enu2ecef,
+    enu2lla as enu2lla,
     enu2lla_cheap as enu2lla_cheap,
     gcj02_to_wgs84 as gcj02_to_wgs84,
+    lla2ecef as lla2ecef,
+    lla2enu as lla2enu,
     lla2enu_cheap as lla2enu_cheap,
+    orientation as orientation,
+    wgs84_to_east_north as wgs84_to_east_north,
     wgs84_to_gcj02 as wgs84_to_gcj02,
 )

@@ -1,9 +1,10 @@
-"""Run with make benchmark. Construction and cache invalidation are untimed."""
+"""Run with make benchmark. Setup and cache invalidation are untimed."""
 
 import csv
 import statistics
 import sys
 import timeit
+from importlib.metadata import version
 
 import numpy as np
 import shapely as sh
@@ -62,6 +63,17 @@ def run(vertices):
         record(name, vertices, measure(oracle), sh)
 
 
+def compare_constructors(size):
+    angles = np.arange(size) * (2 * np.pi / size)
+    xy = np.column_stack([np.cos(angles), np.sin(angles)])
+    for name in ("LineString", "LinearRing", "MultiPoint", "Polygon"):
+        expected = sh.get_coordinates(getattr(sh, name)(xy))
+        for lib in [ns, sh]:
+            make = getattr(lib, name)
+            np.testing.assert_array_equal(lib.get_coordinates(make(xy)), expected)
+            record(name + ".array", size, measure(lambda: make(xy), 40), lib)
+
+
 def compare_batch():
     rng = np.random.default_rng(42)
     sites = rng.normal(size=(1024, 2))
@@ -99,6 +111,38 @@ def compare_batch():
         record(name, len(sites), measure(fn, 20))
         record(name, len(sites), measure(other, 20), sh)
     record("from_geobuf", len(sites), measure(lambda: feature.from_geobuf(data), 50))
+
+
+def linear_arrays(size):
+    x = np.arange(size, dtype=float)
+    path = sh.to_wkt(
+        sh.LineString(np.column_stack([x, np.sin(x / 20)])), rounding_precision=-1
+    )
+    distances = np.linspace(0, size - 1, 128)
+    queries = sh.to_wkt(
+        sh.points(distances, np.cos(distances / 20)), rounding_precision=-1
+    )
+    line, ref = ns.from_wkt(path), sh.from_wkt(path)
+    points, targets = ns.from_wkt(queries), sh.from_wkt(queries)
+    scalar_only = version("notshapely") in {"0.4.1", "0.5.0"}
+    for name, values, other, dtype in [
+        ("line_locate_point", points, targets, float),
+        ("line_interpolate_point", distances, distances, object),
+    ]:
+        fn, oracle = getattr(ns, name), getattr(sh, name)
+
+        def batch():
+            if scalar_only:
+                return np.fromiter((fn(line, v) for v in values), dtype, len(values))
+            return fn(line, values)
+
+        actual, expected = batch(), oracle(ref, other)
+        if dtype is object:
+            actual = ns.get_coordinates(actual)
+            expected = sh.get_coordinates(expected)
+        np.testing.assert_allclose(actual, expected, atol=1e-10)
+        record(name + ".128", size, measure(batch, 5))
+        record(name + ".128", size, measure(lambda: oracle(ref, other), 5), sh)
 
 
 def polygon_distances(size):
@@ -181,5 +225,8 @@ if __name__ == "__main__":
         run(size)
     for size in (128, 4096, 65536):
         polygon_distances(size)
+    for size in (8, 4096):
+        compare_constructors(size)
+    linear_arrays(1024)
     compare_batch()
     compare_frames()

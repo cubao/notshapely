@@ -12,7 +12,13 @@ Record the upstream SHA before updating. Commit an unmodified copy first and any
 | `../jsoncons/` | `1d198d833d98ed6fa76ba106e78e11321c264f2d` | `include` |
 | `../geobuf-cpp/` | `7949fec8632ca3585d505aa9a31f97f4dfaa9965` | `src/pybind11_geojson.cpp` and `src/geobuf` |
 | `../headers/` | `a34a57024dfffd46cb93d5e594ce572f8ff497ff` | `include/mio` and `include/packedrtree.hpp` |
+| `../headers/` v0.1.3 | `09f4a2a3fd21cd6e9c06893d04a7c1d437359ee7` | `include/cubao/{crs_transform,densify_polyline}.hpp` |
+| `../concave_hull/` 0.1.3 | `9e27581c339313358c48cf6a28c99dfc06f99969` | `src/concaveman.h` and `src/{convex_hull2,orient2d,macros}.hpp` |
 | `../protozero/` | `c6ea615c70ba6cbad9fdb7f3e67632cf55ce0534` | `include/protozero` |
+
+The array algorithms under `src/notshapely/include/extras/` come from [cubao/headers](https://github.com/cubao/headers) in `cubao/` and [cubao/concave_hull](https://github.com/cubao/concave_hull) in `concave_hull/`. The wheel includes the [headers license](licenses/headers) and [concave_hull license](licenses/concave_hull).
+
+The hull adaptation replaces the upstream orientation macros with the vendored Boost.Geometry adaptive side predicate and uses the local packed tree and RBush. Equal-distance candidate ties use input order. The CRS adaptation shares the WGS84 ellipsoid and cheap-ruler scales across conversions. ENU to ECEF uses the forward rigid transform. Densification accepts XY as well as XYZ. See [array tests](../tests/test_array_extras.py).
 
 The [packed R-tree header](../src/notshapely/include/packedrtree.hpp) is a local adaptation of the `../headers/` snapshot above. Keep its FlatGeobuf license. The local code adds Hilbert ranking, shared range and nearest queries, and checked import of top-down nodes. [Flatbush v3 serialization](../src/notshapely/include/extras/spatial.hpp) and [Geobuf index framing](../src/notshapely/include/geobuf/index.hpp) use different storage layouts. Run the [index compatibility tests](../tests/test_geobuf_index.py) after changes to either layout.
 

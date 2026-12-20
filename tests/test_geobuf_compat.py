@@ -31,6 +31,21 @@ def test_cross_codec(precision, opts, tmp_path):
         assert path.read_bytes() == new
 
 
+def test_packed_coordinate_fields():
+    # A LineString with precision zero and three packed fields. The empty
+    # middle field preserves the previous point for the final signed deltas.
+    data = bytes.fromhex("18 00 32 0d 08 02 1a 02 01 04 1a 00 1a 03 04 93 03")
+    line = ns.GeoJSON().from_geobuf(data)
+    assert line.to_dict()["coordinates"] == [[-1, 2], [1, -200]]
+
+    # The next field cannot finish a truncated varint in the first field.
+    truncated = bytes.fromhex("18 00 32 08 08 02 1a 01 80 1a 01 00")
+    overlong = bytes.fromhex("18 00 32 0f 08 02 1a 0b") + b"\x80" * 10 + b"\x00"
+    for invalid in (truncated, overlong):
+        with pytest.raises(RuntimeError):
+            ns.GeoJSON().from_geobuf(invalid)
+
+
 def test_memory_index(tmp_path):
     fc = ns.FeatureCollection(
         [ns.Feature(ns.Point(i + 0.12345678, i), {"a": i}).id(i) for i in range(12)]

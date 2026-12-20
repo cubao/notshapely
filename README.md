@@ -18,17 +18,31 @@ The [tutorial and migration guide](src/notshapely/tutorial.md) covers Shapely an
 python3 -m notshapely > tutorial.md
 ```
 
-## Planar operations
+## From coordinates to geometries and features
+
+Pass a NumPy array or a list of coordinates directly to the geometry constructor. The same rows can represent a path, a set of points or a polygon, so choose the geometry type before adding properties with `Feature`.
 
 ```python
+import numpy as np
 import notshapely as ns
 
-poly = ns.from_wkt("POLYGON ((0 0, 3 0, 3 2, 0 2, 0 0))")
-f = ns.Feature(poly)
+arr = np.array([[0, 0], [3, 0], [3, 2], [0, 2]], dtype=float)
+point = ns.Point(arr[0])
+line = ns.LineString(arr)
+poly = ns.Polygon(arr)  # Closes the ring automatically.
+f = ns.Feature(poly, {"name": "lot A"}).id(7)
+
+assert line.length == 8
 assert f.geometry().area == ns.area(f) == 6
 assert f.geometry().contains(ns.Point(1, 1))
 assert ns.intersection(f, poly).equals(poly)
+assert ns.MultiPoint(arr).convex_hull.equals(poly)
+assert ns.points(arr).shape == (4,)
 ```
+
+See [constructing geometries from arrays](src/notshapely/tutorial.md#constructing-geometries-from-arrays) for XYZ, holes and batches.
+
+## Planar operations
 
 Module functions and object methods share the same C++ implementation. A function that accepts a geometry can also use the geometry of a Feature. Constructive operations return independent geometries without the input feature's properties. Planar calculations use XY and leave the input XYZ coordinates intact.
 
@@ -67,7 +81,7 @@ The two-dimensional format encodes deltas in Y, X order. The three-dimensional e
 
 ## Local coordinates and GCJ-02
 
-The four conversion functions in `notshapely.extras` accept a point, an array with a final dimension of 2 or 3, a geometry, a Feature or a FeatureCollection. Functions return a new array or object. The corresponding methods update the object and return `self`.
+The functions `lla2enu_cheap`, `enu2lla_cheap`, `wgs84_to_gcj02` and `gcj02_to_wgs84` in `notshapely.extras` accept a point, an array with a final dimension of 2 or 3, a geometry, a Feature or a FeatureCollection. Functions return a new array or object. The corresponding methods update the object and return `self`.
 
 ```python
 import numpy as np
@@ -86,6 +100,21 @@ np.testing.assert_allclose(local.as_numpy(), fc.as_numpy(), rtol=0, atol=1e-10)
 ```
 
 Pass longitude before latitude. Local ENU uses fixed scale factors at the anchor to express east, north and up in metres over a small area. GCJ-02 conversion applies the formula to every point and preserves Z, regardless of location. See the [coordinate conventions](src/notshapely/tutorial.md#local-coordinates-and-gcj-02) and [numerical error measurements](docs/coordinate-transforms.md).
+
+## Array operations in extras
+
+Use [point hulls and polyline densification](src/notshapely/tutorial.md#point-hulls-and-polyline-densification) to select original rows by XY or interpolate between vertices. The [3D coordinate functions](src/notshapely/tutorial.md#3d-coordinate-frames) convert between WGS84 longitude, latitude and altitude (LLA), Earth-centered Earth-fixed coordinates (ECEF) and local east, north and up (ENU).
+
+```python
+import numpy as np
+from notshapely import extras
+
+points = np.array([[0, 0], [3, 0], [3, 3], [0, 3], [1, 0.2], [1.5, 1]])
+seed = extras.convex_hull_indexes(points)
+outline = extras.concave_hull(points, convex_hull_indexes=seed)
+closed = np.vstack([outline, outline[0]])
+dense = extras.densify_polyline(closed, max_gap=0.5)
+```
 
 ## GeoJSON and Geobuf
 
@@ -210,7 +239,7 @@ Use a Pyodide runtime matching the wheel. This example assumes the page has load
 ```js
 const pyodide = await loadPyodide();
 await pyodide.loadPackage("numpy");
-await pyodide.loadPackage("./dist/notshapely-0.5.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
+await pyodide.loadPackage("./dist/notshapely-0.6.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
 console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area")); // 12
 ```
 

@@ -34,7 +34,7 @@ release_to_pypi:
 		-f publish=true -f manylinux2014_only="$(MANYLINUX2014_ONLY)"
 
 install: package .venv/bin/python
-	uv pip install --reinstall-package notshapely --find-links dist notshapely==0.5.0
+	uv pip install --reinstall-package notshapely --find-links dist notshapely==0.6.0
 format: lint
 lint:
 	uvx pre-commit run --all-files

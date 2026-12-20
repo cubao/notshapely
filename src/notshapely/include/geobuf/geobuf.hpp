@@ -5,6 +5,7 @@
 #include <optional>
 #include <protozero/pbf_reader.hpp>
 #include <protozero/pbf_writer.hpp>
+#include <protozero/varint.hpp>
 namespace mapbox::geojson
 {
 using W = protozero::pbf_writer;
@@ -255,8 +256,14 @@ struct Codec
                 for (auto v : r.get_packed_uint32())
                     lengths.push_back(v);
             } else if (tag == 3) {
-                for (auto v : r.get_packed_sint64())
-                    coords.push_back(v);
+                // Decode and advance once per delta. Each packed field has
+                // its own end, even when the coordinates span several fields.
+                const auto packed = r.get_view();
+                auto p = packed.data();
+                const auto end = p + packed.size();
+                while (p != end)
+                    coords.push_back(protozero::decode_zigzag64(
+                        protozero::decode_varint(&p, end)));
             } else if (tag == 4)
                 children.push_back(read(r.get_message(), 6, depth + 1));
             else if (tag == 11)

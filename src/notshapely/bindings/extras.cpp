@@ -251,10 +251,13 @@ struct Dynamic
     }
 };
 } // namespace
+void bind_array_extras(nb::module_ &m);
 nb::module_ bind_extras(nb::module_ &parent)
 {
     auto m = parent.def_submodule(
-        "extras", "Spatial indexes and coordinate transformations.");
+        "extras",
+        "Spatial indexes, hulls, polylines and coordinate transformations.");
+    bind_array_extras(m);
     using namespace ns::extras;
     auto f = nb::class_<Flatbush>(m, "Flatbush");
     f.def(nb::init<size_t, int>(), "num_items"_a, "node_size"_a = 16)
