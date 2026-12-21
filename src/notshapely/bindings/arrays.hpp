@@ -3,6 +3,10 @@
 // Use numpy for shape broadcasting; kernels always operate on native nodes.
 namespace batch
 {
+inline bool is_geometry_handle(nb::handle x)
+{
+    return nb::isinstance<GeoJSON>(x) || nb::isinstance<GeometryView>(x);
+}
 inline size_t signal_interval = 10000;
 inline void signal_check(size_t i)
 {
@@ -26,7 +30,7 @@ inline nb::object index_array(const std::vector<size_t> &values)
 inline nb::object objects(nb::handle x)
 {
     auto np = numpy();
-    if (nb::isinstance<GeoJSON>(x) || x.is_none()) {
+    if (is_geometry_handle(x) || x.is_none()) {
         auto out = np.attr("empty")(nb::tuple(), "object");
         out[nb::tuple()] = x;
         return out;
@@ -34,7 +38,7 @@ inline nb::object objects(nb::handle x)
     if (nb::isinstance<nb::list>(x) || nb::isinstance<nb::tuple>(x)) {
         bool vector = true;
         for (auto v : nb::borrow<nb::iterable>(x))
-            if (!v.is_none() && !nb::isinstance<GeoJSON>(v)) {
+            if (!v.is_none() && !is_geometry_handle(v)) {
                 vector = false;
                 break;
             }
@@ -55,6 +59,8 @@ inline nb::object objects(nb::handle x)
 }
 inline const Node &node(nb::handle x)
 {
+    if (nb::isinstance<GeometryView>(x))
+        return nb::cast<const GeometryView &>(x).node();
     return nb::cast<const GeoJSON &>(x).node;
 }
 template <class T> nb::object result(T x)
@@ -163,7 +169,7 @@ struct Operand
     const Node *fixed = nullptr;
     explicit Operand(nb::handle obj)
     {
-        if (nb::isinstance<GeoJSON>(obj))
+        if (is_geometry_handle(obj))
             fixed = &node(obj);
         else
             storage.emplace(obj.attr("ravel")());
@@ -225,7 +231,7 @@ template <class F> nb::object map_geometry(nb::handle x, F fn)
 {
     if (x.is_none())
         return nb::none();
-    if (nb::isinstance<GeoJSON>(x))
+    if (is_geometry_handle(x))
         return wrap(fn(node(x)));
     auto a = objects(x);
     Operand values(a);
@@ -269,7 +275,7 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
                 return map_geometry(x, f);
             if (x.is_none())
                 return absent<T>(key);
-            if (nb::isinstance<GeoJSON>(x))
+            if (is_geometry_handle(x))
                 return result(f(node(x)));
             auto a = objects(x);
             if constexpr (std::is_same_v<T, int> || std::is_same_v<T, double> ||
@@ -302,7 +308,7 @@ template <class F>
 nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
 {
     auto np = numpy();
-    bool left = nb::isinstance<GeoJSON>(x), right = nb::isinstance<GeoJSON>(y);
+    bool left = is_geometry_handle(x), right = is_geometry_handle(y);
     auto triple = np.attr("broadcast_arrays")(objects(x), objects(y), limit);
     nb::object a = triple[0], b = triple[1], t = triple[2];
     Operand lhs(left ? x : a), rhs(right ? y : b);
@@ -336,7 +342,7 @@ template <class F> nb::object parameter(nb::handle x, nb::handle value, F fn)
         return map_geometry(x, [&](const Node &n) { return fn(n, scalar); });
 
     auto np = numpy();
-    bool fixed = nb::isinstance<GeoJSON>(x);
+    bool fixed = is_geometry_handle(x);
     auto a = fixed ? nb::borrow<nb::object>(x) : objects(x);
     auto t = np.attr("asarray")(value, "float64");
     if (!fixed) {
@@ -361,7 +367,7 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
 {
     using T = decltype(fn(std::declval<const Node &>(),
                           std::declval<const Node &>()));
-    bool left = nb::isinstance<GeoJSON>(x), right = nb::isinstance<GeoJSON>(y);
+    bool left = is_geometry_handle(x), right = is_geometry_handle(y);
     if (left && right)
         return result(fn(node(x), node(y)));
     auto a = left ? x : objects(x);

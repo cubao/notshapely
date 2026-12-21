@@ -46,7 +46,7 @@ def test_frames():
     np.testing.assert_array_equal(original[0], [1, 2, 0])
 
 
-@pytest.mark.parametrize("level", ["geometry", "feature", "collection"])
+@pytest.mark.parametrize("level", ["feature", "collection"])
 def test_affine_and_callback(level):
     fc = collection()
     obj = {"geometry": fc[1].geometry(), "feature": fc[1], "collection": fc}[level]
@@ -75,7 +75,7 @@ def test_xy_and_cache():
     assert feature.contains(ns.Point(0.5, 0.5))
     feature.transform(lambda p: p + [10, 0, 0])
     assert not feature.has_z and not ns.is_prepared(feature)
-    assert old.contains(ns.Point(0.5, 0.5))
+    assert not old.contains(ns.Point(0.5, 0.5))
     assert not feature.contains(ns.Point(0.5, 0.5))
     assert feature.contains(ns.Point(10.5, 0.5))
     feature.transform(lambda p: p + [0, 0, 7])

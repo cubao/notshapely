@@ -94,7 +94,7 @@ def test_invalidation():
     p.coordinates([[[0, 0], [1, 0], [0, 1], [0, 0]]])
     assert p.area == 0.5
     f.properties({"x": 1}).geometry(p)
-    assert f.area == 0.5 and old.area == 4
+    assert f.area == 0.5 and old.area == 0.5
     for fmt in ("json", "msgpack", "geobuf"):
         getattr(f, "from_" + fmt)(getattr(ns.Feature(square(3)), "to_" + fmt)())
         assert f.bounds == (3, 0, 5, 2)
@@ -156,7 +156,7 @@ def test_measurement_cache_snapshots(wkt):
     assert_measurements(f, expected)
     f.geometry(ns.Point(-1, 2))
     assert_measurements(f, sh.Point(-1, 2))
-    assert_measurements(snapshot, expected)
+    assert_measurements(snapshot, sh.Point(-1, 2))
 
 
 @pytest.mark.parametrize("method", ["set_coordinates", "affine", "transform"])
@@ -174,9 +174,9 @@ def test_measurements_after_coordinate_update(method):
     else:
         f.transform(lambda p: p * [2, 3, 1] + [5, 1, 0])
     assert not ns.is_prepared(f)
-    assert ns.is_prepared(old)
+    assert not ns.is_prepared(old)
     assert_measurements(f, sh.from_wkt(after))
-    assert_measurements(old, sh.from_wkt(before))
+    assert_measurements(old, sh.from_wkt(after))
 
 
 @pytest.mark.parametrize(

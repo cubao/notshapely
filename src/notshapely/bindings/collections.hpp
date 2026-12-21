@@ -188,7 +188,7 @@ inline nb::object factory(nb::object input, int id, int rank)
             (id || data.shape(data.ndim() - 1)))
             return coordinate_array(input, data, id);
     }
-    if (nb::isinstance<GeoJSON>(input))
+    if (batch::is_geometry_handle(input))
         input = python(unbox(batch::node(input)).value().at("coordinates"));
     Json a = convert(input);
     auto build = [&](auto &&self, Json &v, int depth) -> nb::object {
@@ -310,7 +310,7 @@ inline void bind_collections(nb::module_ &m)
                 auto flat = a.attr("ravel")();
                 return batch::apply<bool>(a, [&](size_t i) {
                     nb::object v = flat[i];
-                    bool geom = nb::isinstance<GeoJSON>(v);
+                    bool geom = batch::is_geometry_handle(v);
                     return nb::cast(name == "is_missing" ? v.is_none()
                                     : name == "is_geometry"
                                         ? geom
@@ -343,13 +343,13 @@ inline void bind_collections(nb::module_ &m)
                 return factory(a, 3, 2);
             if (auto node = polygon_node(a, holes))
                 return wrap(std::move(*node));
-            if (nb::isinstance<GeoJSON>(a))
+            if (batch::is_geometry_handle(a))
                 a = python(unbox(batch::node(a)).value().at("coordinates"));
             Json rings = array();
             rings.push_back(convert(a));
             for (auto h : nb::borrow<nb::iterable>(holes))
                 rings.push_back(
-                    nb::isinstance<GeoJSON>(h)
+                    batch::is_geometry_handle(h)
                         ? unbox(batch::node(h)).value().at("coordinates")
                         : convert(h));
             return wrap(ns::create(3, std::move(rings)));

@@ -146,7 +146,7 @@ def collection():
     ).custom_properties({"data": "survey"})
 
 
-@pytest.mark.parametrize("level", ["collection", "feature", "geometry"])
+@pytest.mark.parametrize("level", ["collection", "feature"])
 @pytest.mark.parametrize(
     "forward,back,args",
     [
@@ -194,7 +194,7 @@ def test_cache_invalidation_and_atomicity():
     assert feature.area == 1
     assert feature.lla2enu_cheap([121, 30]) is feature
     assert not ns.is_prepared(feature) and feature.area > 1e9
-    assert old.bounds == (121, 30, 122, 31) and old.area == 1
+    assert old.bounds == feature.bounds and old.area == feature.area
     invalid = ns.FeatureCollection(
         [ns.Feature(ns.Point(10, 30)), ns.Feature(ns.Point(2, 90))]
     )

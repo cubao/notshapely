@@ -73,11 +73,11 @@ struct Codec
                 std::vector<int64_t> coords;
                 auto line = [&](const auto &l, bool closed) {
                     size_t n = l.size();
-                    if (closed && n) {
-                        if (l[0] != l[n - 1])
-                            throw std::invalid_argument("Unclosed ring");
+                    // Geobuf omits a ring's closing point.  Accept both
+                    // GeoJSON rings that already include it and polygon
+                    // rings that need to be closed while decoding.
+                    if (closed && n && l[0] == l[n - 1])
                         --n;
-                    }
                     if (k >= 3)
                         lengths.push_back(n);
                     int64_t prev[3] = {};

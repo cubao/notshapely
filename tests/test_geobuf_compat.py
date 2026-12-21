@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 
 import pytest
 
@@ -121,6 +122,50 @@ def test_encoder_dict():
     assert encoder.round_z() == 1
     assert not encoder.only_xy()
     assert encoder.encode(g.to_dict()) == g.to_geobuf(precision=3, round_z=1)
+
+
+@pytest.mark.parametrize(
+    "geometry, expected",
+    [
+        (
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [[0, 0], [0, 4], [4, 4], [4, 0]],
+                    [[1, 1], [2, 1], [2, 2], [1, 2]],
+                ],
+            },
+            {
+                "type": "Polygon",
+                "coordinates": [
+                    [[0, 0], [0, 4], [4, 4], [4, 0], [0, 0]],
+                    [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]],
+                ],
+            },
+        ),
+        (
+            {
+                "type": "MultiPolygon",
+                "coordinates": [
+                    [[[0, 0], [2, 0], [0, 2]]],
+                    [[[4, 4], [6, 4], [4, 6]]],
+                ],
+            },
+            {
+                "type": "MultiPolygon",
+                "coordinates": [
+                    [[[0, 0], [2, 0], [0, 2], [0, 0]]],
+                    [[[4, 4], [6, 4], [4, 6], [4, 4]]],
+                ],
+            },
+        ),
+    ],
+)
+def test_encoder_accepts_unclosed_rings(geometry, expected):
+    original = deepcopy(geometry)
+    wire = ns.Encoder().encode(geometry)
+    assert ns.GeoJSON().from_geobuf(wire).to_dict() == expected
+    assert geometry == original
 
 
 def test_custom_properties_with_legacy():

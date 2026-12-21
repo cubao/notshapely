@@ -143,9 +143,9 @@ def test_line_index_repeated_vertices_ties_and_setters():
     for _ in range(3):
         assert f.project(q) == 25
         assert f.interpolate(125).x == 225
-        assert old.project(q) == 125
-    old.coordinates([[0, 1], [2, 1]])
-    assert old.project(q) == 2
+        assert old.project(q) == 25
+    with pytest.raises((TypeError, ValueError)):
+        old.coordinates([[0, 1], [2, 1]])
     assert f.project(q) == 25
     zero = "LINESTRING (" + ",".join(["3 4"] * 200) + ")"
     for m in [ns, sh]:

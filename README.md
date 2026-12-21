@@ -129,13 +129,15 @@ ns.FeatureCollection([f]).dump("points.pbf")
 ns.GeobufIndex.indexing("points.pbf", "points.idx")
 index = ns.GeobufIndex()
 index.mmap_init("points.idx", "points.pbf")
-assert index.decode_feature_of_id("7").properties()["name"] == "Shanghai"
+assert index.decode_feature_of_id("7").properties("name") == "Shanghai"
 assert index.query([0, 0], [2, 3]) == {0}
 ```
 
-A getter takes no arguments. Pass a value to set it and return the object. Geometry and property getters return copies. `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z values with zero and flattens components in order.
+Most getters take no arguments, and setters return the object for chaining. `feature.properties(key)` reads one property, while `feature.properties([key1, key2])` returns values in the requested order. Use `feature.properties(key, value)` to set a property, and pass `None` to delete it. Missing keys return `None`. `feature.get(key, default)` keeps the usual dictionary-style default. `properties()` and `custom_properties()` return Python snapshots. `feature.geometry()` returns a live `GeometryView`, so its custom properties update the feature. The view is read-only for coordinates, `set_coordinates`, `transform` and `affine`.
 
-`to_json()` and `from_json()` use strings. The MessagePack and Geobuf methods use bytes. `load()` and `dump()` recognize `.json`, `.geojson`, `.mpk`, `.msgpack`, `.pbf` and `.geobuf`. Geobuf uses a single coordinate dimension and encodes numeric IDs as int64 for compatibility with pybind11-geobuf. A LinearRing is a polygon component in Geobuf. Spatial queries return the indices of features whose bounding boxes intersect the window.
+The lower-level `_properties_()` and `_custom_properties_()` methods return live `ojson` references. `ojson[key]` keeps the C++ JSON value and `ojson[key]()` or `ojson[key].var()` converts it to Python. Custom views filter reserved GeoJSON members, and reading or writing a reserved member raises `KeyError`. `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z values with zero and flattens components in order.
+
+`to_json()` and `from_json()` use strings. The MessagePack and Geobuf methods use bytes. `load()` and `dump()` recognize `.json`, `.geojson`, `.mpk`, `.msgpack`, `.pbf` and `.geobuf`. Geobuf uses a single coordinate dimension and encodes numeric IDs as int64 for compatibility with pybind11-geobuf. A LinearRing is a polygon component in Geobuf, and encoding accepts open rings that are closed when decoded. Spatial queries return the indices of features whose bounding boxes intersect the window.
 
 ### Update coordinates for each frame
 
@@ -157,7 +159,7 @@ for dx in (1, 2, 3):
 - `obj.set_coordinates(a)` writes finite N×2 or N×3 coordinates in snapshot order. The column count selects XY or XYZ. Match the original row count and keep the closing vertex of each ring equal to its first vertex. The module function `ns.set_coordinates(obj, a)` returns a copy for a single geometry and ignores the third column for ordinary 2D geometries, following Shapely.
 - `obj.affine(T)` and `obj.transform(T)` left-multiply each homogeneous column vector by a 4×4 matrix. Its last row must be `[0, 0, 0, 1]`. Repeated calls accumulate transformations.
 - `obj.transform(lambda pt: pt + [1, 2, 3])` passes each point as a NumPy array of shape `(3,)` and expects a three-component result. Both forms treat missing Z as zero and promote XY to XYZ if they produce a nonzero Z. The top-level `ns.transform` takes an array callback.
-- `obj.custom_properties()` returns a copy of the current object's foreign members. Pass a dictionary to replace them. A Feature stores `properties()` and `id()` separately. JSON, MessagePack and Geobuf preserve foreign members. Coordinate changes leave user-supplied `bbox` values untouched. Use `from_json` to read a full feature. The top-level `ns.from_geojson` extracts its geometry.
+- `obj.custom_properties()` returns a copy of the current object's foreign members. Pass a dictionary to replace them, or pass a key, a key sequence, or a key and value to read, set, or delete members. A Feature stores `properties()` and `id()` separately. JSON, MessagePack and Geobuf preserve foreign members. Coordinate changes leave user-supplied `bbox` values untouched. Use `from_json` to read a full feature. The top-level `ns.from_geojson` extracts its geometry.
 
 ### Geobuf precision and in-memory indexes
 

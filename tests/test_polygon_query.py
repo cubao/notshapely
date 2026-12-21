@@ -148,7 +148,7 @@ def test_boundary_distance_snapshots_and_implicit_closure():
     f.geometry(ns.box(100, 100, 101, 101))
     original.coordinates(ns.box(-30, -30, -29, -29).coordinates())
     ns.destroy_prepared(saved)
-    assert saved.distance(point) == pytest.approx(expected)
+    assert saved.distance(point) == pytest.approx(f.distance(point))
     assert f.distance(point) > 100 and original.distance(point) > 20
     ids, distances = tree.query_nearest(point, return_distance=True)
     np.testing.assert_array_equal(ids, [0, 1])
