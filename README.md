@@ -133,7 +133,7 @@ assert index.decode_feature_of_id("7").properties("name") == "Shanghai"
 assert index.query([0, 0], [2, 3]) == {0}
 ```
 
-Most getters take no arguments, and setters return the object for chaining. `feature.properties(key)` reads one property, while `feature.properties([key1, key2])` returns values in the requested order. Use `feature.properties(key, value)` to set a property, and pass `None` to delete it. Missing keys return `None`. `feature.get(key, default)` keeps the usual dictionary-style default. `properties()` and `custom_properties()` return Python snapshots. `feature.geometry()` returns a live `GeometryView`, so its custom properties update the feature. The view is read-only for coordinates, `set_coordinates`, `transform` and `affine`.
+Most getters take no arguments, and setters return the object for chaining. `feature.properties(key)` reads one property, while `feature.properties([key1, key2])` returns values in the requested order. Use `feature.properties(key, value)` to set a property, and pass `None` to delete it. Missing keys return `None`. `properties()` and `custom_properties()` return Python snapshots. `feature.geometry()` returns a live `GeometryView`, so its custom properties update the feature. The view is read-only for coordinates, `set_coordinates`, `transform` and `affine`.
 
 The lower-level `_properties_()` and `_custom_properties_()` methods return live `ojson` references. `ojson[key]` keeps the C++ JSON value and `ojson[key]()` or `ojson[key].var()` converts it to Python. Custom views filter reserved GeoJSON members, and reading or writing a reserved member raises `KeyError`. `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z values with zero and flattens components in order.
 

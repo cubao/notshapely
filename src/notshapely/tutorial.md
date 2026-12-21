@@ -137,7 +137,7 @@ assert len(fc) == 1 and fc[0].id() == 7
 assert ns.FeatureCollection().from_json(fc.to_json())[0].properties() == props
 ```
 
-Read with `f.id()` and set with `f.id(7)`. Setters return the object so you can chain changes. `properties()` and `custom_properties()` return Python snapshots. `f.properties(name)` reads one property, `f.properties([name1, name2])` reads several, and `f.properties(name, value)` sets or deletes a property when `value` is `None`. `f.get(name, default)` provides a dictionary-style default. The same key forms are available on `custom_properties()`.
+Read with `f.id()` and set with `f.id(7)`. Setters return the object so you can chain changes. `properties()` and `custom_properties()` return Python snapshots. `f.properties(name)` reads one property, `f.properties([name1, name2])` reads several, and `f.properties(name, value)` sets or deletes a property when `value` is `None`. The same key forms are available on `custom_properties()`.
 
 `f.geometry()` returns a live `GeometryView`. Query methods read the current feature geometry, and changing custom properties through the view changes that geometry in the feature. The view does not allow coordinate writes, `set_coordinates`, `transform` or `affine`. Use the feature's own mutating methods for coordinate changes because they invalidate its internal calculation caches. `_properties_()` and `_custom_properties_()` return live `ojson` references. They preserve C++ JSON values until `()` or `.var()` is called. Custom views reject reserved GeoJSON members.
 

@@ -47,9 +47,8 @@ def test_native():
         assert out.properties("a") == [1, {"文本": False}]
         assert out.properties("missing") is None
         assert out.properties(["missing", "z"]) == [None, None]
-        assert out.get("a") == [1, {"文本": False}]
-        assert out.get("missing", 5) == 5
     assert n.Feature.__module__ == "notshapely._core"
+    assert not hasattr(f, "get")
 
 
 def test_property_setters_and_live_raw_views():
@@ -100,7 +99,9 @@ def test_ojson_nested_values_keep_cpp_handles():
 
     f._properties_({"nested": {"x": 7}})
     assert nested["x"]() == 7
-    assert props.get("missing") is None
+    with pytest.raises(KeyError):
+        props["missing"]
+    assert not hasattr(props, "get")
 
 
 def test_feature_geometry_is_live_read_only_view():

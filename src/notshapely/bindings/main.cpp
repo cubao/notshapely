@@ -60,7 +60,6 @@ class OJson
     std::vector<std::string> keys() const;
     size_t size() const;
     bool contains(const std::string &key) const;
-    OJson get(const std::string &key) const;
     void set(std::variant<std::string, size_t> key, nb::handle value);
     void erase(std::variant<std::string, size_t> key);
 
@@ -352,8 +351,6 @@ bool OJson::contains(const std::string &key) const
     return j.is_object() && j.contains(key);
 }
 
-OJson OJson::get(const std::string &key) const { return child(key); }
-
 void OJson::set(std::variant<std::string, size_t> key, nb::handle value)
 {
     if (auto *name = std::get_if<std::string>(&key)) {
@@ -477,14 +474,6 @@ template <int K> void bind_type(nb::module_ &m)
                 return s;
             },
             "key"_a, "value"_a.none(), ref);
-        auto get_property = [](T &s, const std::string &key,
-                               nb::object fallback) -> nb::object {
-            const auto &props = s.node.fields.at("properties");
-            if (!props.is_object() || !props.contains(key))
-                return fallback;
-            return python(props.at(key));
-        };
-        c.def("get", get_property, "key"_a, "default"_a = nb::none());
         c.def("_properties_", [](T &s) {
             return OJson(nb::cast(&s, nb::rv_policy::reference),
                          OJson::Root::Properties);
@@ -647,14 +636,6 @@ NB_MODULE(_core, m)
         .def("keys", &OJson::keys)
         .def("__len__", &OJson::size)
         .def("__contains__", &OJson::contains)
-        .def(
-            "get",
-            [](const OJson &self, const std::string &key) -> nb::object {
-                if (!self.contains(key))
-                    return nb::none();
-                return nb::cast(self.child(key));
-            },
-            "key"_a)
         .def("__getitem__",
              [](const OJson &self, const std::string &key) {
                  return self.child(key);
