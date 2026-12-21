@@ -223,6 +223,11 @@ template <int K> struct Typed : std::conditional_t<(K < 10), Geometry, GeoJSON>
         static_assert(K == 10);
         return this->children().at(0);
     }
+    Node &geometry()
+    {
+        static_assert(K == 10);
+        return std::get<Node::Children>(this->node.data).at(0);
+    }
     Typed &properties(Json v)
     {
         static_assert(K == 10);
@@ -230,6 +235,11 @@ template <int K> struct Typed : std::conditional_t<(K < 10), Geometry, GeoJSON>
         return *this;
     }
     const Json &properties() const
+    {
+        static_assert(K == 10);
+        return this->node.fields.at("properties");
+    }
+    Json &properties()
     {
         static_assert(K == 10);
         return this->node.fields.at("properties");

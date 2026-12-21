@@ -41,7 +41,7 @@ inline void bind_tree(nb::module_ &m)
                     throw nb::value_error("dwithin requires distance");
                 auto predicate = pred.value_or("");
                 double radius = 0;
-                if (nb::isinstance<GeoJSON>(x) &&
+                if (batch::is_geometry_handle(x) &&
                     (!is_dwithin || batch::scalar_limit(d, radius)))
                     return batch::index_array(
                         t.query(batch::node(x), predicate, radius));
@@ -71,7 +71,7 @@ inline void bind_tree(nb::module_ &m)
             [](const T &t, nb::object x) -> nb::object {
                 if (!t.size())
                     return nb::none();
-                if (nb::isinstance<GeoJSON>(x)) {
+                if (batch::is_geometry_handle(x)) {
                     auto &g = batch::node(x);
                     if (is_empty(g))
                         throw nb::value_error("Missing or empty geometry");

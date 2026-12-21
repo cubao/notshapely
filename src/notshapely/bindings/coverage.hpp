@@ -49,7 +49,7 @@ inline void bind_coverage(nb::module_ &m, nb::class_<GeoJSON> &base)
         [](nb::object x, double t, bool outer) -> nb::object {
             auto v =
                 ns::coverage::simplify_shared(InputArray(x).values, t, outer);
-            if (nb::isinstance<GeoJSON>(x))
+            if (batch::is_geometry_handle(x))
                 return wrap(std::move(v.at(0)));
             return as_array(std::move(v));
         },

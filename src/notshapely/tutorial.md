@@ -137,7 +137,9 @@ assert len(fc) == 1 and fc[0].id() == 7
 assert ns.FeatureCollection().from_json(fc.to_json())[0].properties() == props
 ```
 
-Read with `f.id()` and set with `f.id(7)`. Setters return the object so you can chain changes. `geometry()`, `properties()` and `features()` return snapshots. Write changes back explicitly. Geometry setters invalidate internal calculation caches. Changes to properties preserve them.
+Read with `f.id()` and set with `f.id(7)`. Setters return the object so you can chain changes. `properties()` and `custom_properties()` return Python snapshots. `f.properties(name)` reads one property, `f.properties([name1, name2])` reads several, and `f.properties(name, value)` sets or deletes a property when `value` is `None`. The same key forms are available on `custom_properties()`.
+
+`f.geometry()` returns a live `GeometryView`. Query methods read the current feature geometry, and changing custom properties through the view changes that geometry in the feature. The view does not allow coordinate writes, `set_coordinates`, `transform` or `affine`. Use the feature's own mutating methods for coordinate changes because they invalidate its internal calculation caches. `_properties_()` and `_custom_properties_()` return live `ojson` references. They preserve C++ JSON values until `()` or `.value()` is called. `ojson.get(key, default)` returns a C++ value handle for an existing key or the supplied default for a missing key. `copy()` on geometries, features, feature collections and `ojson` makes an independent value copy. Custom views reject reserved GeoJSON members.
 
 | Data to preserve | Write | Read |
 | --- | --- | --- |
@@ -348,7 +350,7 @@ index.init(idx, data)
 hits = index.query([0, 0], [3, 3])
 assert hits == {0}
 assert index.decode_features(sorted(hits))[0].geometry().z == 3.46
-assert index.decode_feature_of_id("7").properties()["name"] == "A"
+assert index.decode_feature_of_id("7").properties("name") == "A"
 ```
 
 - `to_geobuf` and `dump` support `precision=8`, `only_xy=False` and `round_z=None`. Precision caps decimal places from 0 to 18. Very large scaled coordinates can overflow. `only_xy` drops Z. `round_z` rounds Z separately. A payload has one dimension, so mixed inputs can introduce zero padding. Geobuf has no standalone LinearRing type.
@@ -363,7 +365,7 @@ Here `gb` refers to pybind11-geobuf 0.2.6 and `ns` to notshapely. Both support c
 
 | pybind11-geobuf | Equivalent or adjustment in notshapely |
 | --- | --- |
-| `gb.geojson.Feature()`, `gb.geojson.FeatureCollection()` | `ns.Feature()`, `ns.FeatureCollection()`. Read `geometry()`, `properties()` and `id()` without arguments or pass a value to set them |
+| `gb.geojson.Feature()`, `gb.geojson.FeatureCollection()` | `ns.Feature()`, `ns.FeatureCollection()`. `Feature.geometry()` returns a live `GeometryView`; its custom properties are mutable, while coordinates and transforms remain read-only |
 | `gb.geojson.GeoJSON().from_rapidjson(gb.rapidjson(d))` | `ns.GeoJSON(d)` for dictionaries or `ns.GeoJSON().from_json(text)` for JSON. jsoncons preserves property order |
 | `obj.to_rapidjson()` | Use `obj.to_dict()`, `obj.to_json()` or `obj.to_msgpack()` directly |
 | `obj.to_geobuf(precision=8, only_xy=False, round_z=None)` | Keep these keywords. Both standalone encoders take a scale factor. Pass `Encoder(max_precision=10**8)` explicitly for eight decimal places |
@@ -371,7 +373,7 @@ Here `gb` refers to pybind11-geobuf 0.2.6 and `ns` to notshapely. Both support c
 | Writable `as_numpy()` views and `to_numpy()` copies | `as_numpy()` returns a read-only snapshot. Use `.copy()` for editing and `set_coordinates` to write back |
 | `fc.append(f)`, `fc.extend(items)` | Construct `ns.FeatureCollection(items)` or edit the list returned by `fc.features()` and call `fc.features(items)` |
 | `feature.bbox()`, translation and scaling methods | Read `feature.bounds`. Use `feature.affine(T)` with a 4×4 matrix or `feature.transform(fn)` on three-component vectors. Both update the object and preserve properties |
-| `obj.custom_properties()` | Read a copy of foreign members or pass a dictionary to replace them. Geometry, Feature and FeatureCollection each store their own, separate from feature `properties()` |
+| `obj.custom_properties()` | Read a copy of foreign members. Use `key`, a key sequence, or `key, value` to read, set, or delete one or more members. `_custom_properties_()` returns a live filtered `ojson` view. Feature `_properties_()` is the corresponding live view for standard properties |
 | `gb.GeobufIndex.indexing(src, dst)`, `mmap_init(idx, src)` | Keep the file argument order. For memory use `idx = ns.GeobufIndex.indexing(data)` and `init(idx, data)` |
 | Custom `feature_id` and `packed_rtree` options, `decode_header`, `decode_non_features` and projection utilities | Coverage varies. The index uses the feature ID first, then properties `id`, `feature_id` and `fid`. For another key, set `f.id(value)` explicitly |
 

@@ -13,7 +13,7 @@ inline auto coordinate_array(nb::handle input)
 
 inline Position anchor_lla(nb::handle value)
 {
-    if (nb::isinstance<GeoJSON>(value)) {
+    if (batch::is_geometry_handle(value)) {
         const auto &n = unbox(batch::node(value));
         if (auto p = std::get_if<Position>(&n.data))
             return *p;
