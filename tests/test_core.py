@@ -99,9 +99,64 @@ def test_ojson_nested_values_keep_cpp_handles():
 
     f._properties_({"nested": {"x": 7}})
     assert nested["x"]() == 7
+    assert props.get("nested")() == {"x": 7}
+    assert props.get("missing") is None
+    assert props.get("missing", 5) == 5
     with pytest.raises(KeyError):
         props["missing"]
-    assert not hasattr(props, "get")
+
+
+def test_copy_is_value_semantics_for_geojson_and_ojson():
+    f = n.Feature(n.Point(1, 2), {"nested": {"x": 1}})
+    fc = n.FeatureCollection([f])
+    copied_feature = n.Feature(f)
+    copied_feature_method = f.copy()
+    copied_collection = fc.copy()
+    point = n.Point(1, 2)
+    copied_point = n.Point(point)
+    copied_raw = f._properties_().copy()
+
+    f.properties("nested", {"x": 2})
+    f.geometry(n.Point(3, 4))
+    fc.features([])
+    assert copied_feature.to_dict() == {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+        "properties": {"nested": {"x": 1}},
+    }
+    assert copied_point.to_dict() == {
+        "type": "Point",
+        "coordinates": [1.0, 2.0],
+    }
+    assert copied_feature_method.to_dict() == copied_feature.to_dict()
+    assert copied_collection.to_dict()["features"][0] == copied_feature.to_dict()
+    assert copied_raw() == {"nested": {"x": 1}}
+
+    copied_feature.properties("nested", {"x": 9})
+    copied_raw["nested"]["x"] = 8
+    assert f.properties("nested") == {"x": 2}
+
+
+def test_ojson_assignment_uses_value_semantics():
+    f = n.Feature(n.Point(1, 2), {"initial": 0})
+    props = f._properties_()
+    source = n.ojson({"nested": [1]})
+    source_dict = {"nested": [2]}
+    source_list = [source, {"nested": [3]}]
+
+    props["from_ojson"] = source
+    props["from_dict"] = source_dict
+    props["from_list"] = source_list
+    props["from_none"] = None
+
+    source["nested"][0] = 9
+    source_dict["nested"].append(8)
+    source_list[1]["nested"].append(7)
+
+    assert props["from_ojson"]() == {"nested": [1]}
+    assert props["from_dict"]() == {"nested": [2]}
+    assert props["from_list"]() == [{"nested": [1]}, {"nested": [3]}]
+    assert props["from_none"]() is None
 
 
 def test_feature_geometry_is_live_read_only_view():

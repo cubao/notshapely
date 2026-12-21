@@ -60,6 +60,7 @@ class OJson
     std::vector<std::string> keys() const;
     size_t size() const;
     bool contains(const std::string &key) const;
+    OJson get(const std::string &key) const;
     void set(std::variant<std::string, size_t> key, nb::handle value);
     void erase(std::variant<std::string, size_t> key);
 
@@ -351,6 +352,8 @@ bool OJson::contains(const std::string &key) const
     return j.is_object() && j.contains(key);
 }
 
+OJson OJson::get(const std::string &key) const { return child(key); }
+
 void OJson::set(std::variant<std::string, size_t> key, nb::handle value)
 {
     if (auto *name = std::get_if<std::string>(&key)) {
@@ -420,7 +423,9 @@ template <int K> void bind_type(nb::module_ &m)
             "__init__",
             [](T *self, nb::object g, nb::object p) {
                 T f;
-                if (nb::isinstance<GeoJSON>(g))
+                if (nb::isinstance<T>(g))
+                    f.node = nb::cast<const T &>(g).node;
+                else if (nb::isinstance<GeoJSON>(g))
                     f.geometry(nb::cast<const GeoJSON &>(g));
                 else
                     f.replace("geometry", convert(g));
@@ -499,12 +504,20 @@ template <int K> void bind_type(nb::module_ &m)
     } else {
         if constexpr (K == 2)
             c.def("__init__", [](T *self, nb::args a) {
+                if (a.size() == 1 && nb::isinstance<T>(a[0])) {
+                    new (self) T(nb::cast<const T &>(a[0]).node);
+                    return;
+                }
                 new (self) T(a.size() == 1 ? convert(a[0]) : convert(a));
             });
         else if constexpr (K == 7)
             c.def(
                 "__init__",
                 [](T *self, nb::object shell, nb::object holes) {
+                    if (holes.is_none() && nb::isinstance<T>(shell)) {
+                        new (self) T(nb::cast<const T &>(shell).node);
+                        return;
+                    }
                     if (auto node = binding::polygon_node(shell, holes)) {
                         new (self) T(std::move(*node));
                         return;
@@ -541,6 +554,10 @@ template <int K> void bind_type(nb::module_ &m)
             c.def(
                 "__init__",
                 [](T *self, nb::object v) {
+                    if (nb::isinstance<T>(v)) {
+                        new (self) T(nb::cast<const T &>(v).node);
+                        return;
+                    }
                     if constexpr (K == 3 || K == 4 || K == 5) {
                         if (auto node = binding::sequence_node(v, Kind(K))) {
                             new (self) T(std::move(*node));
@@ -633,9 +650,19 @@ NB_MODULE(_core, m)
             "value"_a = nb::none())
         .def("__call__", &OJson::call)
         .def("var", &OJson::var)
+        .def("copy", [](const OJson &self) { return OJson(self.copy()); })
         .def("keys", &OJson::keys)
         .def("__len__", &OJson::size)
         .def("__contains__", &OJson::contains)
+        .def(
+            "get",
+            [](const OJson &self, const std::string &key,
+               nb::object default_value) -> nb::object {
+                if (!self.contains(key))
+                    return default_value;
+                return nb::cast(self.get(key));
+            },
+            "key"_a, "default"_a = nb::none())
         .def("__getitem__",
              [](const OJson &self, const std::string &key) {
                  return self.child(key);
@@ -650,18 +677,24 @@ NB_MODULE(_core, m)
                      throw nb::index_error();
                  return self.child(size_t(i));
              })
-        .def("__setitem__", [](OJson &self, const std::string &key,
-                               nb::handle value) { self.set(key, value); })
-        .def("__setitem__",
-             [](OJson &self, int index, nb::handle value) {
-                 const auto &j = self.copy();
-                 if (!j.is_array())
-                     throw nb::type_error("Expected an array");
-                 auto i = index < 0 ? int64_t(j.size()) + index : index;
-                 if (i < 0 || size_t(i) >= j.size())
-                     throw nb::index_error();
-                 self.set(size_t(i), value);
-             })
+        .def(
+            "__setitem__",
+            [](OJson &self, const std::string &key, nb::handle value) {
+                self.set(key, value);
+            },
+            "key"_a, "value"_a.none())
+        .def(
+            "__setitem__",
+            [](OJson &self, int index, nb::handle value) {
+                const auto &j = self.copy();
+                if (!j.is_array())
+                    throw nb::type_error("Expected an array");
+                auto i = index < 0 ? int64_t(j.size()) + index : index;
+                if (i < 0 || size_t(i) >= j.size())
+                    throw nb::index_error();
+                self.set(size_t(i), value);
+            },
+            "index"_a, "value"_a.none())
         .def("__delitem__",
              [](OJson &self, const std::string &key) { self.erase(key); })
         .def("__delitem__",
@@ -681,6 +714,10 @@ NB_MODULE(_core, m)
 
     nb::class_<GeometryView> geometry_view(m, "GeometryView");
     geometry_view
+        .def("copy",
+             [](const GeometryView &self) {
+                 return wrap(mapbox::geojson::snapshot(self.node()));
+             })
         .def(
             "dump",
             [](GeometryView &self, const fs::path &path, int precision,
@@ -847,6 +884,10 @@ NB_MODULE(_core, m)
         .def("dump", &GeoJSON::dump, "path"_a, nb::kw_only(), "precision"_a = 8,
              "only_xy"_a = false, "round_z"_a = nb::none(), ref)
         .def("to_dict", [](GeoJSON &s) { return python(s.node.value()); })
+        .def("copy",
+             [](const GeoJSON &s) {
+                 return wrap(mapbox::geojson::snapshot(s.node));
+             })
         .def_prop_ro("__geo_interface__",
                      [](GeoJSON &s) { return python(s.node.value()); })
         .def("custom_properties",

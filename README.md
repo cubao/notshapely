@@ -137,6 +137,8 @@ Most getters take no arguments, and setters return the object for chaining. `fea
 
 The lower-level `_properties_()` and `_custom_properties_()` methods return live `ojson` references. `ojson[key]` keeps the C++ JSON value and `ojson[key]()` or `ojson[key].var()` converts it to Python. Custom views filter reserved GeoJSON members, and reading or writing a reserved member raises `KeyError`. `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z values with zero and flattens components in order.
 
+`ojson.get(key, default=None)` follows the same C++ value-handle rule for an existing key and returns the supplied default for a missing key. `ojson.copy()` and `.copy()` on geometries, features and feature collections return independent value copies. `GeometryView.copy()` materializes an independent geometry.
+
 `to_json()` and `from_json()` use strings. The MessagePack and Geobuf methods use bytes. `load()` and `dump()` recognize `.json`, `.geojson`, `.mpk`, `.msgpack`, `.pbf` and `.geobuf`. Geobuf uses a single coordinate dimension and encodes numeric IDs as int64 for compatibility with pybind11-geobuf. A LinearRing is a polygon component in Geobuf, and encoding accepts open rings that are closed when decoded. Spatial queries return the indices of features whose bounding boxes intersect the window.
 
 ### Update coordinates for each frame
