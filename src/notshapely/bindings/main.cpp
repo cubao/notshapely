@@ -55,8 +55,8 @@ class OJson
 
     Json copy() const;
     OJson child(std::variant<std::string, size_t> key) const;
-    nb::object var() const;
-    nb::object call() const { return var(); }
+    nb::object value() const;
+    nb::object call() const { return value(); }
     std::vector<std::string> keys() const;
     size_t size() const;
     bool contains(const std::string &key) const;
@@ -313,7 +313,7 @@ OJson OJson::child(std::variant<std::string, size_t> key) const
     return out;
 }
 
-nb::object OJson::var() const { return python(copy()); }
+nb::object OJson::value() const { return python(copy()); }
 
 std::vector<std::string> OJson::keys() const
 {
@@ -649,7 +649,7 @@ NB_MODULE(_core, m)
             },
             "value"_a = nb::none())
         .def("__call__", &OJson::call)
-        .def("var", &OJson::var)
+        .def("value", &OJson::value)
         .def("copy", [](const OJson &self) { return OJson(self.copy()); })
         .def("keys", &OJson::keys)
         .def("__len__", &OJson::size)
@@ -709,7 +709,7 @@ NB_MODULE(_core, m)
              })
         .def("__repr__", [](const OJson &self) {
             return std::string("ojson(") +
-                   nb::cast<std::string>(nb::repr(self.var())) + ")";
+                   nb::cast<std::string>(nb::repr(self.value())) + ")";
         });
 
     nb::class_<GeometryView> geometry_view(m, "GeometryView");

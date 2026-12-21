@@ -92,6 +92,7 @@ def test_ojson_nested_values_keep_cpp_handles():
     props = f._properties_()
     nested = props["nested"]
     assert nested["x"]() == 1
+    assert nested["x"].value() == 1
     nested["x"] = 9
     props["values"][0] = 8
     assert f.properties("nested") == {"x": 9}

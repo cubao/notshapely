@@ -23,6 +23,7 @@ notshapely is a Python library for planar geometry with a Shapely-style API. It 
 - Store data in the customized Mapbox GeoJSON containers with standard library variants and ordered jsoncons JSON. Avoid introducing RapidJSON or pybind11. Read attributes with `attr()` and return the object from `attr(value)`. Expose coordinates through `as_numpy()` as a read-only N×3 float64 snapshot.
 - Share C++ implementations between top-level functions and methods. Accept Geometry and Feature inputs and return Mapbox objects for geometry results. Use Boost.Geometry only for internal XY operations. Populate caches on demand and reuse them. Replace nodes through setters when editing geometry. Never mutate cached coordinates in place.
 - Decode Geobuf directly into Mapbox containers without an intermediate JSON string. Use the same index format in files and memory. Limit pybind11-geobuf to interoperability tests.
+- Keep new APIs minimal. Do not add compatibility aliases for names introduced within the current branch. If a name is replaced before release, remove it and update the tests and documentation.
 
 ## Importing upstream source
 
