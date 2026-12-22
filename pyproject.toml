@@ -3,7 +3,7 @@ requires=["scikit-build-core>=0.10","nanobind>=2.10"]
 build-backend="scikit_build_core.build"
 [project]
 name="notshapely"
-version="0.6.1"
+version="0.6.2"
 requires-python=">=3.9"
 dependencies=["numpy"]
 description = "A Python library for planar geometry with a Shapely-style API."

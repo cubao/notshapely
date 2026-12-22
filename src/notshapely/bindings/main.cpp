@@ -1098,7 +1098,7 @@ NB_MODULE(_core, m)
         m.def(name, get_view);
         batch::unary(m, name, fn);
     };
-    auto binary_op = [&](const char *name, auto fn) {
+    auto binary_methods = [&](const char *name, auto fn) {
         auto call_nodes = [fn](const Node &left, const Node &right) {
             if constexpr (std::is_same_v<decltype(fn(left, right)), Node>)
                 return wrap(fn(left, right));
@@ -1127,6 +1127,9 @@ NB_MODULE(_core, m)
         m.def(name, call_left_view);
         m.def(name, call_right_view);
         m.def(name, call_both_view);
+    };
+    auto binary_op = [&](const char *name, auto fn) {
+        binary_methods(name, fn);
         batch::binary_fn(m, name, fn);
     };
     property("geom_type", ns::geom_type);
@@ -1228,9 +1231,17 @@ NB_MODULE(_core, m)
     property("is_empty", ns::is_empty);
     property("is_valid", ns::is_valid);
     binary_op("distance", ns::distance);
-    binary_op("intersects", ns::intersects);
+    auto intersects = [](const Node &a, const Node &b) {
+        return ns::intersects(a, b);
+    };
+    binary_methods("intersects", intersects);
+    batch::point_predicate_fn(m, "intersects", intersects, true);
     binary_op("disjoint", ns::disjoint);
-    binary_op("contains", ns::contains);
+    auto contains = [](const Node &a, const Node &b) {
+        return ns::contains(a, b);
+    };
+    binary_methods("contains", contains);
+    batch::point_predicate_fn(m, "contains", contains, false);
     binary_op("within", ns::within);
     binary_op("covers", ns::covers);
     binary_op("covered_by", ns::covered_by);

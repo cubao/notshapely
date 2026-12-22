@@ -415,6 +415,7 @@ struct WkbReader
                 buf.remove_prefix(count * width);
             }
         } else {
+            v.reserve(count);
             while (count--)
                 v.push_back(sequence<typename T::value_type>(le, z));
         }
@@ -491,6 +492,7 @@ struct WkbReader
         else {
             auto &children = std::get<Node::Children>(n.data);
             auto count = get<uint32_t>(le);
+            children.reserve(count);
             while (count--)
                 children.push_back(read(depth + 1));
         }
