@@ -188,6 +188,7 @@ struct Operand
             return &nb::inst_ptr<ns::LineString>(v)->node;
         return &node(v);
     }
+    PyObject *raw(size_t i) const { return fixed ? nullptr : storage->get(i); }
 };
 template <class T> nb::object new_geometry(nb::handle type, Node &&value)
 {
@@ -399,6 +400,90 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
         });
     }
 }
+// Point predicates have a common hot shape: a polygon array is paired with a
+// point array, often with the same polygon repeated for many points. Keep the
+// prepared polygon query from the previous item and avoid rebuilding the
+// generic inclusion dispatch for those pairs. All other pairs use the exact
+// existing kernel, so the public semantics remain unchanged.
+template <class F>
+nb::object point_predicate_apply(nb::object x, nb::object y, F fn,
+                                 bool inclusive)
+{
+    if (x.is_none() || y.is_none())
+        return binary_apply(x, y, fn);
+    bool left = is_geometry_handle(x), right = is_geometry_handle(y);
+    if (left && right)
+        return result(fn(node(x), node(y)));
+    auto a = left ? x : objects(x);
+    auto b = right ? y : objects(y);
+    if (!left && !right) {
+        auto pair = numpy().attr("broadcast_arrays")(a, b);
+        a = pair[0];
+        b = pair[1];
+    }
+    auto &layout = left ? b : a;
+    Operand lhs(a), rhs(b);
+    PyObject *last_left_raw = nullptr, *last_right_raw = nullptr;
+    const Node *last_left = nullptr, *last_right = nullptr;
+    bool have_left = false, have_right = false;
+    mapbox::geojson::PointPredicateCache predicate;
+    const mapbox::geojson::PolygonQuery *query = nullptr;
+    bool stripes = true;
+    size_t count = nb::cast<size_t>(layout.attr("size"));
+    return numeric_apply<bool>(layout, [&](size_t i) {
+        auto left_raw = lhs.raw(i), right_raw = rhs.raw(i);
+        bool new_left = !have_left || left_raw != last_left_raw;
+        bool new_right = !have_right || right_raw != last_right_raw;
+        auto p = !left_raw && lhs.fixed
+                     ? lhs.fixed
+                     : (have_left && left_raw == last_left_raw ? last_left
+                                                               : lhs.get(i));
+        auto q = !right_raw && rhs.fixed
+                     ? rhs.fixed
+                     : (have_right && right_raw == last_right_raw ? last_right
+                                                                  : rhs.get(i));
+        if (new_left) {
+            last_left_raw = left_raw;
+            last_left = p;
+            have_left = true;
+        }
+        if (new_right) {
+            last_right_raw = right_raw;
+            last_right = q;
+            have_right = true;
+        }
+        if (!p || !q)
+            return false;
+        if (new_left) {
+            stripes = true;
+            if (left_raw) {
+                size_t run = 1;
+                while (i + run < count && lhs.raw(i + run) == left_raw)
+                    ++run;
+                stripes = run >= 2;
+            } else
+                stripes = count >= 2;
+            query = predicate.prepare(*p, stripes);
+        }
+        auto &point_node = mapbox::geojson::unbox(*q);
+        auto point = std::get_if<mapbox::geojson::Point>(&point_node.data);
+        if (point && query) {
+            if (query->point_queries_ready())
+                return query->test(point->x, point->y, inclusive);
+            return query->test(*predicate.source(), point->x, point->y,
+                               inclusive);
+        }
+        return fn(*p, *q);
+    });
+}
+template <class F> nb::object contains_apply(nb::object x, nb::object y, F fn)
+{
+    return point_predicate_apply(x, y, fn, false);
+}
+template <class F> nb::object intersects_apply(nb::object x, nb::object y, F fn)
+{
+    return point_predicate_apply(x, y, fn, true);
+}
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
     m.def(
@@ -413,5 +498,19 @@ inline nb::object write_output(nb::object value, nb::object out)
         return value;
     numpy().attr("copyto")(out, value);
     return out;
+}
+template <class F> void contains_fn(nb::module_ &m, const char *name, F f)
+{
+    m.def(
+        name,
+        [f](nb::object x, nb::object y) { return contains_apply(x, y, f); },
+        "a"_a.none(), "b"_a.none());
+}
+template <class F> void intersects_fn(nb::module_ &m, const char *name, F f)
+{
+    m.def(
+        name,
+        [f](nb::object x, nb::object y) { return intersects_apply(x, y, f); },
+        "a"_a.none(), "b"_a.none());
 }
 } // namespace batch

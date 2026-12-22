@@ -40,6 +40,7 @@ if(EMSCRIPTEN)
 endif()
 nanobind_add_module(
     _core
+    NOMINSIZE
     src/notshapely/bindings/main.cpp
     src/notshapely/bindings/extras.cpp
     src/notshapely/bindings/array_extras.cpp)

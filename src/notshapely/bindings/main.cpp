@@ -1228,9 +1228,66 @@ NB_MODULE(_core, m)
     property("is_empty", ns::is_empty);
     property("is_valid", ns::is_valid);
     binary_op("distance", ns::distance);
-    binary_op("intersects", ns::intersects);
+    auto intersects = [](const Node &a, const Node &b) {
+        return ns::intersects(a, b);
+    };
+    auto intersects_call = [intersects](const Node &left, const Node &right) {
+        return intersects(left, right);
+    };
+    auto intersects_geo = [intersects_call](const GeoJSON &a,
+                                            const GeoJSON &b) {
+        return intersects_call(a.node, b.node);
+    };
+    auto intersects_left_view = [intersects_call](const GeometryView &a,
+                                                  const GeoJSON &b) {
+        return intersects_call(a.node(), b.node);
+    };
+    auto intersects_right_view = [intersects_call](const GeoJSON &a,
+                                                   const GeometryView &b) {
+        return intersects_call(a.node, b.node());
+    };
+    auto intersects_both_view = [intersects_call](const GeometryView &a,
+                                                  const GeometryView &b) {
+        return intersects_call(a.node(), b.node());
+    };
+    base.def("intersects", intersects_geo);
+    geometry_view.def("intersects", intersects_left_view);
+    geometry_view.def("intersects", intersects_both_view);
+    m.def("intersects", intersects_geo);
+    m.def("intersects", intersects_left_view);
+    m.def("intersects", intersects_right_view);
+    m.def("intersects", intersects_both_view);
+    batch::intersects_fn(m, "intersects", intersects);
     binary_op("disjoint", ns::disjoint);
-    binary_op("contains", ns::contains);
+    auto contains = [](const Node &a, const Node &b) {
+        return ns::contains(a, b);
+    };
+    auto contains_call = [contains](const Node &left, const Node &right) {
+        return contains(left, right);
+    };
+    auto contains_geo = [contains_call](const GeoJSON &a, const GeoJSON &b) {
+        return contains_call(a.node, b.node);
+    };
+    auto contains_left_view = [contains_call](const GeometryView &a,
+                                              const GeoJSON &b) {
+        return contains_call(a.node(), b.node);
+    };
+    auto contains_right_view = [contains_call](const GeoJSON &a,
+                                               const GeometryView &b) {
+        return contains_call(a.node, b.node());
+    };
+    auto contains_both_view = [contains_call](const GeometryView &a,
+                                              const GeometryView &b) {
+        return contains_call(a.node(), b.node());
+    };
+    base.def("contains", contains_geo);
+    geometry_view.def("contains", contains_left_view);
+    geometry_view.def("contains", contains_both_view);
+    m.def("contains", contains_geo);
+    m.def("contains", contains_left_view);
+    m.def("contains", contains_right_view);
+    m.def("contains", contains_both_view);
+    batch::contains_fn(m, "contains", contains);
     binary_op("within", ns::within);
     binary_op("covers", ns::covers);
     binary_op("covered_by", ns::covered_by);

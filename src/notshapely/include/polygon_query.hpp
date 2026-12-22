@@ -261,6 +261,30 @@ class PolygonQuery
         }
         return false;
     }
+    // One-shot callers can skip the Y-stripe build. Reuse the same robust
+    // location rules while walking the source rings directly.
+    bool test(const Node &v, double x, double y, bool inclusive) const
+    {
+        if (prepared)
+            return test(x, y, inclusive);
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return false;
+        auto single = std::get_if<g::polygon<double>>(&v.data);
+        auto multi = std::get_if<g::multi_polygon<double>>(&v.data);
+        if (!single && !multi)
+            return false;
+        XY p{x, y};
+        for (size_t i = 0; i < polys.size(); ++i) {
+            auto &poly = polys[i];
+            if (poly.empty())
+                continue;
+            auto &source = single ? *single : (*multi)[i];
+            int state = locate(poly, p, &source).first;
+            if (state > 0 || (inclusive && state == 0))
+                return true;
+        }
+        return false;
+    }
     // A whole tree leaf can be accepted or rejected when its rectangle
     // avoids the boundary. Return no decision for mixed or costly leaves.
     std::optional<bool> classify(const planar::Box &block, bool inclusive) const

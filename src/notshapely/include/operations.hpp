@@ -130,6 +130,26 @@ inline const PolygonQuery *polygon_query(const Node &n, bool stripes = true)
         polygon->prepare(v);
     return polygon.get();
 }
+// Core point-in-polygon state shared by batch bindings and C++ callers. The
+// binding only identifies repeated Python objects. Query construction and the
+// prepared versus one-shot decision stay with the geometry implementation.
+struct PointPredicateCache
+{
+    const Node *polygon = nullptr;
+    const PolygonQuery *query = nullptr;
+
+    const PolygonQuery *prepare(const Node &polygon_node, bool stripes)
+    {
+        auto &polygon_value = unbox(polygon_node);
+        if (polygon != &polygon_value || !query ||
+            (stripes && !query->point_queries_ready())) {
+            polygon = &polygon_value;
+            query = polygon_query(polygon_value, stripes);
+        }
+        return query;
+    }
+    const Node *source() const { return polygon; }
+};
 inline Node snapshot(const Node &n)
 {
     // Share only the cache of the current value. Setters replace the whole
