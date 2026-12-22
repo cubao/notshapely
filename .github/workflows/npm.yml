@@ -1,0 +1,59 @@
+name: npm
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested tarball to npm (main only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+          actions-cache-folder: emsdk-cache
+      - run: make npm-pack NODE="$EMSDK_NODE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: dist/cubao-notshapely-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.publish &&
+      github.repository == 'cubao/notshapely' && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    concurrency: publish-npm
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@cubao/notshapely
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+          path: dist
+      - run: npm publish ./dist/cubao-notshapely-*.tgz --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org
