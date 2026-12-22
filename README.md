@@ -14,6 +14,27 @@ python3 -m pip install notshapely
 
 The [tutorial and migration guide](src/notshapely/tutorial.md) covers Shapely and pybind11-geobuf. Run `python3 -m notshapely` to read the installed version in your terminal, or save the Markdown for offline use.
 
+### JavaScript and WebAssembly
+
+The same C++17 core is available as the npm package [`@cubao/notshapely`](https://www.npmjs.com/package/@cubao/notshapely). It uses direct Embind bindings and keeps geometry objects in WASM. Feature and collection children are path views into the same C++ tree, so a coordinate edit through a child view updates its owner without serializing the full GeoJSON value.
+
+```sh
+npm install @cubao/notshapely
+```
+
+```js
+import create, { Point, Feature } from "@cubao/notshapely";
+
+const ns = await create();
+const region = ns.box(0, 0, 3, 4);
+console.log(region.area); // 12
+console.log(region.contains(new Point(1, 2)));
+const feature = new Feature(new Point(1, 2), { name: "origin" });
+feature.geometry.setCoordinates([2, 3], 2);
+```
+
+Constructors, measurements, predicates, overlay and editing operations, geometry collections and features, WKT/WKB/GeoJSON/MessagePack/Geobuf/Polyline I/O, STRtree, Flatbush/RBush, hull helpers and coordinate transforms are exposed from the same core. Binary encoders return `Uint8Array`. Run `make npm-test` for the local WASM regression and `node benchmarks/wasm/geometry.mjs` for the optional Turf comparison.
+
 ```sh
 python3 -m notshapely > tutorial.md
 ```
@@ -225,6 +246,11 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make benchmark_spatial` | Measure Geobuf indexes and compare rectangle trees with geoindex-rs and rstar-python |
 | `make benchmark_docs` | Run the comparison suites and regenerate the [benchmark reports](docs/benchmarks.md) |
 | `make benchmark_docs_check` | Check the reports against saved measurements without timing anything |
+| `make wasm` | Build the direct C++ WebAssembly module |
+| `make npm-test` | Build and test the npm package locally |
+| `make npm-benchmark` | Run the WASM point-in-polygon benchmark |
+| `make npm-pack` | Pack and install-test the npm tarball |
+| `make release_to_npm` | Dispatch the trusted-publisher npm workflow on `main` |
 | `make package` | Build the source distribution and wheel |
 | `make install` | Install the local wheel |
 
@@ -248,6 +274,10 @@ console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area"))
 ```
 
 On pull requests the Wheels workflow builds a source distribution and tests the Pyodide wheel with NumPy, spatial indexes, Geobuf, Polyline, coordinate transforms and type stubs. Download `wheels-pyodide` and select the file matching your Python and Pyodide ABI.
+
+### Publishing to npm
+
+Configure an npm Trusted Publisher for `@cubao/notshapely` with repository `cubao/notshapely`, workflow `npm.yml` and environment `npm`. After the release commit is on `main`, run `make release_to_npm`. The workflow rebuilds the WASM module, runs the Node regression and tarball install test, then publishes only after the tested artifact is available.
 
 ### Publishing to PyPI
 

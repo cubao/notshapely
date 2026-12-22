@@ -1,4 +1,4 @@
-.PHONY: build test install package format lint lint_install benchmark clean
+.PHONY: build test install package format lint lint_install benchmark clean wasm npm npm-test npm-pack npm-benchmark npm-dry-run npm-publish release_to_npm
 .venv/bin/python:
 	uv venv --python 3.12
 build: .venv/bin/python
@@ -32,6 +32,52 @@ MANYLINUX2014_ONLY ?= false
 release_to_pypi:
 	gh workflow run wheels.yml --repo cubao/notshapely --ref main \
 		-f publish=true -f manylinux2014_only="$(MANYLINUX2014_ONLY)"
+
+# ---- direct C++ WebAssembly and npm package ----
+EMXX ?= em++
+WASM_SOURCE := src/notshapely/wasm.cpp
+WASM_DIR := wasm
+WASM_MODULE := $(WASM_DIR)/notshapely.mjs
+WASM_BINARY := $(WASM_DIR)/notshapely.wasm
+NPM_DIR := npm
+NPM_REGISTRY ?= https://registry.npmjs.org
+NPM_VERSION := $(shell node -p 'require("./npm/package.json").version')
+NPM_TARBALL := dist/cubao-notshapely-$(NPM_VERSION).tgz
+WASM_CXXFLAGS := -std=c++17 -O3 -flto -fexceptions -I src/notshapely/include
+WASM_LDFLAGS := -lembind -s MODULARIZE=1 -s EXPORT_NAME=createNotshapely -s EXPORT_ES6=1 -s ENVIRONMENT=web,node -s ALLOW_MEMORY_GROWTH=1 -s DISABLE_EXCEPTION_CATCHING=0
+
+wasm: $(WASM_MODULE) $(WASM_BINARY)
+
+$(WASM_MODULE) $(WASM_BINARY): $(WASM_SOURCE) $(shell find src/notshapely/include -type f)
+	@mkdir -p $(WASM_DIR)
+	$(EMXX) $(WASM_CXXFLAGS) $(WASM_SOURCE) $(WASM_LDFLAGS) -o $(WASM_MODULE)
+
+# Assemble a package from tracked JS/TS sources and the locally built module.
+npm: wasm
+	cp $(WASM_MODULE) $(WASM_BINARY) $(NPM_DIR)/
+
+.PHONY: npm-test npm-pack npm-dry-run npm-publish
+npm-test: npm
+	node tests/wasm/test.mjs
+
+npm-benchmark: npm
+	node benchmarks/wasm/geometry.mjs
+
+npm-pack: npm-test
+	mkdir -p dist
+	cd $(NPM_DIR) && npm pack --pack-destination ../dist
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+		npm install --prefix "$$tmp" --offline --ignore-scripts --no-save --no-audit --no-fund "$(abspath $(NPM_TARBALL))"; \
+		node tests/wasm/test.mjs "$$tmp/node_modules/@cubao/notshapely"
+
+NPM_PUBLISH := npm publish "./$(NPM_TARBALL)" --ignore-scripts --access public --registry=$(NPM_REGISTRY)
+npm-dry-run: npm-pack
+	$(NPM_PUBLISH) --dry-run
+npm-publish: npm-pack
+	$(NPM_PUBLISH)
+
+release_to_npm:
+	gh workflow run npm.yml --repo cubao/notshapely --ref main -f publish=true
 
 install: package .venv/bin/python
 	uv pip install --reinstall-package notshapely --find-links dist notshapely==0.6.1

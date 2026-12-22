@@ -1,0 +1,37 @@
+{
+  "name": "@cubao/notshapely",
+  "version": "0.6.1",
+  "description": "Planar geometry for JavaScript and WebAssembly with a Shapely-style API",
+  "type": "module",
+  "main": "index.mjs",
+  "module": "index.mjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "default": "./index.mjs"
+    },
+    "./notshapely.mjs": "./notshapely.mjs",
+    "./notshapely.wasm": "./notshapely.wasm"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "notshapely.mjs",
+    "notshapely.wasm",
+    "README.md"
+  ],
+  "keywords": [
+    "geometry",
+    "geojson",
+    "shapely",
+    "wasm",
+    "webassembly",
+    "gis"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cubao/notshapely.git"
+  }
+}
