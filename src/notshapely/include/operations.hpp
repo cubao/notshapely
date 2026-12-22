@@ -148,7 +148,20 @@ struct PointPredicateCache
         }
         return query;
     }
-    const Node *source() const { return polygon; }
+    std::optional<bool> test(const Node &polygon_node, const Node &point_node,
+                             size_t repetitions, bool inclusive)
+    {
+        auto &point_value = unbox(point_node);
+        auto point = std::get_if<Point>(&point_value.data);
+        if (!point)
+            return {};
+        auto *candidate = prepare(polygon_node, repetitions >= 2);
+        if (!candidate)
+            return {};
+        if (candidate->point_queries_ready())
+            return candidate->test(point->x, point->y, inclusive);
+        return candidate->test(*polygon, point->x, point->y, inclusive);
+    }
 };
 inline Node snapshot(const Node &n)
 {

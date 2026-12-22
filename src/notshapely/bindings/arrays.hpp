@@ -427,8 +427,7 @@ nb::object point_predicate_apply(nb::object x, nb::object y, F fn,
     const Node *last_left = nullptr, *last_right = nullptr;
     bool have_left = false, have_right = false;
     mapbox::geojson::PointPredicateCache predicate;
-    const mapbox::geojson::PolygonQuery *query = nullptr;
-    bool stripes = true;
+    size_t repetitions = 1;
     size_t count = nb::cast<size_t>(layout.attr("size"));
     return numeric_apply<bool>(layout, [&](size_t i) {
         auto left_raw = lhs.raw(i), right_raw = rhs.raw(i);
@@ -455,34 +454,18 @@ nb::object point_predicate_apply(nb::object x, nb::object y, F fn,
         if (!p || !q)
             return false;
         if (new_left) {
-            stripes = true;
+            repetitions = 1;
             if (left_raw) {
-                size_t run = 1;
-                while (i + run < count && lhs.raw(i + run) == left_raw)
-                    ++run;
-                stripes = run >= 2;
+                while (i + repetitions < count &&
+                       lhs.raw(i + repetitions) == left_raw)
+                    ++repetitions;
             } else
-                stripes = count >= 2;
-            query = predicate.prepare(*p, stripes);
+                repetitions = count;
         }
-        auto &point_node = mapbox::geojson::unbox(*q);
-        auto point = std::get_if<mapbox::geojson::Point>(&point_node.data);
-        if (point && query) {
-            if (query->point_queries_ready())
-                return query->test(point->x, point->y, inclusive);
-            return query->test(*predicate.source(), point->x, point->y,
-                               inclusive);
-        }
+        if (auto fast = predicate.test(*p, *q, repetitions, inclusive))
+            return *fast;
         return fn(*p, *q);
     });
-}
-template <class F> nb::object contains_apply(nb::object x, nb::object y, F fn)
-{
-    return point_predicate_apply(x, y, fn, false);
-}
-template <class F> nb::object intersects_apply(nb::object x, nb::object y, F fn)
-{
-    return point_predicate_apply(x, y, fn, true);
 }
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
@@ -499,18 +482,14 @@ inline nb::object write_output(nb::object value, nb::object out)
     numpy().attr("copyto")(out, value);
     return out;
 }
-template <class F> void contains_fn(nb::module_ &m, const char *name, F f)
+template <class F>
+void point_predicate_fn(nb::module_ &m, const char *name, F f, bool inclusive)
 {
     m.def(
         name,
-        [f](nb::object x, nb::object y) { return contains_apply(x, y, f); },
-        "a"_a.none(), "b"_a.none());
-}
-template <class F> void intersects_fn(nb::module_ &m, const char *name, F f)
-{
-    m.def(
-        name,
-        [f](nb::object x, nb::object y) { return intersects_apply(x, y, f); },
+        [f, inclusive](nb::object x, nb::object y) {
+            return point_predicate_apply(x, y, f, inclusive);
+        },
         "a"_a.none(), "b"_a.none());
 }
 } // namespace batch
