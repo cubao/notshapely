@@ -35,13 +35,14 @@ release_to_pypi:
 
 # ---- direct C++ WebAssembly and npm package ----
 EMXX ?= em++
+NODE ?= node
 WASM_SOURCE := src/notshapely/wasm.cpp
 WASM_DIR := wasm
 WASM_MODULE := $(WASM_DIR)/notshapely.mjs
 WASM_BINARY := $(WASM_DIR)/notshapely.wasm
 NPM_DIR := npm
 NPM_REGISTRY ?= https://registry.npmjs.org
-NPM_VERSION := $(shell node -p 'require("./npm/package.json").version')
+NPM_VERSION := $(shell $(NODE) -p 'require("./npm/package.json").version')
 NPM_TARBALL := dist/cubao-notshapely-$(NPM_VERSION).tgz
 WASM_CXXFLAGS := -std=c++17 -O3 -flto -fexceptions -I src/notshapely/include
 WASM_LDFLAGS := -lembind -s MODULARIZE=1 -s EXPORT_NAME=createNotshapely -s EXPORT_ES6=1 -s ENVIRONMENT=web,node -s ALLOW_MEMORY_GROWTH=1 -s DISABLE_EXCEPTION_CATCHING=0
@@ -58,17 +59,17 @@ npm: wasm
 
 .PHONY: npm-test npm-pack npm-dry-run npm-publish
 npm-test: npm
-	node tests/wasm/test.mjs
+	$(NODE) tests/wasm/test.mjs
 
 npm-benchmark: npm
-	node benchmarks/wasm/geometry.mjs
+	$(NODE) benchmarks/wasm/geometry.mjs
 
 npm-pack: npm-test
 	mkdir -p dist
 	cd $(NPM_DIR) && npm pack --pack-destination ../dist
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 		npm install --prefix "$$tmp" --offline --ignore-scripts --no-save --no-audit --no-fund "$(abspath $(NPM_TARBALL))"; \
-		node tests/wasm/test.mjs "$$tmp/node_modules/@cubao/notshapely"
+		$(NODE) tests/wasm/test.mjs "$$tmp/node_modules/@cubao/notshapely"
 
 NPM_PUBLISH := npm publish "./$(NPM_TARBALL)" --ignore-scripts --access public --registry=$(NPM_REGISTRY)
 npm-dry-run: npm-pack

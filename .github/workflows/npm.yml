@@ -22,12 +22,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          package-manager-cache: false
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: latest
           actions-cache-folder: emsdk-cache
-      - run: make npm-pack
+      - run: make npm-pack NODE="$EMSDK_NODE"
       - uses: actions/upload-artifact@v4
         with:
           name: npm-package
@@ -53,7 +52,6 @@ jobs:
         with:
           node-version: "22"
           registry-url: https://registry.npmjs.org
-          package-manager-cache: false
       - uses: actions/download-artifact@v4
         with:
           name: npm-package
