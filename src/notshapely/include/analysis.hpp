@@ -1,6 +1,7 @@
 #pragma once
 #include <accessors.hpp>
 #include <boost/geometry/algorithms/point_on_surface.hpp>
+#include <queue>
 namespace ns
 {
 inline std::string relate(const Node &a, const Node &b)
@@ -131,6 +132,136 @@ namespace op
 // Index single long lines only. MultiLineString offsets must never include
 // a fictitious segment between two components.
 using Path = std::vector<Position>;
+
+// Douglas-Peucker is evaluated on the stored Mapbox coordinates so XYZ input
+// participates in both the projection and the distance comparison. This
+// follows cubao's douglas_simplify implementation without converting the path
+// to Boost.Geometry's XY-only point type.
+struct DouglasLineSegment
+{
+    const Position &a;
+    const Position &b;
+    const double dx;
+    const double dy;
+    const double dz;
+    const double len2;
+    const double inv_len2;
+
+    DouglasLineSegment(const Position &a_, const Position &b_)
+        : a(a_), b(b_), dx(b.x - a.x), dy(b.y - a.y), dz(b.z - a.z),
+          len2(dx * dx + dy * dy + dz * dz), inv_len2(1. / len2)
+    {
+    }
+
+    double distance2(const Position &p) const
+    {
+        const double px = p.x - a.x;
+        const double py = p.y - a.y;
+        const double pz = p.z - a.z;
+        const double dot = px * dx + py * dy + pz * dz;
+        if (dot <= 0)
+            return px * px + py * py + pz * pz;
+        if (dot >= len2) {
+            const double qx = p.x - b.x;
+            const double qy = p.y - b.y;
+            const double qz = p.z - b.z;
+            return qx * qx + qy * qy + qz * qz;
+        }
+        const double qx = a.x + dot * inv_len2 * dx - p.x;
+        const double qy = a.y + dot * inv_len2 * dy - p.y;
+        const double qz = a.z + dot * inv_len2 * dz - p.z;
+        return qx * qx + qy * qy + qz * qz;
+    }
+};
+
+using DouglasMask = std::vector<unsigned char>;
+
+inline void douglas_simplify(const Path &coords, DouglasMask &to_keep, size_t i,
+                             size_t j, double epsilon2)
+{
+    to_keep[i] = to_keep[j] = 1;
+    if (j - i <= 1)
+        return;
+    DouglasLineSegment line(coords[i], coords[j]);
+    double max_dist2 = 0;
+    size_t max_index = i;
+    for (size_t k = i + 1; k < j; ++k) {
+        const double dist2 = line.distance2(coords[k]);
+        if (dist2 > max_dist2) {
+            max_dist2 = dist2;
+            max_index = k;
+        }
+    }
+    if (max_dist2 <= epsilon2)
+        return;
+    douglas_simplify(coords, to_keep, i, max_index, epsilon2);
+    douglas_simplify(coords, to_keep, max_index, j, epsilon2);
+}
+
+inline void douglas_simplify_iter(const Path &coords, DouglasMask &to_keep,
+                                  double epsilon2)
+{
+    std::queue<std::pair<size_t, size_t>> q;
+    q.emplace(0, to_keep.size() - 1);
+    while (!q.empty()) {
+        auto [i, j] = q.front();
+        q.pop();
+        to_keep[i] = to_keep[j] = 1;
+        if (j - i <= 1)
+            continue;
+        DouglasLineSegment line(coords[i], coords[j]);
+        double max_dist2 = 0;
+        size_t max_index = i;
+        for (size_t k = i + 1; k < j; ++k) {
+            const double dist2 = line.distance2(coords[k]);
+            if (dist2 > max_dist2) {
+                max_dist2 = dist2;
+                max_index = k;
+            }
+        }
+        if (max_dist2 <= epsilon2)
+            continue;
+        q.emplace(i, max_index);
+        q.emplace(max_index, j);
+    }
+}
+
+inline DouglasMask douglas_simplify_mask(const Path &coords, double epsilon,
+                                         bool recursive = true)
+{
+    DouglasMask mask(coords.size(), 0);
+    if (coords.empty())
+        return mask;
+    const double epsilon2 = epsilon * epsilon;
+    if (recursive)
+        douglas_simplify(coords, mask, 0, mask.size() - 1, epsilon2);
+    else
+        douglas_simplify_iter(coords, mask, epsilon2);
+    return mask;
+}
+
+inline std::vector<size_t> douglas_simplify_indexes(const Path &coords,
+                                                    double epsilon,
+                                                    bool recursive = true)
+{
+    auto mask = douglas_simplify_mask(coords, epsilon, recursive);
+    std::vector<size_t> indexes;
+    indexes.reserve(coords.size());
+    for (size_t i = 0; i < mask.size(); ++i)
+        if (mask[i])
+            indexes.push_back(i);
+    return indexes;
+}
+
+inline Path douglas_simplify(const Path &coords, double epsilon,
+                             bool recursive = true)
+{
+    Path out;
+    for (auto i : douglas_simplify_indexes(coords, epsilon, recursive))
+        out.push_back(coords[i]);
+    return out;
+}
+
 inline const Path *single_line(const Node &v)
 {
     const Path *p = std::get_if<Line>(&v.data);
@@ -340,25 +471,11 @@ inline Node simplify(const Node &n, double tol, bool preserve)
                 visit_lines(x, [&](auto &line) {
                     if (line.size() < 3)
                         return;
-                    op::L l, s;
-                    op::copy_line(l, line);
-                    boost::geometry::simplify(l, s, tol);
+                    auto reduced = op::douglas_simplify(line, tol);
                     if constexpr (std::is_same_v<std::decay_t<decltype(line)>,
                                                  Ring>) {
-                        if (s.size() < 4 && preserve)
+                        if (reduced.size() < 4 && preserve)
                             return;
-                    }
-                    auto it = line.begin();
-
-                    std::decay_t<decltype(line)> reduced;
-                    it = line.begin();
-                    for (auto &p : s) {
-                        while (it != line.end() &&
-                               (it->x != p.x() || it->y != p.y()))
-                            ++it;
-                        if (it == line.end())
-                            return;
-                        reduced.push_back(*it++);
                     }
                     line = std::move(reduced);
                 });

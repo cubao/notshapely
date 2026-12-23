@@ -68,6 +68,21 @@ def test_linear():
     ).coordinates() == [[0, 0], [1, 2]]
 
 
+def test_simplify_uses_xyz_distance():
+    line = ns.LineString([(0, 0, 0), (1, 0, 10), (2, 0, 0)])
+    assert line.simplify(1, preserve_topology=False).coordinates() == [
+        [0, 0, 0],
+        [1, 0, 10],
+        [2, 0, 0],
+    ]
+
+    flat = ns.LineString([(0, 0, 0), (1, 0, 0.5), (2, 0, 0)])
+    assert flat.simplify(1, preserve_topology=False).coordinates() == [
+        [0, 0, 0],
+        [2, 0, 0],
+    ]
+
+
 def test_surface():
     p = ns.box(0, 0, 4, 4).difference(ns.box(1, 1, 3, 3))
     assert p.contains(p.representative_point())
