@@ -153,9 +153,20 @@ def test_wkt_empty_members(text):
     assert ns.get_num_geometries(actual) == sh.get_num_geometries(reference)
     assert ns.get_num_coordinates(actual) == sh.get_num_coordinates(reference)
     assert actual.is_empty == reference.is_empty
-    assert actual.wkb == reference.wkb
-    assert ns.from_wkt(actual.wkt).wkb == reference.wkb
-    assert ns.from_wkt(ns.from_wkb(reference.wkb).wkt).wkb == reference.wkb
+    expected = reference.wkb
+    if reference.has_z and sh.geos_version < (3, 12):
+        # GEOS 3.11 drops Z on the first empty member. Use its standalone
+        # XYZ encoding and keep the collection header and other bytes intact.
+        first = sh.get_geometry(reference, 0)
+        assert first.is_empty
+        empty_z = sh.from_wkt(f"{first.geom_type} Z EMPTY")
+        start = 9  # byte order, type and member count
+        end = start + len(first.wkb)
+        assert expected[start:end] == first.wkb
+        expected = expected[:start] + empty_z.wkb + expected[end:]
+    assert actual.wkb == expected
+    assert ns.from_wkt(actual.wkt).wkb == expected
+    assert ns.from_wkt(ns.from_wkb(reference.wkb).wkt).wkb == expected
 
 
 @pytest.mark.parametrize(
