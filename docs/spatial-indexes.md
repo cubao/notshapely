@@ -50,7 +50,7 @@ If loading fails, the previous index and data remain available. The loader check
 
 The reader keeps the stored leaf order, checks child links and feature numbers, and reconstructs parent bounds. File and memory indexes use the same bytes. [Tests](../tests/test_geobuf_index.py) read a pair of files written by 0.4.1. You can keep using an existing index with its matching data. Rebuild only the index to give previously unordered leaves the new spatial ordering. Rebuild it whenever the data changes.
 
-On macOS or Linux, run `.venv/bin/python benchmarks/geobuf_memory.py` to measure file and in-memory builds in fresh Python processes. The benchmark writes 100,000 XYZ LineString features with nested properties in a separate process. It reports the median of five builds and the increase in peak resident memory after loading the input. It also compares the two indexes byte for byte.
+On macOS or Linux, run `.venv/bin/python benchmarks/geobuf_memory.py` to measure file and in-memory builds in fresh Python processes. The benchmark writes 100,000 XYZ LineString features with nested properties in a separate process. It reports the median of five builds and the increase in peak resident memory after loading the input. It also compares the two indexes byte for byte. See the [0.7.0 memory and build times](history/README.md#geobuf-index-builds) for seven paired runs against 0.6.3.
 
 ## Workloads
 
@@ -72,47 +72,47 @@ Time (µs) · [All 42 cases](spatial-indexes.csv)
 
 | Operation | Size | notshapely | Baseline | geoindex-rs | rstar-python | Baseline / current |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `flat.build` | 1,024 | 22.66 | 22.59 | 25.08 | 89.83 | 1.00× |
-| `flat.search.0.01` | 1,024 | 0.1177 | 0.1168 | 1.23 | 0.1846 | 0.99× |
-| `flat.search.0.5` | 1,024 | 1.44 | 1.44 | 1.64 | 2.11 | 1.00× |
-| `flat.batch.32.0.01` | 1,024 | 2.10 | 2.13 | — | 1.43 | 1.02× |
-| `flat.batch.1024.0.01` | 1,024 | 42.18 | 43.06 | — | 33.64 | 1.02× |
-| `flat.batch.8.0.5` | 1,024 | 3.61 | 3.62 | — | 4.01 | 1.00× |
-| `flat.nearest.1` | 1,024 | 0.3097 | 0.3189 | 1.51 | — | 1.03× |
-| `flat.nearest.5` | 1,024 | 0.4647 | 0.4768 | 1.65 | — | 1.03× |
-| `flat.nearest.50` | 1,024 | 2.19 | 2.23 | 2.74 | — | 1.01× |
-| `flat.to_bytes` | 1,024 | 2.13 | 2.16 | 0.4950 | — | 1.01× |
-| `flat.from_bytes` | 1,024 | 6.23 | 5.98 | — | — | 0.96× |
-| `mutable.load` | 1,024 | 105.81 | 108.51 | — | 207.87 | 1.03× |
-| `mutable.search.0.01` | 1,024 | 0.0920 | 0.0926 | — | 0.1836 | 1.01× |
-| `outlier.build` | 1,024 | 44.56 | 44.92 | 23.14 | 86.18 | 1.01× |
-| `outlier.search.0.01` | 1,024 | 0.1167 | 0.1207 | 1.79 | 0.1849 | 1.03× |
-| `outlier.nearest.5` | 1,024 | 0.6066 | 0.6074 | 8.31 | — | 1.00× |
-| `geobuf.build` | 1,024 | 536.58 | 545.33 | — | — | 1.02× |
-| `geobuf.open` | 1,024 | 6.37 | 6.55 | — | — | 1.03× |
-| `geobuf.query.0.01` | 1,024 | 0.0906 | 0.0908 | — | — | 1.00× |
-| `geobuf.query.0.1` | 1,024 | 0.2750 | 0.2775 | — | — | 1.01× |
-| `geobuf.query.1.0` | 1,024 | 11.61 | 11.85 | — | — | 1.02× |
-| `flat.build` | 100,000 | 2150.29 | 2273.12 | 5549.88 | 13917.04 | 1.06× |
-| `flat.search.0.01` | 100,000 | 0.4141 | 0.4179 | 1.21 | 0.4724 | 1.01× |
-| `flat.search.0.5` | 100,000 | 106.04 | 106.18 | 22.87 | 148.40 | 1.00× |
-| `flat.batch.32.0.01` | 100,000 | 5.60 | 5.62 | — | 4.39 | 1.00× |
-| `flat.batch.1024.0.01` | 100,000 | 173.44 | 167.91 | — | 261.52 | 0.97× |
-| `flat.batch.8.0.5` | 100,000 | 99.10 | 99.50 | — | 242.35 | 1.00× |
-| `flat.nearest.1` | 100,000 | 0.6334 | 0.6301 | 1.80 | — | 0.99× |
-| `flat.nearest.5` | 100,000 | 0.8984 | 0.8861 | 1.98 | — | 0.99× |
-| `flat.nearest.50` | 100,000 | 2.92 | 2.88 | 3.22 | — | 0.99× |
-| `flat.to_bytes` | 100,000 | 202.71 | 203.26 | 53.82 | — | 1.00× |
-| `flat.from_bytes` | 100,000 | 616.94 | 650.58 | — | — | 1.05× |
-| `mutable.load` | 100,000 | 11846.12 | 12657.75 | — | 26247.04 | 1.07× |
-| `mutable.search.0.01` | 100,000 | 0.4213 | 0.4297 | — | 0.4828 | 1.02× |
-| `outlier.build` | 100,000 | 4189.46 | 4073.83 | 3047.12 | 13755.58 | 0.97× |
-| `outlier.search.0.01` | 100,000 | 0.4196 | 0.4167 | 76.36 | 0.4848 | 0.99× |
-| `outlier.nearest.5` | 100,000 | 1.23 | 1.25 | 1294.95 | — | 1.02× |
-| `geobuf.build` | 100,000 | 54849.58 | 54813.46 | — | — | 1.00× |
-| `geobuf.open` | 100,000 | 595.79 | 620.75 | — | — | 1.04× |
-| `geobuf.query.0.01` | 100,000 | 0.3296 | 0.3301 | — | — | 1.00× |
-| `geobuf.query.0.1` | 100,000 | 25.66 | 27.56 | — | — | 1.07× |
-| `geobuf.query.1.0` | 100,000 | 1328.69 | 1342.12 | — | — | 1.01× |
+| `flat.build` | 1,024 | 21.15 | 21.26 | 25.84 | 96.83 | 1.01× |
+| `flat.search.0.01` | 1,024 | 0.1172 | 0.1206 | 1.27 | 0.1962 | 1.03× |
+| `flat.search.0.5` | 1,024 | 1.49 | 1.62 | 1.74 | 2.20 | 1.08× |
+| `flat.batch.32.0.01` | 1,024 | 2.16 | 2.13 | — | 1.49 | 0.99× |
+| `flat.batch.1024.0.01` | 1,024 | 45.72 | 45.46 | — | 34.13 | 0.99× |
+| `flat.batch.8.0.5` | 1,024 | 3.76 | 3.60 | — | 4.24 | 0.96× |
+| `flat.nearest.1` | 1,024 | 0.2888 | 0.3093 | 1.67 | — | 1.07× |
+| `flat.nearest.5` | 1,024 | 0.4756 | 0.4875 | 1.75 | — | 1.03× |
+| `flat.nearest.50` | 1,024 | 2.12 | 2.22 | 3.01 | — | 1.05× |
+| `flat.to_bytes` | 1,024 | 2.10 | 2.13 | 0.7539 | — | 1.02× |
+| `flat.from_bytes` | 1,024 | 6.35 | 7.28 | — | — | 1.15× |
+| `mutable.load` | 1,024 | 93.84 | 98.07 | — | 240.77 | 1.05× |
+| `mutable.search.0.01` | 1,024 | 0.0950 | 0.0998 | — | 0.1984 | 1.05× |
+| `outlier.build` | 1,024 | 43.22 | 45.75 | 29.67 | 92.30 | 1.06× |
+| `outlier.search.0.01` | 1,024 | 0.1392 | 0.1281 | 1.99 | 0.1945 | 0.92× |
+| `outlier.nearest.5` | 1,024 | 0.6134 | 0.6008 | 8.76 | — | 0.98× |
+| `geobuf.build` | 1,024 | 414.23 | 469.10 | — | — | 1.13× |
+| `geobuf.open` | 1,024 | 6.15 | 6.61 | — | — | 1.07× |
+| `geobuf.query.0.01` | 1,024 | 0.0853 | 0.0937 | — | — | 1.10× |
+| `geobuf.query.0.1` | 1,024 | 0.2791 | 0.2875 | — | — | 1.03× |
+| `geobuf.query.1.0` | 1,024 | 11.05 | 11.82 | — | — | 1.07× |
+| `flat.build` | 100,000 | 2052.79 | 2274.71 | 6083.58 | 15618.50 | 1.11× |
+| `flat.search.0.01` | 100,000 | 0.4196 | 0.4356 | 1.40 | 0.5245 | 1.04× |
+| `flat.search.0.5` | 100,000 | 109.97 | 137.76 | 29.41 | 172.64 | 1.25× |
+| `flat.batch.32.0.01` | 100,000 | 5.87 | 6.08 | — | 4.77 | 1.04× |
+| `flat.batch.1024.0.01` | 100,000 | 198.27 | 179.13 | — | 183.88 | 0.90× |
+| `flat.batch.8.0.5` | 100,000 | 101.53 | 102.03 | — | 261.55 | 1.00× |
+| `flat.nearest.1` | 100,000 | 0.6049 | 0.6777 | 1.89 | — | 1.12× |
+| `flat.nearest.5` | 100,000 | 0.9287 | 0.9518 | 2.15 | — | 1.02× |
+| `flat.nearest.50` | 100,000 | 2.71 | 2.74 | 3.55 | — | 1.01× |
+| `flat.to_bytes` | 100,000 | 209.00 | 206.53 | 61.77 | — | 0.99× |
+| `flat.from_bytes` | 100,000 | 661.71 | 688.69 | — | — | 1.04× |
+| `mutable.load` | 100,000 | 12040.88 | 12835.83 | — | 30994.92 | 1.07× |
+| `mutable.search.0.01` | 100,000 | 0.3949 | 0.4141 | — | 0.5035 | 1.05× |
+| `outlier.build` | 100,000 | 4065.38 | 4726.38 | 3194.54 | 15847.21 | 1.16× |
+| `outlier.search.0.01` | 100,000 | 0.4411 | 0.4437 | 93.59 | 0.5395 | 1.01× |
+| `outlier.nearest.5` | 100,000 | 1.25 | 1.24 | 1498.27 | — | 1.00× |
+| `geobuf.build` | 100,000 | 45417.67 | 53208.25 | — | — | 1.17× |
+| `geobuf.open` | 100,000 | 551.45 | 611.67 | — | — | 1.11× |
+| `geobuf.query.0.01` | 100,000 | 0.3508 | 0.3488 | — | — | 0.99× |
+| `geobuf.query.0.1` | 100,000 | 27.89 | 28.73 | — | — | 1.03× |
+| `geobuf.query.1.0` | 100,000 | 1433.00 | 1501.02 | — | — | 1.05× |
 
 <!-- benchmark:end -->
