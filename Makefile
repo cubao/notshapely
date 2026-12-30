@@ -60,6 +60,7 @@ npm: wasm
 .PHONY: npm-test npm-pack npm-dry-run npm-publish
 npm-test: npm
 	$(NODE) tests/wasm/test.mjs
+	NODE="$(NODE)" python3 tests/wasm/test_bindings.py
 
 npm-benchmark: npm
 	$(NODE) benchmarks/wasm/geometry.mjs

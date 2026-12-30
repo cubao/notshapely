@@ -52,6 +52,16 @@ struct Node
     {
         return kind == Kind::Feature || kind == Kind::FeatureCollection;
     }
+    void validate_parent(Kind parent) const
+    {
+        if (parent == Kind::Feature) {
+            if (is_feature_like())
+                throw std::invalid_argument("Invalid geometry");
+        } else if (kind == Kind::Null || kind == Kind::FeatureCollection ||
+                   (kind == Kind::Feature) !=
+                       (parent == Kind::FeatureCollection))
+            throw std::invalid_argument("Invalid collection member");
+    }
     bool reserved(std::string_view key) const
     {
         if (key == "type")
@@ -155,9 +165,7 @@ struct Node
                     throw std::invalid_argument("Invalid properties");
                 auto &geom = fields.at("geometry");
                 children.emplace_back(std::move(geom));
-                if (children.back().is_feature_like())
-                    throw std::invalid_argument("Invalid geometry");
-
+                children.back().validate_parent(kind);
                 fields["geometry"] = Json::null();
             } else {
                 auto key = kind == Kind::GeometryCollection ? "geometries"
@@ -167,12 +175,7 @@ struct Node
                 children.reserve(fields.at(key).size());
                 for (auto &v : fields.at(key).array_range()) {
                     auto &child = children.emplace_back(std::move(v));
-                    if (child.kind == Kind::Null ||
-                        child.kind == Kind::FeatureCollection ||
-                        (child.kind == Kind::Feature) !=
-                            (kind == Kind::FeatureCollection))
-                        throw std::invalid_argument(
-                            "Invalid collection member");
+                    child.validate_parent(kind);
                 }
                 fields[key] = Json(jsoncons::json_array_arg);
             }
