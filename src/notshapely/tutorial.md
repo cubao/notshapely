@@ -220,6 +220,23 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 - For polygons, `contains_xy` excludes the boundary and `intersects_xy` includes it. Repeated queries reuse cached edges. Call `prepare` to warm caches, `is_prepared` to inspect them and `destroy_prepared` to clear them. The implementation differs from GEOS.
 - `None` is missing and `ns.Point()` is empty. Check them with `is_missing` and `is_empty` respectively. Reading coordinates from an empty point raises `ValueError`. Invalid WKT or WKB raises by default. Pass `on_invalid="ignore"` to get `None`.
 
+### Ragged coordinate arrays
+
+Use `to_ragged_array` to keep part boundaries while working with a flat coordinate matrix. The returned tuple contains the geometry type, a contiguous float64 array and integer offsets ordered from inner to outer. A LineString needs one offset array. A Polygon uses two arrays, one for rings and one for polygons. A MultiPolygon adds a third for the groups of polygons. A Point has no offsets.
+
+```python
+import notshapely as ns
+
+routes = ns.from_wkt(["LINESTRING (0 0, 1 1)", "LINESTRING EMPTY",
+                      "LINESTRING (2 2, 3 3, 4 4)"])
+kind, coords, (offsets,) = ns.to_ragged_array(routes)
+assert offsets.tolist() == [0, 2, 2, 5]
+tail = ns.from_ragged_array(kind, coords, (offsets[1:],))
+assert tail[0].is_empty and tail[1].equals(routes[2])
+```
+
+To decode a range, slice only the outermost offsets. Keep both endpoints for each range and supply the original coordinate and inner offset arrays. Offsets must be nonnegative, nondecreasing integers within the corresponding buffer. Decoded geometries own their coordinates. Missing inputs round-trip as empty geometries, and empty Points occupy NaN rows. A mix of singular and multipart shapes of one family uses the multipart type. GeometryCollection and LinearRing inputs are unsupported.
+
 ### Interpolation and projection
 
 Pass an array of distances to sample a route. Project the resulting points back to distances along the line. Set `normalized=True` to work in fractions of total length. Negative distances count from the end.

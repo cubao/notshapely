@@ -20,20 +20,24 @@ inline nb::object matrix(const std::vector<Position> &pts, bool z,
     }
     return out;
 }
-inline std::vector<Position> positions(nb::handle obj, bool &z)
+struct CoordinateRows
 {
-    auto a = aligned_doubles(obj);
-    if (a.ndim() != 2 || (a.shape(1) != 2 && a.shape(1) != 3))
-        throw nb::value_error("Expected coordinates shaped (N, 2) or (N, 3)");
-    z = a.shape(1) == 3;
-    std::vector<Position> pts;
-    pts.reserve(a.shape(0));
-    for (size_t i = 0; i < a.shape(0); ++i) {
-        auto p = a.data() + i * a.shape(1);
-        pts.emplace_back(p[0], p[1], z ? p[2] : 0);
+    CoordinateBuffer buffer;
+    explicit CoordinateRows(nb::handle obj) : buffer(aligned_doubles(obj))
+    {
+        if (buffer.ndim() != 2 ||
+            (buffer.shape(1) != 2 && buffer.shape(1) != 3))
+            throw nb::value_error(
+                "Expected coordinates shaped (N, 2) or (N, 3)");
     }
-    return pts;
-}
+    bool xyz() const { return buffer.shape(1) == 3; }
+    size_t size() const { return buffer.shape(0); }
+    Position operator()(size_t i) const
+    {
+        auto p = buffer.data() + i * buffer.shape(1);
+        return {p[0], p[1], xyz() ? p[2] : 0};
+    }
+};
 inline nb::object transform(nb::object x, nb::callable fn,
                             std::optional<bool> include_z, bool interleaved,
                             bool per_sequence)
@@ -70,18 +74,41 @@ inline nb::object transform(nb::object x, nb::callable fn,
         return wrap(ns::transform_sequences(
             *p,
             [&](const auto &pts, bool xyz) {
-                bool out_z = false;
-                auto seq = positions(call(matrix(pts, z, xyz)), out_z);
-                if (out_z != z)
+                CoordinateRows rows(call(matrix(pts, z, xyz)));
+                if (rows.xyz() != z)
                     throw nb::value_error(
                         "Transformation changed coordinate dimension");
-                if (!xyz)
-                    for (auto &pt : seq)
+                std::vector<Position> seq;
+                seq.reserve(rows.size());
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    auto pt = rows(i);
+                    if (!xyz)
                         pt.z = 0;
+                    seq.push_back(pt);
+                }
                 return seq;
             },
             z));
     });
+}
+inline std::vector<size_t> ragged_offsets(nb::handle values)
+{
+    auto np = batch::numpy();
+    auto a = np.attr("asarray")(values);
+    auto kind = nb::cast<std::string>(a.attr("dtype").attr("kind"));
+    if (nb::cast<int>(a.attr("ndim")) != 1 || (kind != "i" && kind != "u"))
+        throw nb::value_error("Expected one-dimensional integer offsets");
+    using Indices = nb::ndarray<nb::numpy, const int64_t, nb::c_contig>;
+    auto src = nb::cast<Indices>(np.attr("require")(a, "int64", "CA"));
+    std::vector<size_t> result;
+    result.reserve(src.size());
+    for (size_t i = 0; i < src.size(); ++i) {
+        auto v = src.data()[i];
+        if (v < 0 || uint64_t(v) > SIZE_MAX)
+            throw nb::value_error("Invalid offsets");
+        result.push_back(size_t(v));
+    }
+    return result;
 }
 inline void bind_ragged(nb::module_ &m)
 {
@@ -113,9 +140,11 @@ inline void bind_ragged(nb::module_ &m)
         [types](nb::object x, std::optional<bool> z) {
             auto data = ns::Ragged::encode(InputArray(x).values, z);
             nb::list offsets;
-            for (auto &idx : data.offsets)
-                offsets.append(batch::numpy().attr("array")(
-                    nb::cast(idx), idx.back() > INT32_MAX ? "int64" : "int32"));
+            for (const auto &idx : data.offsets)
+                offsets.append(
+                    idx.back() > INT32_MAX
+                        ? batch::numeric_array<int64_t>(idx, "int64")
+                        : batch::numeric_array<int32_t>(idx, "int32"));
             return nb::make_tuple(types(data.id), matrix(data.points, data.z),
                                   nb::tuple(offsets));
         },
@@ -123,17 +152,15 @@ inline void bind_ragged(nb::module_ &m)
     m.def(
         "from_ragged_array",
         [](int id, nb::object coords, nb::object offsets) {
-            ns::Ragged data(id, false);
-            data.points = positions(coords, data.z);
+            CoordinateRows rows(coords);
+            ns::Ragged data(id, rows.xyz());
             data.offsets.clear();
             if (!offsets.is_none())
                 for (auto a : nb::borrow<nb::iterable>(offsets))
-                    data.offsets.push_back(nb::cast<std::vector<size_t>>(
-                        batch::numpy().attr("asarray")(a).attr("tolist")()));
-            nb::list out;
-            for (auto &n : data.decode())
-                out.append(wrap(std::move(n)));
-            return batch::objects(out);
+                    data.offsets.push_back(ragged_offsets(a));
+            return data.decode(rows.size(), rows, [](size_t count, auto get) {
+                return batch::geometry_array(batch::numpy(), count, get);
+            });
         },
         "geometry_type"_a, "coords"_a, "offsets"_a = nb::none());
     for (auto name : {"transform", "transform_coordseq"})

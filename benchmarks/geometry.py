@@ -188,6 +188,44 @@ def polygon_distances(size):
             record(f"polygon.{label}.128", size, measure(fn, max(1, 1024 // size)), lib)
 
 
+def compare_ragged():
+    # The same input texts feed both readers. Time only the array interface.
+    cases = {
+        "line": [
+            "LINESTRING Z (" + ", ".join(f"{x} {y} {x + y}" for x in range(32)) + ")"
+            for y in range(128)
+        ],
+        "multipolygon": [
+            f"MULTIPOLYGON ((({x} 0, {x + 3} 0, {x} 3, {x} 0)), "
+            f"(({x} 5, {x + 3} 5, {x} 8, {x} 5)))"
+            for x in range(512)
+        ],
+    }
+    for name, texts in cases.items():
+        expected = sh.to_ragged_array(sh.from_wkt(texts))
+        for lib in (ns, sh):
+            items = lib.from_wkt(texts)
+            data = lib.to_ragged_array(items)
+            assert data[0] == expected[0] and len(data[2]) == len(expected[2])
+            np.testing.assert_array_equal(data[1], expected[1])
+            for actual, wanted in zip(data[2], expected[2]):
+                np.testing.assert_array_equal(actual, wanted)
+            assert lib.equals_identical(items, lib.from_ragged_array(*data)).all()
+            size = len(data[1])
+            record(
+                f"ragged.{name}.encode",
+                size,
+                measure(lambda: lib.to_ragged_array(items), 10),
+                lib,
+            )
+            record(
+                f"ragged.{name}.decode",
+                size,
+                measure(lambda: lib.from_ragged_array(*data), 10),
+                lib,
+            )
+
+
 def compare_frames():
     xyz = np.random.default_rng(42).normal(size=(64, 64, 3))
     positions = xyz.reshape(-1, 3)
@@ -244,3 +282,4 @@ if __name__ == "__main__":
     linear_arrays(1024)
     compare_batch()
     compare_frames()
+    compare_ragged()
