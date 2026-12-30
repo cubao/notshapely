@@ -191,6 +191,32 @@ def test_unary_chunks_handle_repeated_views(api):
         ns.setup_signal_checks()
 
 
+@pytest.mark.parametrize(
+    "api",
+    ["area", "length", "bounds", "is_empty", "get_type_id", "get_num_coordinates"],
+)
+def test_unary_numeric_readers_across_chunks(api):
+    def run(lib):
+        rows = np.empty(6, dtype=[("tag", "u1"), ("geometry", "O")])
+        a = rows["geometry"]
+        a[:] = lib.from_wkt(SHAPES + [None])
+        if lib is ns:
+            a[0] = ns.Feature(a[0])
+            a[1] = ns.Feature(a[1]).geometry()
+        a[-1] = a[0]
+        a.flags.writeable = False
+        views = (a.copy(), a[::-1], np.broadcast_to(a, (4, 6)).T, a.reshape(2, 3))
+        return [getattr(lib, api)(view) for view in views]
+
+    ns.setup_signal_checks(5)
+    try:
+        for actual, expected in zip(run(ns), run(sh)):
+            assert actual.dtype == expected.dtype
+            np.testing.assert_array_equal(actual, expected)
+    finally:
+        ns.setup_signal_checks()
+
+
 @pytest.mark.parametrize("api", ["is_missing", "is_geometry", "is_valid_input"])
 def test_input_predicates_follow_strides_and_accept_non_geometries(api):
     def inputs(lib):

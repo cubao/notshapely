@@ -299,12 +299,12 @@ template <class L> double signed_area(const L &l)
     }
     return a / 2;
 }
-inline double area(const Node &n)
+// Only nontrivial measurements reach the cache. Keep the common point
+// and segment cases independent of the full geometry traversal.
+namespace op
 {
-    auto &v = unbox(n);
-    if (v.kind != Kind::Polygon && v.kind != Kind::MultiPolygon &&
-        v.kind != Kind::GeometryCollection)
-        return 0;
+inline double cached_area(const Node &v)
+{
     auto &cached = geometry_cache(v).area;
     if (cached)
         return *cached;
@@ -321,11 +321,8 @@ inline double area(const Node &n)
     });
     return cached.emplace(sum);
 }
-inline double length(const Node &n)
+inline double cached_length(const Node &v)
 {
-    auto &v = unbox(n);
-    if (v.kind == Kind::Point || v.kind == Kind::MultiPoint)
-        return 0;
     auto &cached = geometry_cache(v).length;
     if (cached)
         return *cached;
@@ -348,6 +345,42 @@ inline double length(const Node &n)
         return false;
     });
     return cached.emplace(sum);
+}
+inline std::array<double, 4> cached_bounds(const Node &v)
+{
+    auto &cached = geometry_cache(v).bounds;
+    if (cached)
+        return *cached;
+    std::array<double, 4> box{INFINITY, INFINITY, -INFINITY, -INFINITY};
+    op::any_part(v, [&](const auto &part) {
+        using T = std::decay_t<decltype(part)>;
+        if constexpr (std::is_same_v<T, g::polygon<double>>)
+            op::expand_path(box, part.front());
+        else if constexpr (std::is_same_v<T, mapbox::geojson::Point>)
+            op::expand_bounds(box, part);
+        else
+            op::expand_path(box, part);
+        return false;
+    });
+    if (box[0] > box[2])
+        box.fill(NAN);
+    return cached.emplace(box);
+}
+} // namespace op
+inline double area(const Node &n)
+{
+    auto &v = unbox(n);
+    if (v.kind != Kind::Polygon && v.kind != Kind::MultiPolygon &&
+        v.kind != Kind::GeometryCollection)
+        return 0;
+    return op::cached_area(v);
+}
+inline double length(const Node &n)
+{
+    auto &v = unbox(n);
+    if (v.kind == Kind::Point || v.kind == Kind::MultiPoint)
+        return 0;
+    return op::cached_length(v);
 }
 inline int get_type_id(const Node &input)
 {
@@ -433,23 +466,7 @@ inline std::array<double, 4> bounds(const Node &n)
         op::expand_bounds(b, line->back());
         return b;
     }
-    auto &cached = geometry_cache(v).bounds;
-    if (cached)
-        return *cached;
-    std::array<double, 4> box{INFINITY, INFINITY, -INFINITY, -INFINITY};
-    op::any_part(v, [&](const auto &part) {
-        using T = std::decay_t<decltype(part)>;
-        if constexpr (std::is_same_v<T, g::polygon<double>>)
-            op::expand_path(box, part.front());
-        else if constexpr (std::is_same_v<T, mapbox::geojson::Point>)
-            op::expand_bounds(box, part);
-        else
-            op::expand_path(box, part);
-        return false;
-    });
-    if (box[0] > box[2])
-        box.fill(NAN);
-    return cached.emplace(box);
+    return op::cached_bounds(v);
 }
 inline Node envelope(const Node &n)
 {

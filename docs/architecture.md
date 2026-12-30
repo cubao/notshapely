@@ -45,12 +45,14 @@ A node holds a variant of point or sequence storage, child nodes, or an empty va
 
 A getter can populate a [geometry cache](../src/notshapely/include/operations.hpp) with measurements, a projected shape, a line index or a polygon query. A value copy can share this cache while the two values agree. Setters validate inputs and replace the affected geometry, detaching cached coordinates before writing. A JavaScript child edit also clears caches on its ancestors. An independent copy keeps its original coordinates and results.
 
+The core can answer some measurements without allocating a cache. Points have zero length, lines and points have zero area, and a point or a two-vertex line gives its bounds directly. The Python bindings call these same getters for scalar properties and arrays. Other inputs enter the cached traversal only when needed.
+
 For example, read a JavaScript collection's area and then move a vertex through a child view. The next area read must use the new vertex. A snapshot taken before the edit must still report the original area. The [WASM tests](../tests/wasm/test_bindings.py) cover this path and the [Python tests](../tests/test_coordinate_updates.py) cover failed updates, prepared geometries and snapshot lifetimes.
 
 ## Following an array call
 
 1. [Array dispatch](../src/notshapely/bindings/arrays.hpp) distinguishes native scalars from object arrays. NumPy determines broadcast shape. [Strided buffers](../src/notshapely/bindings/buffers.hpp) retain exporters and read slots in logical C order, including reversed, unaligned and zero-stride views.
-2. Native numeric loops check Python signals between chunks. After returning from Python, reacquire borrowed nodes and prepared queries. Object conversions such as a tolerance's `__float__` can change either operand.
+2. A numeric loop can reuse the same output address range for the lifetime of its private NumPy result. An input object's resolved node is safe to reuse only within a native chunk. After checking Python signals between chunks, reacquire borrowed nodes and prepared queries. Object conversions such as a tolerance's `__float__` can change either operand.
 3. The core evaluates the geometry operation. Repeated point-in-polygon queries can reuse [edge stripes](../src/notshapely/include/polygon_query.hpp). Long lines can use [blocks of segments](../src/notshapely/include/line_index.hpp) to skip distant sections.
 4. The binding writes to the final NumPy buffer. A fresh object array uses a contiguous, writable buffer. Each slot takes ownership of its result and releases the initial `None`. If an operation fails partway through, NumPy releases the completed slots. Geometry results get independent wrappers. An `out` argument, where supported, receives the completed result so it can overlap an input.
 

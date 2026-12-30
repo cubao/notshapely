@@ -720,13 +720,13 @@ NB_MODULE(_core, m)
     batch::unary(m, "reverse", ns::reverse);
     batch::unary(m, "force_2d", ns::force_2d);
     batch::unary(m, "extract_unique_points", ns::extract_unique_points);
-    property("area", ns::area);
-    property("length", ns::length);
-    property("bounds", ns::bounds);
+    property("area", batch::getter<ns::area>);
+    property("length", batch::getter<ns::length>);
+    property("bounds", batch::getter<ns::bounds>);
     property("centroid", ns::centroid);
     property("convex_hull", ns::convex_hull);
     property("envelope", ns::envelope);
-    property("is_empty", ns::is_empty);
+    property("is_empty", batch::getter<ns::is_empty>);
     property("is_valid", ns::is_valid);
     binary_op("distance", ns::distance);
     using batch::Boundary;

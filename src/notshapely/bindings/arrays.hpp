@@ -253,23 +253,27 @@ nb::object numeric_apply(nb::handle layout, F fn, Args &...inputs)
     auto out = numpy().attr("empty")(dims, dtype);
     auto dst = nb::cast<nb::ndarray<nb::numpy, Scalar, nb::c_contig>>(out);
     size_t count = dst.size() / (bounds ? 4 : 1);
+    auto data = dst.data();
     chunks(count, [&](size_t begin, size_t end) {
         (inputs.reset(), ...);
         for (size_t i = begin; i < end; ++i) {
             if constexpr (bounds) {
                 auto box = fn(i);
-                std::copy(box.begin(), box.end(), dst.data() + i * 4);
+                std::copy(box.begin(), box.end(), data + i * 4);
             } else if constexpr (count_result) {
                 auto n = fn(i);
                 if (n > INT32_MAX)
                     throw std::overflow_error("Coordinate count exceeds int32");
-                dst.data()[i] = static_cast<int32_t>(n);
+                data[i] = static_cast<int32_t>(n);
             } else
-                dst.data()[i] = fn(i);
+                data[i] = fn(i);
         }
     });
     return out;
 }
+// Let small numeric getters use a direct call in the inner array loop.
+template <auto F>
+inline constexpr auto getter = [](const Node &n) { return F(n); };
 template <class F> void unary(nb::module_ &m, const char *name, F f)
 {
     m.def(
