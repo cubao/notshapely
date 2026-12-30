@@ -429,3 +429,69 @@ def test_point_blocks_cover_rectangular_shell_and_holes(capacity):
         for predicate in ("contains", "intersects", "covers"):
             ids = tree.query(g, predicate)
             np.testing.assert_array_equal(ids, np.sort(oracle.query(ref, predicate)))
+
+
+@pytest.mark.parametrize("probes", [None, [], [None], [None, None]])
+def test_predicate_validation_without_live_probes(probes):
+    for library in (ns, sh):
+        tree = library.STRtree([library.from_wkt("POINT (0 0)")])
+        with pytest.raises(ValueError):
+            tree.query(probes, "not_a_predicate")
+
+
+@pytest.mark.parametrize("size", [32, 1024])
+def test_batch_tree_mixed_selectivity_and_strides(size):
+    sites = [f"POINT ({i % 32} {i // 32})" for i in range(size)]
+    probes = ["POINT (2 0)", None, "POINT (0 0)", "POINT EMPTY", "POINT (35 7)"]
+    # Alternate sparse, empty and dense rows. Use negative strides for
+    # both operands to check output positions after broadcasting.
+    queries = (probes + probes[::-1]) * 3
+    radii = np.tile([0, 2, 100, 0, 1, 5, 8, 0.5, 3, 0], 3)[::-1]
+
+    def check(lib):
+        tree = lib.STRtree(lib.from_wkt(sites))
+        items = lib.from_wkt(queries)[::-1]
+        return [
+            tree.query(items, predicate="dwithin", distance=d)
+            for d in [radii, 100.0, np.array([2.0])]
+        ]
+
+    ns.setup_signal_checks(4)
+    try:
+        for actual, reference in zip(check(ns), check(sh)):
+            assert actual.dtype == np.intp
+            np.testing.assert_array_equal(
+                actual, reference[:, np.lexsort(reference[::-1])]
+            )
+    finally:
+        ns.setup_signal_checks()
+
+
+@pytest.mark.parametrize("limit", [None, float("inf"), float("nan"), 1.25, 2.0])
+@pytest.mark.parametrize("size", [12, 1024])
+def test_nearest_ties_exclusions_and_missing_rows(limit, size):
+    sites = [f"POINT ({i} 0)" for i in range(size)]
+    queries = ["POINT (0 0)", "POINT (3.5 0)", None, "POINT EMPTY", "POINT (-2 0)"]
+
+    def check(lib):
+        tree = lib.STRtree(lib.from_wkt(sites))
+        probes = lib.from_wkt(queries)[::-1]
+        return tree.query_nearest(
+            probes, max_distance=limit, exclusive=True, return_distance=True
+        )
+
+    (actual, distances), (expected, ref) = check(ns), check(sh)
+    order = np.lexsort(expected[::-1])
+    np.testing.assert_array_equal(actual, expected[:, order])
+    np.testing.assert_allclose(distances, ref[order])
+
+
+def test_batch_nearest_retains_input_shape():
+    sites = ns.from_wkt(["POINT (0 0)", "POINT (8 0)"])
+    tree = ns.STRtree(sites)
+    probes = np.broadcast_to(sites, (3, 2))[::-1, ::-1]
+    hits = tree.nearest(probes)
+    assert hits.shape == probes.shape and hits.dtype == np.intp
+    np.testing.assert_array_equal(hits, [[1, 0]] * 3)
+    assert np.isscalar(tree.nearest(sites[:1].reshape(())))
+    assert tree.nearest(probes[:0]).shape == (0, 2)

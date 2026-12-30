@@ -367,7 +367,11 @@ dynamic.remove(points[0]).insert((5, 5))
 assert not dynamic.collides(region.bounds)
 ```
 
-An STRtree queries a snapshot taken at construction. The predicate applies to the query geometry first and the indexed geometry second. In the example, the region contains the indexed point. Array queries return two rows of indices for the query inputs and indexed items respectively. Use `query_nearest(return_distance=True)` to get distances as well. Rebuild the tree after editing geometries.
+An STRtree queries a snapshot taken at construction. The predicate applies to the query geometry first and the indexed geometry second. In the example, the region contains the indexed point. Rebuild the tree after editing geometries.
+
+- `query` and `query_nearest` skip missing and empty inputs. For a batch they return two rows of indices for the query inputs and indexed items respectively. Matches are grouped by query position and ordered by tree input position. Use `query_nearest(return_distance=True)` for a distance per match, including ties by default.
+- For `query(..., predicate="dwithin", distance=r)`, use a scalar radius for one geometry. For a batch, supply a scalar or an array that broadcasts to the query shape. Negative and NaN radii yield no matches.
+- `nearest` returns a single index per input, preserves array shape and rejects missing or empty probes on a nonempty tree. On an empty tree it returns `None`.
 
 Flatbush and RBush accept points, boxes, geometries and features. `search` and `collides` include boundary contact. `neighbors` orders results by distance from a point to each box. Apply a predicate to test the underlying geometries. Flatbush supports `add`, `add_all` and `finish`. Call `trim()` before finishing if you have unused capacity. Its binary format supports Flatbush v3 Float64. With RBush, remove an object before editing and insert it again afterwards. `to_json()` and `from_json()` exchange tree dictionaries. Supply serializable leaf objects for JSON storage.
 

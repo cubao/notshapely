@@ -2,17 +2,107 @@
 #include <strtree.hpp>
 namespace binding
 {
-inline nb::object indices(const std::vector<size_t> &left,
-                          const std::vector<size_t> &right, bool scalar)
+// Collect sorted tree rows once. Row ends let us write the first output
+// axis directly, without keeping a second index per hit during traversal.
+template <class Visit> nb::object tree_rows(nb::handle x, Visit visit)
 {
-    if (scalar)
-        return batch::index_array(right);
+    std::vector<size_t> ids;
+    if (batch::is_geometry_handle(x)) {
+        visit(batch::node(x), 0, ids);
+        return batch::index_array(ids);
+    }
+    auto input = batch::objects(x);
+    batch::Operand values(input);
+    size_t count = nb::cast<size_t>(input.attr("size"));
+    std::vector<size_t> ends(count);
+    batch::chunks(count, [&](size_t begin, size_t end) {
+        values.reset();
+        for (size_t i = begin; i < end; ++i) {
+            if (auto p = values.get(i))
+                visit(*p, i, ids);
+            ends[i] = ids.size();
+        }
+    });
+    if (!nb::cast<int>(input.attr("ndim")))
+        return batch::index_array(ids);
     auto out =
-        batch::numpy().attr("empty")(nb::make_tuple(2, right.size()), "intp");
+        batch::numpy().attr("empty")(nb::make_tuple(2, ids.size()), "intp");
     auto dst = nb::cast<nb::ndarray<nb::numpy, intptr_t, nb::c_contig>>(out);
-    std::copy(left.begin(), left.end(), dst.data());
-    std::copy(right.begin(), right.end(), dst.data() + right.size());
+    size_t start = 0;
+    for (size_t i = 0; i < count; ++i) {
+        std::fill(dst.data() + start, dst.data() + ends[i], intptr_t(i));
+        start = ends[i];
+    }
+    std::copy(ids.begin(), ids.end(), dst.data() + ids.size());
     return out;
+}
+inline nb::object tree_query(const ns::STRtree &tree, nb::object x,
+                             std::optional<std::string> pred, nb::object d)
+{
+    ns::STRtree::Filter filter(pred.value_or(""));
+    if (filter.needs_distance() && d.is_none())
+        throw nb::value_error("dwithin requires distance");
+    double radius = 0;
+    if (!filter.needs_distance() || batch::scalar_limit(d, radius))
+        return tree_rows(x, [&](const Node &g, size_t, auto &ids) {
+            tree.append_query(g, filter, radius, ids);
+        });
+    auto input = batch::objects(x);
+    auto np = batch::numpy();
+    auto limits = np.attr("broadcast_to")(np.attr("asarray")(d, "float64"),
+                                          input.attr("shape"));
+    batch::DoubleBuffer distances(limits);
+    return tree_rows(input, [&](const Node &g, size_t i, auto &ids) {
+        tree.append_query(g, filter, distances.get(i), ids);
+    });
+}
+
+inline nb::object tree_nearest(const ns::STRtree &tree, nb::object x)
+{
+    if (!tree.size())
+        return nb::none();
+    ns::STRtree::Neighbors hits;
+    auto nearest = [&](const Node *p) {
+        if (p)
+            tree.nearest_into(*p, INFINITY, false, false, hits);
+        if (!p || hits.empty())
+            throw nb::value_error("Missing or empty geometry");
+        return hits.front().first;
+    };
+    if (batch::is_geometry_handle(x))
+        return nb::cast(nearest(&batch::node(x)));
+    auto input = batch::objects(x);
+    batch::Operand values(input);
+    if (!nb::cast<int>(input.attr("ndim")))
+        return nb::cast(nearest(values.get(0)));
+    auto out = batch::numpy().attr("empty")(input.attr("shape"), "intp");
+    auto dst = nb::cast<nb::ndarray<nb::numpy, intptr_t, nb::c_contig>>(out);
+    batch::chunks(dst.size(), [&](size_t begin, size_t end) {
+        values.reset();
+        for (size_t i = begin; i < end; ++i)
+            dst.data()[i] = intptr_t(nearest(values.get(i)));
+    });
+    return out;
+}
+inline nb::object tree_query_nearest(const ns::STRtree &tree, nb::object x,
+                                     std::optional<double> max, bool distances,
+                                     bool exclude, bool all)
+{
+    if (max && *max <= 0)
+        throw nb::value_error("Expected positive max_distance");
+    ns::STRtree::Neighbors hits;
+    std::vector<double> d;
+    auto ids = tree_rows(x, [&](const Node &g, size_t, auto &rows) {
+        tree.nearest_into(g, max.value_or(INFINITY), exclude, all, hits);
+        for (auto [id, distance] : hits) {
+            rows.push_back(id);
+            if (distances)
+                d.push_back(distance);
+        }
+    });
+    if (!distances)
+        return ids;
+    return nb::make_tuple(ids, batch::numeric_array<double>(d, "float64"));
 }
 inline void bind_tree(nb::module_ &m)
 {
@@ -32,95 +122,11 @@ inline void bind_tree(nb::module_ &m)
                              batch::numpy(), t.input_size(),
                              [&](size_t i) { return t.geometry_at(i); });
                      })
-        .def(
-            "query",
-            [](const T &t, nb::object x, std::optional<std::string> pred,
-               nb::object d) {
-                bool is_dwithin = pred == "dwithin";
-                if (is_dwithin && d.is_none())
-                    throw nb::value_error("dwithin requires distance");
-                auto predicate = pred.value_or("");
-                double radius = 0;
-                if (batch::is_geometry_handle(x) &&
-                    (!is_dwithin || batch::scalar_limit(d, radius)))
-                    return batch::index_array(
-                        t.query(batch::node(x), predicate, radius));
-                InputArray input(x);
-                std::vector<size_t> left, right;
-                nb::object limits = nb::none();
-                if (is_dwithin)
-                    limits =
-                        batch::numpy()
-                            .attr("broadcast_to")(d, input.array.attr("shape"))
-                            .attr("ravel")();
-                for (size_t i = 0; i < input.values.size(); ++i)
-                    if (auto p = input.values[i]) {
-                        auto hits = t.query(
-                            *p, predicate,
-                            is_dwithin ? nb::cast<double>(limits[i]) : 0);
-                        left.insert(left.end(), hits.size(), i);
-                        right.insert(right.end(), hits.begin(), hits.end());
-                    }
-                return indices(left, right,
-                               nb::cast<int>(input.array.attr("ndim")) == 0);
-            },
-            "geometry"_a.none(), "predicate"_a = nb::none(),
-            "distance"_a = nb::none())
-        .def(
-            "nearest",
-            [](const T &t, nb::object x) -> nb::object {
-                if (!t.size())
-                    return nb::none();
-                if (batch::is_geometry_handle(x)) {
-                    auto &g = batch::node(x);
-                    if (is_empty(g))
-                        throw nb::value_error("Missing or empty geometry");
-                    return nb::cast(
-                        t.nearest(g, INFINITY, false, false).at(0).first);
-                }
-                InputArray input(x);
-                std::vector<size_t> ids;
-                ids.reserve(input.values.size());
-                for (auto p : input.values) {
-                    if (!p || is_empty(*p))
-                        throw nb::value_error("Missing or empty geometry");
-                    ids.push_back(
-                        t.nearest(*p, INFINITY, false, false).at(0).first);
-                }
-                if (!nb::cast<int>(input.array.attr("ndim")))
-                    return nb::cast(ids.at(0));
-                return batch::index_array(ids).attr("reshape")(
-                    input.array.attr("shape"));
-            },
-            "geometry"_a.none())
-        .def(
-            "query_nearest",
-            [](const T &t, nb::object x, std::optional<double> max,
-               bool distances, bool exclude, bool all) -> nb::object {
-                if (max && *max <= 0)
-                    throw nb::value_error("Expected positive max_distance");
-                InputArray input(x);
-                std::vector<size_t> left, right;
-                std::vector<double> d;
-                for (size_t i = 0; i < input.values.size(); ++i)
-                    if (auto p = input.values[i]) {
-                        for (auto hit : t.nearest(*p, max.value_or(INFINITY),
-                                                  exclude, all)) {
-                            left.push_back(i);
-                            right.push_back(hit.first);
-                            if (distances)
-                                d.push_back(hit.second);
-                        }
-                    }
-                auto ids = indices(
-                    left, right, nb::cast<int>(input.array.attr("ndim")) == 0);
-                if (!distances)
-                    return ids;
-                return nb::make_tuple(
-                    ids, batch::numeric_array<double>(d, "float64"));
-            },
-            "geometry"_a.none(), "max_distance"_a = nb::none(),
-            "return_distance"_a = false, "exclusive"_a = false,
-            "all_matches"_a = true);
+        .def("query", &tree_query, "geometry"_a.none(),
+             "predicate"_a = nb::none(), "distance"_a = nb::none())
+        .def("nearest", &tree_nearest, "geometry"_a.none())
+        .def("query_nearest", &tree_query_nearest, "geometry"_a.none(),
+             "max_distance"_a = nb::none(), "return_distance"_a = false,
+             "exclusive"_a = false, "all_matches"_a = true);
 }
 } // namespace binding

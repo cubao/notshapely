@@ -78,9 +78,20 @@ def compare_batch():
     rng = np.random.default_rng(42)
     sites = rng.normal(size=(1024, 2))
     query = rng.normal(size=(128, 2))
-    left, right = ns.points(sites), sh.points(sites)
-    a, b = ns.points(query), sh.points(query)
+    site_wkt = sh.to_wkt(sh.points(sites), rounding_precision=-1)
+    query_wkt = sh.to_wkt(sh.points(query), rounding_precision=-1)
+    left, right = ns.from_wkt(site_wkt), sh.from_wkt(site_wkt)
+    a, b = ns.from_wkt(query_wkt), sh.from_wkt(query_wkt)
     index, oracle = ns.STRtree(left), sh.STRtree(right)
+    radii = np.linspace(0.02, 0.25, len(query))[::-1]
+    pairs = oracle.query(b, "dwithin", radii)
+    np.testing.assert_array_equal(
+        index.query(a, "dwithin", radii), pairs[:, np.lexsort(pairs[::-1])]
+    )
+    ids, distances = index.query_nearest(a, return_distance=True)
+    expected, reference = oracle.query_nearest(b, return_distance=True)
+    np.testing.assert_array_equal(ids, expected)
+    np.testing.assert_allclose(distances, reference)
     line, ref = ns.LineString(sites), sh.LineString(sites)
     feature = ns.Feature(line)
     data, wkb = feature.to_geobuf(), ref.wkb
@@ -99,6 +110,16 @@ def compare_batch():
             lambda: sh.get_coordinates(right),
         ),
         ("nearest.128", lambda: index.nearest(a), lambda: oracle.nearest(b)),
+        (
+            "tree.dwithin.128",
+            lambda: index.query(a, "dwithin", radii),
+            lambda: oracle.query(b, "dwithin", radii),
+        ),
+        (
+            "tree.query_nearest.128",
+            lambda: index.query_nearest(a, return_distance=True),
+            lambda: oracle.query_nearest(b, return_distance=True),
+        ),
         ("from_wkb", lambda: ns.from_wkb(wkb), lambda: sh.from_wkb(wkb)),
         ("to_wkb", lambda: ns.to_wkb(line), lambda: sh.to_wkb(ref)),
         ("buffer", lambda: ns.buffer(a[0], 1), lambda: sh.buffer(b[0], 1)),
