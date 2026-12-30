@@ -20,6 +20,17 @@ namespace op
 using namespace mapbox::geojson::planar;
 using LineString = mapbox::geometry::line_string<double>;
 
+inline P scaled_point(const Position &p, int shift)
+{
+    return {std::scalbn(p.x, shift), std::scalbn(p.y, shift)};
+}
+
+inline double determinant(const P &a, const P &b, const P &p)
+{
+    RobustSide::epsilon_policy<double> policy;
+    return std::abs(RobustSide::side_value<double>(a, b, p, policy));
+}
+
 // Use the same cross product for projection, distance and the inclusive
 // radius check. Constructing and subtracting a rounded foot can turn a
 // collinear hit into a small nonzero distance.
@@ -46,7 +57,8 @@ inline SegmentProjection segment_projection(const Position &p,
     double lhs = x * dy, rhs = y * dx;
     double cross = std::abs(lhs - rhs);
     constexpr double eps = 8 * std::numeric_limits<double>::epsilon();
-    if (!scaled && cross > best * len + eps * (std::abs(lhs) + std::abs(rhs)))
+    double error = eps * (std::abs(lhs) + std::abs(rhs));
+    if (!scaled && cross > best * len + error)
         return {len, 0, INFINITY};
     // Independently rounded products keep retraced segments comparable.
     double dot = x * dx + y * dy;
@@ -59,7 +71,33 @@ inline SegmentProjection segment_projection(const Position &p,
         d = segment_length(p, b);
     } else {
         t = dot / square;
-        d = scaled ? cross : (cross / square) * len;
+        // Keep an axis-aligned separation exact regardless of edge length.
+        // Near a diagonal, two distinct products can round to the same
+        // double. Recover the determinant with the same adaptive arithmetic
+        // used for segment intersection.
+        if (!dx)
+            d = std::abs(x);
+        else if (!dy)
+            d = std::abs(y);
+        else if (scaled && cross > error)
+            d = cross;
+        else if (scaled) {
+            // Normalizing the direction by its length can move an exact
+            // midpoint off the edge. A binary shift preserves collinearity.
+            int shift = std::isfinite(len) ? -std::ilogb(len) : -1024;
+            auto u = scaled_point(a, shift), v = scaled_point(b, shift);
+            cross = determinant(u, v, scaled_point(p, shift));
+            double span = std::hypot(v.x() - u.x(), v.y() - u.y());
+            d = std::scalbn(cross / span, -shift);
+        } else {
+            if (cross <= error)
+                cross = determinant(project(a), project(b), project(p));
+            // Retain the projection rounding used for diagonal edges and
+            // polygon corners. Divide by length directly outside the normal
+            // range so the intermediate ratio cannot erase a small offset.
+            double ratio = cross / square;
+            d = std::isnormal(ratio) ? ratio * len : cross / len;
+        }
     }
     return {len, t, d};
 }
@@ -139,10 +177,8 @@ struct SegmentQuery
                                 std::abs(c.x - d.x), std::abs(c.y - d.y)});
         if (span && !std::isnormal(span * span)) {
             int shift = std::isfinite(span) ? -std::ilogb(span) : -1024;
-            auto scaled = [shift](const Position &p) {
-                return P{std::scalbn(p.x, shift), std::scalbn(p.y, shift)};
-            };
-            return crosses(scaled(a), scaled(b), scaled(c), scaled(d));
+            return crosses(scaled_point(a, shift), scaled_point(b, shift),
+                           scaled_point(c, shift), scaled_point(d, shift));
         }
         return crosses(project(a), project(b), project(c), project(d));
     }

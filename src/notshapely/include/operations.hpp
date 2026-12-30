@@ -568,6 +568,22 @@ inline bool any_window_segment(const Node &v, const LineString &line,
     }
     return scan(0, line.size() - 1);
 }
+inline std::optional<bool> point_on_line(const Node &v, const Position &p,
+                                         bool boundary)
+{
+    auto line = std::get_if<LineString>(&v.data);
+    if (!line || line->size() < 2)
+        return {};
+    auto same = [&](const Position &q) { return p.x == q.x && p.y == q.y; };
+    bool start = same(line->front()), end = same(line->back());
+    if (start || end)
+        return boundary || (start && end);
+    auto point = project(p);
+    return any_window_segment(
+        v, *line, {point, point}, [&](const Position &a, const Position &b) {
+            return segment_projection(p, a, b, 0).distance == 0;
+        });
+}
 inline const g::linear_ring<double> *small_window(const Node &v)
 {
     auto poly = std::get_if<g::polygon<double>>(&v.data);
@@ -697,6 +713,8 @@ inline bool intersects(const Node &a, const Node &b)
         if (auto pt = std::get_if<mapbox::geojson::Point>(&v.data)) {
             if (auto q = polygon_query(*pair.second))
                 return q->test(pt->x, pt->y, true);
+            if (auto hit = op::point_on_line(unbox(*pair.second), *pt, true))
+                return *hit;
         } else if (auto line = std::get_if<op::LineString>(&v.data);
                    line && line->size() >= 2) {
             auto &w = unbox(*pair.second);
@@ -733,9 +751,12 @@ inline bool intersects(const Node &a, const Node &b)
 inline bool disjoint(const Node &a, const Node &b) { return !intersects(a, b); }
 template <bool Boundary> inline bool inclusion(const Node &a, const Node &b)
 {
-    if (auto pt = std::get_if<mapbox::geojson::Point>(&unbox(a).data))
+    if (auto pt = std::get_if<mapbox::geojson::Point>(&unbox(a).data)) {
         if (auto q = polygon_query(b))
             return q->test(pt->x, pt->y, Boundary);
+        if (auto hit = op::point_on_line(unbox(b), *pt, Boundary))
+            return *hit;
+    }
     if (is_empty(a) || is_empty(b))
         return false;
     if (auto pt = std::get_if<mapbox::geojson::Point>(&unbox(a).data);
