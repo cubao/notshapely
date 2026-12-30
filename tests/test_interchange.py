@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pytest
 import shapely as sh
 import notshapely as ns
@@ -236,8 +237,6 @@ def test_number_syntax_and_range():
 
 
 def test_geojson_double_round_trip():
-    import numpy as np
-
     rng = np.random.default_rng(4401)
     values = rng.bit_generator.random_raw(8192).view(np.float64)
     values = values[np.isfinite(values)]
@@ -311,3 +310,58 @@ def test_wkb_mixed_member_byte_orders(code, kind, members):
         with pytest.raises(ValueError):
             ns.from_wkb(invalid)
         assert ns.from_wkb(invalid, on_invalid="ignore") is None
+
+
+@pytest.mark.parametrize("format", ["wkt", "wkb", "geojson"])
+def test_read_strided_repeated_values_and_invalid_slots(format):
+    text = ["POINT (1 2)", "LINESTRING (0 1, 3 4)", None]
+    reference = sh.from_wkt(text)
+    payload = getattr(sh, "to_" + format)(reference)
+    items = np.empty(4, dtype=object)
+    items[:3] = payload
+    items[3] = b"invalid" if format == "wkb" else "invalid"
+    data = np.broadcast_to(items[::-1], (5, 2, 4)).transpose(0, 2, 1)
+    read = getattr(ns, "from_" + format)
+    with pytest.raises(ValueError):
+        read(data)
+    result = read(data, on_invalid="ignore")
+    assert result.shape == data.shape and result.dtype == np.object_
+    for i in np.ndindex(result.shape):
+        item = result[i]
+        index = 3 - i[1]
+        if index >= 2:
+            assert item is None
+        else:
+            assert sh.equals(sh.from_wkb(ns.to_wkb(item)), reference[index])
+    result[0, 3, 0].set_coordinates([[3, 4]])
+    assert result[0, 3, 1].x == 1
+    assert read(items[:1].reshape(())).x == 1
+    assert read(items[2:3].reshape(())) is None
+    assert read(data[:0]).shape == data[:0].shape
+
+
+@pytest.mark.parametrize(
+    "name", ["geom_type", "is_valid_reason", "to_geojson", "get_num_coordinates"]
+)
+def test_strided_object_and_count_results(name):
+    text = ["POINT (1 2)", "LINESTRING (0 1, 3 4)", "POLYGON EMPTY", None]
+    rows = ns.from_wkt(text)
+    rows[0] = ns.Feature(rows[0]).geometry()
+    data = np.broadcast_to(rows[::-1], (2, 7, 4)).transpose(1, 0, 2)
+    fn = getattr(ns, name)
+    result = fn(data)
+    assert result.shape == data.shape
+    assert result.dtype == (np.int32 if name == "get_num_coordinates" else np.object_)
+    for idx in np.ndindex(data.shape):
+        assert result[idx] == fn(data[idx])
+    for i in range(len(rows)):
+        assert fn(rows[i : i + 1].reshape(())) == fn(rows[i])
+    assert fn(data[:0]).shape == data[:0].shape
+
+
+def test_relate_broadcast_string_results():
+    text = ["POINT (1 2)", "POINT (4 5)", None]
+    left, ref = ns.from_wkt(text), sh.from_wkt(text)
+    result = ns.relate(left[::-1, None], left)
+    assert result.dtype == np.object_
+    np.testing.assert_array_equal(result, sh.relate(ref[::-1, None], ref))

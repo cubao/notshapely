@@ -99,10 +99,10 @@ inline nb::object coordinate_array(nb::handle input, const CoordinateBuffer &a,
         size_t size = 1;
         for (auto n : shape)
             size *= n;
-        auto out = batch::geometry_array(np, size, make);
+        auto out = batch::object_array(np, size, make);
         return shape.size() == 1 ? out : out.attr("reshape")(nb::cast(shape));
     }
-    auto out = batch::geometry_array(np, a.size() / dim, [&](size_t i) {
+    auto out = batch::object_array(np, a.size() / dim, [&](size_t i) {
         auto p = a.data() + dim * i;
         if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
             (dim == 3 && !std::isfinite(p[2])))
@@ -216,7 +216,7 @@ inline void bind_collections(nb::module_ &m)
                 size_t count = 1;
                 for (size_t dim : shape)
                     count *= dim;
-                auto out = batch::geometry_array(batch::numpy(), count, row);
+                auto out = batch::object_array(batch::numpy(), count, row);
                 return shape.size() == 1 ? out
                                          : out.attr("reshape")(nb::cast(shape));
             },

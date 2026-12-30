@@ -90,34 +90,6 @@ template <class T> nb::object absent(const std::string &name)
         return result(missing_value<T>(name));
     return nb::none();
 }
-template <class T, class F> nb::object apply(nb::object a, F fn)
-{
-    auto np = numpy();
-    nb::object dims = a.attr("shape");
-    if (nb::len(dims) == 0)
-        return fn(0);
-    const char *dtype =
-        std::is_same_v<T, bool>                                     ? "bool"
-        : std::is_integral_v<T>                                     ? "int32"
-        : std::is_same_v<T, Node> || std::is_same_v<T, std::string> ? "object"
-                                                                    : "float64";
-    auto size = nb::cast<size_t>(a.attr("size"));
-    if constexpr (std::is_same_v<T, std::array<double, 4>>) {
-        auto out = np.attr("empty")(nb::make_tuple(size, 4), dtype);
-        for (size_t i = 0; i < size; i++) {
-            signal_check(i);
-            out[i] = fn(i);
-        }
-        return out.attr("reshape")(dims + nb::make_tuple(4));
-    } else {
-        auto out = np.attr("empty")(size, dtype);
-        for (size_t i = 0; i < size; i++) {
-            signal_check(i);
-            out[i] = fn(i);
-        }
-        return out.attr("reshape")(dims);
-    }
-}
 struct Operand
 {
     std::optional<ObjectBuffer> storage;
@@ -186,7 +158,7 @@ template <class T> nb::object new_geometry(nb::handle type, Node &&value)
 }
 // Materialize independent Python values directly in a fresh object array.
 // This also avoids building a second C++ snapshot for STRtree.geometries.
-template <class F> nb::object geometry_array(nb::handle np, size_t count, F get)
+template <class F> nb::object object_array(nb::handle np, size_t count, F get)
 {
     auto out = np.attr("empty")(count, "object");
     ObjectBuffer result(out, true);
@@ -194,24 +166,33 @@ template <class F> nb::object geometry_array(nb::handle np, size_t count, F get)
     auto line = nb::type<ns::LineString>();
     for (size_t i = 0; i < count; ++i) {
         signal_check(i);
-        Node value = get(i);
-        if (value.kind == Kind::Point && !value.fields.is_null())
-            result.set(i, new_geometry<ns::Point>(point, std::move(value)));
-        else if (value.kind == Kind::LineString && !value.fields.is_null())
-            result.set(i, new_geometry<ns::LineString>(line, std::move(value)));
-        else
-            result.set(i, wrap(std::move(value)));
+        if constexpr (std::is_same_v<decltype(get(i)), Node>) {
+            Node value = get(i);
+            if (value.kind == Kind::Point && !value.fields.is_null())
+                result.set(i, new_geometry<ns::Point>(point, std::move(value)));
+            else if (value.kind == Kind::LineString && !value.fields.is_null())
+                result.set(
+                    i, new_geometry<ns::LineString>(line, std::move(value)));
+            else
+                result.set(i, wrap(std::move(value)));
+        } else {
+            result.set(i, get(i));
+        }
     }
     return out;
 }
 
-template <class F> nb::object geometry_apply(nb::handle layout, F fn)
+template <class F> nb::object object_apply(nb::handle layout, F fn)
 {
     nb::object dims = layout.attr("shape");
-    if (!nb::len(dims))
-        return wrap(fn(0));
+    if (!nb::len(dims)) {
+        if constexpr (std::is_same_v<decltype(fn(0)), Node>)
+            return wrap(fn(0));
+        else
+            return fn(0);
+    }
     auto result =
-        geometry_array(numpy(), nb::cast<size_t>(layout.attr("size")), fn);
+        object_array(numpy(), nb::cast<size_t>(layout.attr("size")), fn);
     return nb::len(dims) == 1 ? result : result.attr("reshape")(dims);
 }
 
@@ -223,7 +204,7 @@ template <class F> nb::object map_geometry(nb::handle x, F fn)
         return wrap(fn(node(x)));
     auto a = objects(x);
     Operand values(a);
-    return geometry_apply(a, [&](size_t i) {
+    return object_apply(a, [&](size_t i) {
         auto p = values.read_uncached(i);
         return p ? fn(*p) : missing();
     });
@@ -260,10 +241,13 @@ template <class T, class F, class... Args>
 nb::object numeric_apply(nb::handle layout, F fn, Args &...inputs)
 {
     constexpr bool bounds = std::is_same_v<T, std::array<double, 4>>;
-    using Scalar = std::conditional_t<bounds, double, T>;
-    const char *dtype = std::is_same_v<T, bool>  ? "bool"
-                        : std::is_same_v<T, int> ? "int32"
-                                                 : "float64";
+    constexpr bool count_result = std::is_same_v<T, size_t>;
+    using Scalar =
+        std::conditional_t<bounds, double,
+                           std::conditional_t<count_result, int32_t, T>>;
+    const char *dtype = std::is_same_v<T, bool> ? "bool"
+                        : std::is_integral_v<T> ? "int32"
+                                                : "float64";
     nb::object dims = layout.attr("shape");
     if (!nb::len(dims)) {
         (inputs.reset(), ...);
@@ -280,6 +264,11 @@ nb::object numeric_apply(nb::handle layout, F fn, Args &...inputs)
             if constexpr (bounds) {
                 auto box = fn(i);
                 std::copy(box.begin(), box.end(), dst.data() + i * 4);
+            } else if constexpr (count_result) {
+                auto n = fn(i);
+                if (n > INT32_MAX)
+                    throw std::overflow_error("Coordinate count exceeds int32");
+                dst.data()[i] = static_cast<int32_t>(n);
             } else
                 dst.data()[i] = fn(i);
         }
@@ -292,18 +281,21 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
         name,
         [f, key = std::string(name)](nb::object x) {
             using T = decltype(f(std::declval<const Node &>()));
-            if constexpr (std::is_same_v<T, Node>)
+            if constexpr (std::is_same_v<T, Node>) {
                 return map_geometry(x, f);
-            if (x.is_none())
-                return absent<T>(key);
-            if (is_geometry_handle(x))
-                return result(f(node(x)));
-            auto a = objects(x);
-            if constexpr (std::is_same_v<T, int> || std::is_same_v<T, double> ||
-                          std::is_same_v<T, bool> ||
-                          std::is_same_v<T, std::array<double, 4>>) {
-                if (nb::cast<int>(a.attr("ndim")) > 0) {
-                    Operand values(a);
+            } else {
+                if (x.is_none())
+                    return absent<T>(key);
+                if (is_geometry_handle(x))
+                    return result(f(node(x)));
+                auto a = objects(x);
+                Operand values(a);
+                if constexpr (std::is_same_v<T, std::string>) {
+                    return object_apply(a, [&](size_t i) {
+                        auto p = values.read_uncached(i);
+                        return p ? result(f(*p)) : nb::none();
+                    });
+                } else {
                     auto missing = missing_value<T>(key);
                     return numeric_apply<T>(
                         a,
@@ -314,11 +306,6 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
                         values);
                 }
             }
-            auto flat = a.attr("ravel")();
-            return apply<T>(a, [&](size_t i) {
-                nb::object v = flat[i];
-                return v.is_none() ? absent<T>(key) : result(f(node(v)));
-            });
         },
         "geometry"_a.none());
 }
@@ -347,7 +334,7 @@ template <class F> nb::object parameter(nb::handle x, nb::handle value, F fn)
     }
     Operand values(a);
     DoubleBuffer data(t);
-    return geometry_apply(t, [&](size_t i) {
+    return object_apply(t, [&](size_t i) {
         auto p = values.read_uncached(i);
         return p ? fn(*p, data.get(i)) : missing();
     });
@@ -384,7 +371,7 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
     auto &layout = pair.layout();
     Operand lhs(pair.a), rhs(pair.b);
     if constexpr (std::is_same_v<T, Node>) {
-        return geometry_apply(layout, [&](size_t i) {
+        return object_apply(layout, [&](size_t i) {
             auto p = lhs.read_uncached(i), q = rhs.read_uncached(i);
             return p && q ? fn(*p, *q) : missing();
         });
@@ -395,7 +382,7 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
         };
         return numeric_apply<T>(layout, at, lhs, rhs);
     } else {
-        return apply<T>(layout, [&](size_t i) {
+        return object_apply(layout, [&](size_t i) {
             auto p = lhs.read_uncached(i), q = rhs.read_uncached(i);
             return p && q ? result(fn(*p, *q)) : nb::none();
         });

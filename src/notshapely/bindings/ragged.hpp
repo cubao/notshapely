@@ -74,7 +74,7 @@ inline void bind_ragged(nb::module_ &m)
                 for (auto a : nb::borrow<nb::iterable>(offsets))
                     data.offsets.push_back(ragged_offsets(a));
             return data.decode(rows.size(), rows, [](size_t count, auto get) {
-                return batch::geometry_array(batch::numpy(), count, get);
+                return batch::object_array(batch::numpy(), count, get);
             });
         },
         "geometry_type"_a, "coords"_a, "offsets"_a = nb::none());

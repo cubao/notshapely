@@ -124,9 +124,8 @@ struct CoordinateBatch
         if (scalar)
             return wrap(std::move(nodes.front()));
         auto out =
-            batch::geometry_array(batch::numpy(), nodes.size(), [&](size_t i) {
-                return std::move(nodes[i]);
-            });
+            batch::object_array(batch::numpy(), nodes.size(),
+                                [&](size_t i) { return std::move(nodes[i]); });
         return nb::len(shape) == 1 ? out : out.attr("reshape")(shape);
     }
 };

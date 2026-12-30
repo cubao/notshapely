@@ -118,7 +118,7 @@ inline void bind_tree(nb::module_ &m)
         .def("__len__", &T::size)
         .def_prop_ro("geometries",
                      [](const T &t) {
-                         return batch::geometry_array(
+                         return batch::object_array(
                              batch::numpy(), t.input_size(),
                              [&](size_t i) { return t.geometry_at(i); });
                      })

@@ -108,7 +108,23 @@ def compare_batch():
     query_wkt = sh.to_wkt(sh.points(query), rounding_precision=-1)
     left, right = ns.from_wkt(site_wkt), sh.from_wkt(site_wkt)
     a, b = ns.from_wkt(query_wkt), sh.from_wkt(query_wkt)
+    payload = np.broadcast_to(sh.to_wkb(right)[::-1], (4, len(right)))
     for lib, items in [(ns, left), (sh, right)]:
+        decoded = lib.from_wkb(payload)
+        assert lib.equals(decoded, items[::-1]).all()
+        assert (lib.get_num_coordinates(decoded) == 1).all()
+        record(
+            "from_wkb.broadcast",
+            payload.size,
+            measure(lambda: lib.from_wkb(payload), 10),
+            lib,
+        )
+        record(
+            "get_num_coordinates.batch",
+            decoded.size,
+            measure(lambda: lib.get_num_coordinates(decoded), 20),
+            lib,
+        )
         mixed = items.copy()
         mixed[::4] = None
         mixed[1::4] = 42
