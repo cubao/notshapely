@@ -91,8 +91,10 @@ npm-publish: npm-pack
 release_to_npm:
 	gh workflow run npm.yml --repo cubao/notshapely --ref main -f publish=true
 
-install: package .venv/bin/python
-	uv pip install --reinstall-package notshapely --find-links dist notshapely==0.6.3
+install: .venv/bin/python
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+		uv build --wheel --python .venv/bin/python --out-dir "$$tmp"; \
+		uv pip install --python .venv/bin/python --reinstall-package notshapely "$$tmp"/notshapely-*.whl
 format: lint
 lint:
 	uvx pre-commit run --all-files

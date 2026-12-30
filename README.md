@@ -251,8 +251,8 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make npm-benchmark` | Run the WASM point-in-polygon benchmark |
 | `make npm-pack` | Pack and install-test the npm tarball |
 | `make release_to_npm` | Dispatch the trusted-publisher npm workflow on `main` |
-| `make package` | Build the source distribution and wheel |
-| `make install` | Install the local wheel |
+| `make package` | Build the source distribution and wheel in `dist/` and check both generated stub files |
+| `make install` | Build a fresh wheel for `.venv` and install it directly, even when `dist/` contains older releases |
 
 For C++, add `src/notshapely/include` to your include path. Start with `api.hpp`, `polyline.hpp` or `geobuf/index.hpp` and the [native example](tests/native.cpp). See [development guidelines](AGENTS.md) for reference repositories and implementation conventions.
 
