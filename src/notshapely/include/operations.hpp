@@ -2,7 +2,7 @@
 #include <api.hpp>
 #include <boost/geometry/geometries/adapted/std_variant.hpp>
 #include <boost/geometry/geometries/geometry_collection.hpp>
-#include <line_index.hpp>
+#include <line_distance.hpp>
 #include <polygon_query.hpp>
 #include <set>
 namespace mapbox::geojson
@@ -169,7 +169,6 @@ inline Node snapshot(const Node &n)
 } // namespace mapbox::geojson
 namespace ns
 {
-using Position = mapbox::geojson::Point;
 namespace op
 {
 using namespace mapbox::geojson::planar;
@@ -321,15 +320,6 @@ inline double area(const Node &n)
         return false;
     });
     return cached.emplace(sum);
-}
-// Prefix lengths, per-segment projection and total length must use the
-// same rounding. Scale via hypot if squaring the deltas would lose range.
-inline double segment_length(const mapbox::geojson::Point &a,
-                             const mapbox::geojson::Point &b)
-{
-    double dx = b.x - a.x, dy = b.y - a.y;
-    double square = dx * dx + dy * dy;
-    return std::isnormal(square) ? std::sqrt(square) : std::hypot(dx, dy);
 }
 inline double length(const Node &n)
 {
@@ -548,7 +538,6 @@ namespace op
 {
 // A box tree stores only segment indices and can be reused by immutable
 // snapshots. An isolated measurement only scans the input once.
-using LineString = g::line_string<double>;
 inline const LineBlocks *search_blocks(const Node &v, const LineString &line)
 {
     if (line.size() < line_index_threshold)
@@ -559,86 +548,6 @@ inline const LineBlocks *search_blocks(const Node &v, const LineString &line)
         return nullptr;
     auto &blocks = idx.index(line);
     return blocks.empty() ? nullptr : &blocks;
-}
-// Use the same cross product for projection, distance and the inclusive
-// radius check. Constructing and subtracting a rounded foot can turn a
-// collinear hit into a small nonzero distance.
-struct SegmentProjection
-{
-    double length, fraction, distance;
-};
-inline SegmentProjection segment_projection(const Position &p,
-                                            const Position &a,
-                                            const Position &b, double best)
-{
-    double len = segment_length(a, b);
-    double dx = b.x - a.x, dy = b.y - a.y;
-    double x = p.x - a.x, y = p.y - a.y;
-    double square = dx * dx + dy * dy;
-    bool scaled = !std::isnormal(square);
-    if (scaled && len) {
-        dx /= len;
-        dy /= len;
-        square = len;
-    }
-    // Distance to the supporting line bounds distance to the segment.
-    // Allow for cancellation in the cross product near a collinear edge.
-    double lhs = x * dy, rhs = y * dx;
-    double cross = std::abs(lhs - rhs);
-    constexpr double eps = 8 * std::numeric_limits<double>::epsilon();
-    if (!scaled && cross > best * len + eps * (std::abs(lhs) + std::abs(rhs)))
-        return {len, 0, INFINITY};
-    // Independently rounded products keep retraced segments comparable.
-    double dot = x * dx + y * dy;
-    double t, d;
-    if (dot <= 0 || !len) {
-        t = 0;
-        d = segment_length(p, a);
-    } else if (dot >= square) {
-        t = 1;
-        d = segment_length(p, b);
-    } else {
-        t = dot / square;
-        d = scaled ? cross : (cross / square) * len;
-    }
-    return {len, t, d};
-}
-
-// Box and segment distances may round a tie in opposite directions.
-// Projection must visit all ties, even at zero, to find the earliest offset.
-inline double pruning_limit(double best)
-{
-    return std::nextafter(best * best, INFINITY) *
-           (1 + 4 * std::numeric_limits<double>::epsilon());
-}
-inline double path_distance(const Position &p,
-                            const std::vector<Position> &line,
-                            const LineBlocks *tree)
-{
-    double best = INFINITY;
-    auto scan = [&](size_t first, size_t last) {
-        for (size_t i = first; i < last && best != 0; ++i) {
-            auto result = segment_projection(p, line[i], line[i + 1], best);
-            best = std::min(best, result.distance);
-        }
-    };
-    if (tree && !tree->empty()) {
-        tree->nearest(project(p), [&](size_t first) {
-            scan(first, std::min(first + block_size, line.size() - 1));
-            return best == 0 ? 0. : pruning_limit(best);
-        });
-    } else
-        scan(0, line.size() - 1);
-    return best;
-}
-
-inline bool segment_box_overlaps(const Position &a, const Position &b,
-                                 const Box &box)
-{
-    auto x = box.min_corner().x(), y = box.min_corner().y();
-    auto u = box.max_corner().x(), w = box.max_corner().y();
-    return !((a.x < x && b.x < x) || (a.x > u && b.x > u) ||
-             (a.y < y && b.y < y) || (a.y > w && b.y > w));
 }
 template <class F>
 inline bool any_window_segment(const Node &v, const LineString &line,
@@ -722,12 +631,13 @@ inline double point_distance(const mapbox::geojson::Point &a,
 }
 inline double distance(const Node &a, const Node &b)
 {
-    auto p = std::get_if<mapbox::geojson::Point>(&unbox(a).data);
-    auto q = std::get_if<mapbox::geojson::Point>(&unbox(b).data);
+    auto &x = unbox(a), &y = unbox(b);
+    auto p = std::get_if<Position>(&x.data);
+    auto q = std::get_if<Position>(&y.data);
     if (p && q)
         return point_distance(*p, *q);
     if (p || q) {
-        auto &v = unbox(p ? b : a);
+        auto &v = p ? y : x;
         auto &probe = p ? *p : *q;
         if (std::isfinite(probe.x) && std::isfinite(probe.y)) {
             if (auto line = std::get_if<op::LineString>(&v.data);
@@ -758,6 +668,16 @@ inline double distance(const Node &a, const Node &b)
                                    part));
         return best;
     }
+    auto left = std::get_if<op::LineString>(&x.data);
+    auto right = std::get_if<op::LineString>(&y.data);
+    if (left && right && left->size() >= 2 && right->size() >= 2 &&
+        (left->size() == 2 || right->size() == 2)) {
+        bool first = left->size() == 2;
+        auto &edge = first ? *left : *right;
+        auto &path = first ? *right : *left;
+        op::SegmentQuery probe(edge.front(), edge.back());
+        return probe.distance(path, op::search_blocks(first ? y : x, path));
+    }
     if (is_empty(a) || is_empty(b))
         return NAN;
     double d = INFINITY;
@@ -780,6 +700,17 @@ inline bool intersects(const Node &a, const Node &b)
         } else if (auto line = std::get_if<op::LineString>(&v.data);
                    line && line->size() >= 2) {
             auto &w = unbox(*pair.second);
+            if (line->size() == 2) {
+                if (auto path = std::get_if<op::LineString>(&w.data);
+                    path && path->size() >= 2) {
+                    op::SegmentQuery edge(line->front(), line->back());
+                    return op::any_window_segment(
+                        w, *path, edge.box,
+                        [&](const Position &a, const Position &b) {
+                            return edge.intersects(a, b);
+                        });
+                }
+            }
             // Avoid a quadratic scan on large polygon boundaries.
             if (auto ring = op::small_window(w)) {
                 auto [x, y, u, h] = bounds(w);

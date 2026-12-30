@@ -74,6 +74,32 @@ def compare_constructors(size):
             record(name + ".array", size, measure(lambda: make(xy), 40), lib)
 
 
+def compare_segments():
+    size = 4096
+    rng = np.random.default_rng(77)
+    start = rng.normal(size=(size, 1, 2))
+    tips = start + rng.uniform(-0.1, 0.1, (size, 1, 2))
+    xy = np.concatenate([start, tips], axis=1)
+    a = sh.to_wkt(sh.linestrings(xy), rounding_precision=-1)
+    b = sh.to_wkt(sh.linestrings(xy + 0.2), rounding_precision=-1)
+    x = np.arange(size)
+    path = sh.to_wkt(
+        sh.LineString(np.column_stack([x, np.sin(x / 12)])), rounding_precision=-1
+    )
+    probe = "LINESTRING (2391 4, 2445 8)"
+    pairs = sh.distance(sh.from_wkt(a), sh.from_wkt(b))
+    expected = sh.distance(sh.from_wkt(path), sh.from_wkt(probe))
+    for lib in (ns, sh):
+        left, right = lib.from_wkt(a), lib.from_wkt(b)
+        line, edge = lib.from_wkt(path), lib.from_wkt(probe)
+        np.testing.assert_allclose(lib.distance(left, right), pairs)
+        np.testing.assert_allclose(line.distance(edge), expected)
+        record(
+            "segment.pairs", size, measure(lambda: lib.distance(left, right), 10), lib
+        )
+        record("segment.path", size, measure(lambda: line.distance(edge), 100), lib)
+
+
 def compare_batch():
     rng = np.random.default_rng(42)
     sites = rng.normal(size=(1024, 2))
@@ -302,5 +328,6 @@ if __name__ == "__main__":
         compare_constructors(size)
     linear_arrays(1024)
     compare_batch()
+    compare_segments()
     compare_frames()
     compare_ragged()

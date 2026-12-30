@@ -88,6 +88,15 @@ class STRtree
         }
     };
 
+    std::optional<op::SegmentQuery> segment_probe(const Node &g) const
+    {
+        if (segments.size()) {
+            auto line = std::get_if<Line>(&unbox(g).data);
+            if (line && line->size() == 2)
+                return op::SegmentQuery(line->front(), line->back());
+        }
+        return {};
+    }
     // A closed, hole-free rectangle makes the box test exact for points.
     static bool rectangle(const Node &g)
     {
@@ -232,6 +241,9 @@ class STRtree
         Matches matches(input_size(), hits);
         auto center =
             is_dwithin ? std::get_if<Position>(&unbox(g).data) : nullptr;
+        auto edge = (is_dwithin || fn == intersects) && !center
+                        ? segment_probe(g)
+                        : std::nullopt;
         auto window = !points_only && fn == intersects
                           ? op::small_window(unbox(g))
                           : nullptr;
@@ -291,6 +303,9 @@ class STRtree
                         hit =
                             op::segment_projection(*center, a, b, d).distance <=
                             d;
+                    else if (edge)
+                        hit = is_dwithin ? edge->distance(a, b) <= d
+                                         : edge->intersects(a, b);
                     else if (window)
                         hit = op::segment_intersects(a, b, box,
                                                      rect ? nullptr : window);
@@ -375,6 +390,7 @@ class STRtree
         auto b = bbox(g);
         auto center =
             !exclusive ? std::get_if<Position>(&unbox(g).data) : nullptr;
+        auto edge = !exclusive && !center ? segment_probe(g) : std::nullopt;
         auto record = [&](size_t k, double d) {
             if (d > limit)
                 return;
@@ -406,6 +422,8 @@ class STRtree
                                 record(i, op::segment_projection(*center, a, b,
                                                                  INFINITY)
                                               .distance);
+                            else if (edge)
+                                record(i, edge->distance(a, b));
                             else
                                 consider(i, segments.geometry(i));
                         });
