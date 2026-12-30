@@ -189,31 +189,44 @@ inline void bind_collections(nb::module_ &m)
         "get_segments",
         [](nb::object v, bool z, bool index) { return many(v, 2, z, index); },
         "geometry"_a.none(), "include_z"_a = false, "return_index"_a = false);
-    auto reduce = [&](const char *name, auto fn) {
+    auto reduce = [&](const char *name, ns::SetOp op) {
         m.def(
             name,
-            [fn](nb::object v, nb::object axis) {
-                InputArray a(v);
-                if (axis.is_none())
-                    return wrap(fn(a.values));
-                auto np = batch::numpy();
-                auto moved = np.attr("moveaxis")(a.array, axis, -1);
-                auto dims = nb::cast<std::vector<size_t>>(moved.attr("shape"));
-                size_t width = dims.back();
-                dims.pop_back();
-                auto base = np.attr("empty")(nb::cast(dims), "object");
-                auto rows = moved.attr("reshape")(base.attr("size"), width);
-                return batch::apply<Node>(base, [&](size_t i) {
-                    return wrap(fn(InputArray(rows[i]).values));
-                });
+            [op](nb::object v, nb::object axis) {
+                auto items = batch::objects(v);
+                size_t width = nb::cast<size_t>(items.attr("size"));
+                std::vector<size_t> shape;
+                if (!axis.is_none()) {
+                    // Moving the axis changes strides only. Reshaping these
+                    // rows first could copy the entire broadcast array.
+                    items = batch::numpy().attr("moveaxis")(items, axis, -1);
+                    shape = nb::cast<std::vector<size_t>>(items.attr("shape"));
+                    width = shape.back();
+                    shape.pop_back();
+                }
+                batch::Operand values(items);
+                auto row = [&](size_t i) {
+                    values.reset();
+                    return ns::reduce(width, op, [&](size_t j) {
+                        return values.get(i * width + j);
+                    });
+                };
+                if (shape.empty())
+                    return wrap(row(0));
+                size_t count = 1;
+                for (size_t dim : shape)
+                    count *= dim;
+                auto out = batch::geometry_array(batch::numpy(), count, row);
+                return shape.size() == 1 ? out
+                                         : out.attr("reshape")(nb::cast(shape));
             },
             "geometries"_a, "axis"_a = nb::none());
     };
     for (auto k : {"union_all", "unary_union", "coverage_union_all",
                    "disjoint_subset_union_all"})
-        reduce(k, ns::union_all);
-    reduce("intersection_all", ns::intersection_all);
-    reduce("symmetric_difference_all", ns::symmetric_difference_all);
+        reduce(k, ns::SetOp::unite);
+    reduce("intersection_all", ns::SetOp::intersection);
+    reduce("symmetric_difference_all", ns::SetOp::symmetric);
     for (auto k : {"coverage_union", "disjoint_subset_union"})
         batch::binary_fn(m, k, ns::union_);
     m.def("clip_by_rect",

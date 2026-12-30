@@ -27,7 +27,9 @@ inline size_t count_coordinates(const Inputs &inputs)
         }
     return count;
 }
-inline Node reduce(const Inputs &inputs, SetOp op)
+// The source provides borrowed nodes in input order. They must remain
+// valid until the row is complete. No dense array of pointers is needed.
+template <class F> inline Node reduce(size_t count, SetOp op, F at)
 {
     // Reuse prepared projections without retaining a new cache on every
     // source geometry. Both projections live through the current overlay.
@@ -51,7 +53,8 @@ inline Node reduce(const Inputs &inputs, SetOp op)
     std::vector<Node> stack;
     const Node *left = nullptr;
     size_t pairs = 0;
-    for (auto p : inputs) {
+    for (size_t i = 0; i < count; ++i) {
+        auto p = at(i);
         if (!p)
             continue;
         if (!left) {
@@ -80,6 +83,10 @@ inline Node reduce(const Inputs &inputs, SetOp op)
         stack.pop_back();
     }
     return result;
+}
+inline Node reduce(const Inputs &inputs, SetOp op)
+{
+    return reduce(inputs.size(), op, [&](size_t i) { return inputs[i]; });
 }
 inline Node union_all(const Inputs &v) { return reduce(v, SetOp::unite); }
 inline Node intersection_all(const Inputs &v)

@@ -239,6 +239,21 @@ assert ends.id() == 9 and ends.properties() == {"route": "east"}
 assert len(feature.as_numpy()) == 5
 ```
 
+### Reducing an axis
+
+`union_all`, `intersection_all` and `symmetric_difference_all` combine all inputs into one geometry by default. Set `axis` to combine each row or column independently. The output keeps the other axes in order. Missing values are skipped. An empty row or a row containing only `None` produces an empty GeometryCollection.
+
+```python
+import notshapely as ns
+
+a, b = ns.box(0, 0, 2, 2), ns.box(1, 1, 3, 3)
+groups = [[a, b], [a, None], [None, None]]
+by_row = ns.union_all(groups, axis=-1)
+assert ns.area(by_row).tolist() == [7, 4, 0]
+assert ns.area(ns.union_all(groups, axis=0)).tolist() == [4, 4]
+assert ns.union_all(groups).area == 7
+```
+
 ### Ragged coordinate arrays
 
 Use `to_ragged_array` to keep part boundaries while working with a flat coordinate matrix. The returned tuple contains the geometry type, a contiguous float64 array and integer offsets ordered from inner to outer. A LineString needs one offset array. A Polygon uses two arrays, one for rings and one for polygons. A MultiPolygon adds a third for the groups of polygons. A Point has no offsets.

@@ -1,5 +1,6 @@
 """Balanced overlay order, missing values and strided reductions."""
 
+import numpy as np
 import pytest
 import shapely as sh
 
@@ -67,3 +68,49 @@ def test_reduction_keeps_projected_shapes_and_line_contacts(prepared, reverse):
     result = ns.intersection_all([ns.Feature(actual[0]), actual[1]])
     assert sh.equals(sh.from_wkb(ns.to_wkb(result)), expected)
     assert ns.is_prepared(actual).tolist() == [prepared, prepared]
+
+
+@pytest.mark.parametrize("op", ["intersection_all", "union_all"])
+@pytest.mark.parametrize("axis", [0, 1, 2, -1, -2, None])
+def test_reductions_stream_broadcast_and_reversed_axes(op, axis):
+    text = ["POINT (1 1)", None, "POINT (2 2)", None, None, "POINT (1 1)"]
+
+    def run(lib):
+        grid = lib.from_wkt(text).reshape(2, 3)
+        view = np.broadcast_to(grid[::-1, ::-1, None], (2, 3, 5))
+        return getattr(lib, op)(view.transpose(1, 2, 0), axis=axis)
+
+    actual, ref = run(ns), run(sh)
+    if axis is None:
+        assert sh.equals(sh.from_wkb(ns.to_wkb(actual)), ref)
+    else:
+        assert actual.shape == ref.shape
+        for a, b in zip(actual.flat, ref.flat):
+            assert sh.equals(sh.from_wkb(ns.to_wkb(a)), b)
+
+
+@pytest.mark.parametrize("shape", [(0,), (2, 0), (0, 3, 4), (2, 0, 3)])
+def test_reduction_empty_rows_and_empty_outputs(shape):
+    array = np.empty(shape, dtype=object)
+    for axis in range(array.ndim):
+        result = ns.union_all(array, axis=axis)
+        remaining = shape[:axis] + shape[axis + 1 :]
+        if remaining:
+            assert result.shape == remaining
+            assert all(g.is_empty for g in result.flat)
+        else:
+            assert result.is_empty
+
+
+@pytest.mark.parametrize(
+    "op",
+    ["union_all", "unary_union", "coverage_union_all", "disjoint_subset_union_all"],
+)
+def test_singleton_rows_are_independent(op):
+    original = ns.Feature(ns.Point(2, 3))
+    values = np.empty((1, 2), dtype=object)
+    values[0, 0] = original.geometry()
+    output = getattr(ns, op)(np.broadcast_to(values, (3, 2)), axis=1)
+    output[0].set_coordinates([[9, 9]])
+    np.testing.assert_equal(ns.get_x(output), [9, 2, 2])
+    assert original.geometry().x == 2
