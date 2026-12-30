@@ -262,7 +262,7 @@ export function bindings(runtime) {
     toPolyline(precision = 5, thirdDimension = false) { return this._core.toPolyline(precision, thirdDimension ? precision : -1); }
     to_polyline(precision = 5, thirdDimension = false) { return this.toPolyline(precision, thirdDimension); }
     asArray() { return Array.from(this._core.asArray()); }
-    as_numpy() { return Float64Array.from(this._core.asArray()); }
+    as_numpy() { return this._core.asArray(); }
     toString() { return this.toWKT(-1, true); }
   }
 

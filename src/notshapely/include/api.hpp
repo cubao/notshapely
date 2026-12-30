@@ -4,7 +4,6 @@
 #include <fstream>
 #include <geobuf/geobuf.hpp>
 #include <geojson_io.hpp>
-#include <jsoncons_ext/msgpack/msgpack.hpp>
 namespace ns
 {
 using namespace mapbox::geojson;
@@ -49,17 +48,10 @@ struct GeoJSON
         return assign(json_input::parse(s));
     }
     std::string to_json() const { return geometry_json(node); }
-    std::string to_msgpack() const
+    std::string to_msgpack() const { return msgpack_bytes(node); }
+    GeoJSON &from_msgpack(std::string_view s)
     {
-        std::vector<uint8_t> b;
-        jsoncons::msgpack::encode_msgpack(node.value(), b);
-        return {reinterpret_cast<const char *>(b.data()), b.size()};
-    }
-    GeoJSON &from_msgpack(const std::string &s)
-    {
-        return assign(Node(
-            jsoncons::msgpack::decode_msgpack<Json>(jsoncons::byte_string_view(
-                reinterpret_cast<const uint8_t *>(s.data()), s.size()))));
+        return assign(read_msgpack(s));
     }
     std::string to_geobuf(int precision = 8, bool only_xy = false,
                           std::optional<int> round_z = {}) const

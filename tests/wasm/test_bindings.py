@@ -177,6 +177,73 @@ return [original, current, indexed, snapshot[0].coordinates,
             [[1, 2], [7, 8], [0, 1], [1, 2], "p", True, True, True, True, True],
         )
 
+    def test_binary_views_and_owned_outputs(self):
+        result = evaluate("""
+const row = new ns.LineString([[0,0,8],[2,3,4]]);
+const attrs = new ns.Feature(row, {name:"苏州", parts:[true,1,null]}, "测量");
+const wkb = row.toWKB(), packed = attrs.toMsgpack(), wire = attrs.toGeobuf();
+const snapshot = row.as_numpy();
+const boxes = ns.Flatbush.load([[1,2],[3,4]]);
+const data = boxes.data;
+for (const obj of [row, attrs, boxes]) obj.delete();
+function slice(bytes) {
+  const padded = new Uint8Array(bytes.length + 13);
+  padded.set(bytes, 7);
+  return padded.subarray(7, 7 + bytes.length);
+}
+const target = new ns.Point();
+const line = target.readWKB(slice(wkb)).coordinates;
+const parsed = ns.fromWKB(Buffer.from(wkb)).coordinates;
+const props = target.fromMsgpack(slice(packed)).properties;
+const id = target.fromGeobuf(slice(wire)).id;
+const hits = ns.Flatbush.fromBytes(slice(data)).search([0,0,2,3]);
+return [[wkb, packed, wire, data].every(a => a instanceof Uint8Array),
+        snapshot instanceof Float64Array, Array.from(snapshot), line, parsed, props, id, hits];
+""")
+        coords = [[0, 0, 8], [2, 3, 4]]
+        self.assertEqual(
+            result,
+            [
+                True,
+                True,
+                [0, 0, 8, 2, 3, 4],
+                coords,
+                coords,
+                {"name": "苏州", "parts": [True, 1, None]},
+                "测量",
+                [0],
+            ],
+        )
+
+    def test_numeric_subarrays_and_snapshot_ownership(self):
+        result = evaluate("""
+const a = new ns.LineString([[1,2],[3,4]]);
+const before = a.as_numpy();
+const xy = new Float32Array([0,1,2,3,4,5,6]).subarray(2,6);
+a.setCoordinates(xy, 2);
+xy[0] = 123;
+const after = a.asArray();
+const bad = rejected(() => a.setCoordinates(new Float64Array([0,1,2,NaN]), 2));
+const saved = a.coordinates;
+a.setCoordinates(new Float64Array([8,0,1,2,3,4,5,6,7]).subarray(1,7), 3);
+const empty = new ns.GeometryCollection().as_numpy();
+return [Array.from(before), Array.isArray(after), after, bad, saved, a.coordinates,
+        empty instanceof Float64Array, empty.length];
+""")
+        self.assertEqual(
+            result,
+            [
+                [1, 2, 0, 3, 4, 0],
+                True,
+                [2, 3, 0, 4, 5, 0],
+                True,
+                [[2, 3], [4, 5]],
+                [[0, 1, 2], [3, 4, 5]],
+                True,
+                0,
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

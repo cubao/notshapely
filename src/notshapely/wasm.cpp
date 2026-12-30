@@ -112,11 +112,38 @@ val to_js(const Json &j)
     return out;
 }
 
+// A memory view only borrows WASM storage. Copy synchronously in either
+// direction so a returned typed array survives edits and heap growth.
+template <class T> void copy_from_js(const val &source, T *out, size_t n)
+{
+    if (n) {
+        val view(emscripten::typed_memory_view(n, out));
+        view.call<void>("set", source);
+    }
+}
+template <class T> val copy_to_js(const char *type, const T *data, size_t n)
+{
+    auto constructor = val::global(type);
+    if (!n)
+        return constructor.new_(0);
+    val view(emscripten::typed_memory_view(n, data));
+    return constructor.new_(view);
+}
+
 std::vector<double> numbers(const val &input)
 {
     if (input.isNull() || input.isUndefined())
         throw std::invalid_argument("Expected numeric coordinates");
     std::vector<double> out;
+    if (val::global("ArrayBuffer").call<bool>("isView", input) &&
+        !input["length"].isUndefined()) {
+        out.resize(input["length"].as<uint32_t>());
+        copy_from_js(input, out.data(), out.size());
+        for (double x : out)
+            if (!std::isfinite(x))
+                throw std::invalid_argument("Expected finite coordinates");
+        return out;
+    }
     auto visit = [&](auto &&self, const val &v) -> void {
         const auto type = type_of(v);
         if (type == "number") {
@@ -163,21 +190,16 @@ std::string bytes_to_string(const val &v)
 {
     if (type_of(v) == "string")
         return v.as<std::string>();
-    if (type_of(v) != "object" || !!v["length"].isUndefined())
+    if (v.isNull() || type_of(v) != "object" || v["length"].isUndefined())
         throw std::invalid_argument("Expected a byte string or Uint8Array");
-    const auto n = v["length"].as<uint32_t>();
-    std::string out(n, '\0');
-    for (uint32_t i = 0; i < n; ++i)
-        out[i] = static_cast<char>(v[i].as<uint32_t>());
+    std::string out(v["length"].as<uint32_t>(), '\0');
+    copy_from_js(v, reinterpret_cast<uint8_t *>(out.data()), out.size());
     return out;
 }
 val bytes(const std::string &s)
 {
-    std::vector<double> ignored;
-    val out = val::global("Uint8Array").new_(s.size());
-    for (size_t i = 0; i < s.size(); ++i)
-        out.set(i, static_cast<uint32_t>(static_cast<unsigned char>(s[i])));
-    return out;
+    return copy_to_js("Uint8Array", reinterpret_cast<const uint8_t *>(s.data()),
+                      s.size());
 }
 
 } // namespace
@@ -336,7 +358,11 @@ class WasmGeometry
             return val::null();
         return to_js(value.at("coordinates"));
     }
-    val as_array() const { return array(ns::coordinates3(*node())); }
+    val as_array() const
+    {
+        auto data = ns::coordinates3(*node());
+        return copy_to_js("Float64Array", data.data(), data.size());
+    }
     val bounds() const { return bbox(ns::bounds(*node())); }
     WasmGeometry centroid() const { return result(ns::centroid(*node())); }
     WasmGeometry convex_hull() const
@@ -720,28 +746,11 @@ class WasmGeometry
         g.affine(m);
         replace(std::move(g.node));
     }
-    std::string to_msgpack() const
-    {
-        std::vector<uint8_t> out;
-        jsoncons::msgpack::encode_msgpack(node()->value(), out);
-        return std::string(reinterpret_cast<const char *>(out.data()),
-                           out.size());
-    }
-    val to_msgpack_bytes() const
-    {
-        std::vector<uint8_t> out;
-        jsoncons::msgpack::encode_msgpack(node()->value(), out);
-        val result = val::global("Uint8Array").new_(out.size());
-        for (size_t i = 0; i < out.size(); ++i)
-            result.set(i, unsigned(out[i]));
-        return result;
-    }
+    std::string to_msgpack() const { return ns::msgpack_bytes(*node()); }
+    val to_msgpack_bytes() const { return bytes(to_msgpack()); }
     void from_msgpack(const val &data)
     {
-        const auto s = bytes_to_string(data);
-        replace(Node(
-            jsoncons::msgpack::decode_msgpack<Json>(jsoncons::byte_string_view(
-                reinterpret_cast<const uint8_t *>(s.data()), s.size()))));
+        replace(ns::read_msgpack(bytes_to_string(data)));
     }
     val to_geobuf(int precision = 8, bool only_xy = false,
                   int round_z = -1) const

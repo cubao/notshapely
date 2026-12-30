@@ -30,6 +30,10 @@ The script alternates which build runs first. Reference library measurements com
 
 Each case runs in three processes per build by default. Increase `BENCHMARK_RUNS` on a busy machine to make the median less sensitive to a single slow process. The CSV files keep all process measurements. Offline rendering reads the saved process count.
 
+## WebAssembly transfers
+
+Run `make npm-test` and then `python3 benchmarks/wasm/transfer.py` with Node on the path. This separate check measures the public JavaScript methods for WKB, MessagePack, Geobuf and typed coordinate arrays. Each measurement uses the same 4,096-row XYZ LineString. It includes the copy between WASM memory and a JavaScript array. The script checks the reconstructed geometry after each case and reports the median time per call from seven rounds.
+
 ## Updating tables without timing
 
 The checked-in CSV files contain one column per process for timed operations and memory. [Environment metadata](benchmark-environment.csv) records the versions and process count. To edit the layout, update the generator and keep explanatory text outside the `benchmark:begin` and `benchmark:end` markers. Both commands below use only the Python standard library.

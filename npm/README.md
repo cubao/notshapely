@@ -65,6 +65,16 @@ member and `geometry.setCustomProperties({ label: "A" })` to merge several.
 The latter checks all keys before applying changes. Reserved GeoJSON members
 such as `type` and `coordinates` on a Point cannot be overwritten.
 
-`toWKB`, `toGeobuf` and `toMsgpack` return `Uint8Array`. Browser builds load
+`toWKB`, `toGeobuf`, `toMsgpack` and `Flatbush.data` return independent
+`Uint8Array` values. You can pass a `Uint8Array.subarray()` or Node `Buffer`
+to the binary readers. Byte offsets and lengths are respected.
+
+`as_numpy()` returns a flat `Float64Array` snapshot of XYZ triples, with zero
+for missing Z. `asArray()` returns the same values in an ordinary JavaScript
+array. For large edits, pass a flat `Float32Array` or `Float64Array` to
+`setCoordinates(values, dimension)`. The setter copies the values. Returned
+arrays remain usable after the geometry changes or is released.
+
+Browser builds load
 `notshapely.wasm` relative to the ESM glue module. Node and bundlers can pass a
 custom Emscripten `locateFile` option to `create`.
