@@ -283,11 +283,15 @@ Use a Pyodide runtime matching the wheel. This example assumes the page has load
 ```js
 const pyodide = await loadPyodide();
 await pyodide.loadPackage("numpy");
-await pyodide.loadPackage("./dist/notshapely-0.6.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
+await pyodide.loadPackage("./dist/notshapely-0.7.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
 console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area")); // 12
 ```
 
 On pull requests the Wheels workflow builds a source distribution and tests the Pyodide wheel with NumPy, spatial indexes, Geobuf, Polyline, coordinate transforms and type stubs. Download `wheels-pyodide` and select the file matching your Python and Pyodide ABI.
+
+### Preparing a release
+
+Update the version in `pyproject.toml`, `npm/package.json` and the Pyodide wheel example together. [Packaging tests](tests/test_package.py) check the installed version against the npm manifest and this example. Run `make package`, `make pyodide_wheel` and `make npm-pack` to inspect the artifacts locally.
 
 ### Publishing to npm
 

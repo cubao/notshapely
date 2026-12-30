@@ -1,14 +1,21 @@
 """Check the installed Python distribution against the release sources."""
 
 import json
+import re
 from importlib.metadata import distribution
 from pathlib import Path
 
 
 def test_package_versions_match():
-    manifest = Path(__file__).resolve().parents[1] / "npm/package.json"
-    npm = json.loads(manifest.read_text(encoding="utf-8"))
-    assert distribution("notshapely").version == npm["version"]
+    root = Path(__file__).resolve().parents[1]
+    npm = json.loads((root / "npm/package.json").read_text(encoding="utf-8"))
+    version = distribution("notshapely").version
+    assert version == npm["version"]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    examples = re.findall(
+        r"dist/notshapely-([^/\s]+?)-cp\d+-cp\d+-pyemscripten_", readme
+    )
+    assert examples and set(examples) == {version}
 
 
 def test_installed_package_excludes_build_sources():
