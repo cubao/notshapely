@@ -830,7 +830,8 @@ inline bool clip_line(const Node &v, const Node &w, Shape &out)
     auto &src = std::get<Lines>(shape(v).front()).front();
     auto &polygon = std::get<Areas>(shape(w).front()).front();
     std::tuple<Lines, Points> clipped;
-    auto &[pieces, points] = clipped;
+    auto &pieces = std::get<Lines>(clipped);
+    auto &points = std::get<Points>(clipped);
     auto clip = [&](const L &run) {
         auto before = pieces.size(), contacts = points.size();
         bg::intersection(run, polygon, clipped);

@@ -246,7 +246,7 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make benchmark_spatial` | Measure Geobuf indexes and compare rectangle trees with geoindex-rs and rstar-python |
 | `make benchmark_docs` | Run the comparison suites and regenerate the [benchmark reports](docs/benchmarks.md) |
 | `make benchmark_docs_check` | Check the reports against saved measurements without timing anything |
-| `make wasm` | Build the direct C++ WebAssembly module |
+| `make wasm` | Build the C++17 module with Emscripten and track its header dependencies |
 | `make npm-test` | Build and test the npm package locally |
 | `make npm-benchmark` | Run the WASM point-in-polygon benchmark |
 | `make npm-pack` | Pack and install-test the npm tarball |
@@ -261,6 +261,12 @@ For C++, add `src/notshapely/include` to your include path. Start with `api.hpp`
 During installation nanobind generates `notshapely/_core/__init__.pyi` and `notshapely/_core/extras.pyi`. Both ship with `py.typed`. GitHub Actions checks formatting, installation and tests across Linux, macOS and Windows on pull requests and pushes to `main`. Running the Wheels workflow manually or pushing a tag starting with `v` builds distribution artifacts. Publishing requires an explicit workflow input.
 
 ### Pyodide and WebAssembly
+
+The direct npm build uses `em++` and Node.js. Run `make npm-test` to build both
+module files and run the JavaScript and Python regression tests. CMake users
+can run `emcmake cmake -S . -B build/wasm -DNOTSHAPELY_BUILD_WASM=ON -DCMAKE_BUILD_TYPE=Release`
+and `cmake --build build/wasm` for the same C++ entry point. Both builds enable
+exception handling so JavaScript callers can catch invalid inputs.
 
 `make pyodide_wheel` uses uv and the Pyodide cross-compilation toolchain to write a `*wasm32.whl` to `dist/`. The default Python 3.12 build targets Pyodide 0.27.8 and ABI `2024_0`. Select another interpreter with `make pyodide_wheel PYODIDE_PYTHON=3.13`. The SDK's Node.js runs the target interpreter to generate the type stubs.
 

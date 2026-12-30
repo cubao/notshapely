@@ -1401,11 +1401,11 @@ EMSCRIPTEN_BINDINGS(notshapely)
     emscripten::function("box", &make_box);
     emscripten::function("polygonize", &polygonize);
     emscripten::function(
-        "lla2ecef",
-        select_overload<val(double, double, double)>(&extras::lla2ecef));
+        "lla2ecef", emscripten::select_overload<val(double, double, double)>(
+                        &extras::lla2ecef));
     emscripten::function(
-        "ecef2lla",
-        select_overload<val(double, double, double)>(&extras::ecef2lla));
+        "ecef2lla", emscripten::select_overload<val(double, double, double)>(
+                        &extras::ecef2lla));
     emscripten::function("lla2ecefRows", &extras::lla2ecef_rows);
     emscripten::function("ecef2llaRows", &extras::ecef2lla_rows);
     emscripten::function("wgs84ToGcj02Rows", &extras::wgs84_to_gcj02_rows);

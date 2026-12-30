@@ -10,6 +10,7 @@ if(NOTSHAPELY_BUILD_WASM)
     add_executable(notshapely_wasm src/notshapely/wasm.cpp)
     target_include_directories(notshapely_wasm SYSTEM PRIVATE src/notshapely/include)
     target_compile_features(notshapely_wasm PRIVATE cxx_std_17)
+    target_compile_options(notshapely_wasm PRIVATE -fexceptions)
     target_link_options(
         notshapely_wasm
         PRIVATE

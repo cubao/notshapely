@@ -122,8 +122,9 @@ struct Faces
             dangles.push_back(make_node(Line{point(p), point(q)}));
         }
         for (auto &[p, v] : adj) {
-            auto angle = [&](Key q) {
-                return std::atan2(q.second - p.second, q.first - p.first);
+            auto angle = [origin = p](Key q) {
+                return std::atan2(q.second - origin.second,
+                                  q.first - origin.first);
             };
             std::sort(v.begin(), v.end(),
                       [&](auto a, auto b) { return angle(a) < angle(b); });
