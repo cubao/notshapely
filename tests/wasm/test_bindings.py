@@ -137,6 +137,57 @@ return [
 """)
         self.assertEqual(result, [5, 5, 5, 5, 0, 0, True, True, True, True])
 
+    def test_instance_boundaries_cover_copy_and_nested_constructors(self):
+        result = evaluate("""
+const other = await create();
+const p = new ns.Point(2,3);
+const poly = ns.box(1,2,3,4);
+const f = new ns.Feature(p, {name: "site"});
+const calls = [
+  () => new other.Geometry(p),
+  () => new other.Point(p),
+  () => new other.Polygon(poly),
+  () => new other.MultiPoint([p]),
+  () => new other.LineString([[1, 1], p]),
+  () => new other.MultiPolygon([poly]),
+  () => new other.Feature(p),
+  () => new other.GeometryCollection([p]),
+  () => new other.FeatureCollection([f]),
+  () => other.fromJSON(p),
+  () => new other.STRtree([p]),
+  () => new ns.Point(new other.Point(4, 5)),
+];
+const errors = calls.map(make => {
+  try { make(); } catch (e) {
+    return e instanceof TypeError && e.message.includes("same WASM instance");
+  }
+  return false;
+});
+const copy = new ns.Point(p);
+const shape = new ns.Polygon(poly);
+const transferred = other.fromWKB(p.toWKB());
+const feature = other.fromJSON(f.toGeoJSON());
+p.setCoordinates([4,5]);
+poly.delete();
+return [errors, copy.coordinates, shape.area, transferred.coordinates,
+        feature.properties, new ns.Point().isEmpty, new ns.Geometry(p).coordinates,
+        ns.fromJSON(p).coordinates, new ns.MultiPoint([p,copy]).coordinates];
+""")
+        self.assertEqual(
+            result,
+            [
+                [True] * 12,
+                [2, 3],
+                4,
+                [2, 3],
+                {"name": "site"},
+                True,
+                [4, 5],
+                [4, 5],
+                [[4, 5], [2, 3]],
+            ],
+        )
+
     def test_tree_preserves_native_precision(self):
         result = evaluate("""
 const site = new ns.Point(1.1, 2.2).setPrecision(0.25);

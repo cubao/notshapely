@@ -16,6 +16,7 @@ export interface HullOptions {
 }
 
 export class Geometry {
+  constructor(value: GeometryInput);
   delete(): void;
   protected _core: unknown;
   static fromJSON(value: string | object): Geometry;
@@ -97,7 +98,7 @@ export class Geometry {
   readonly coordinates: unknown; readonly coords: unknown; asArray(): number[]; as_numpy(): Float64Array; toString(): string;
 }
 
-export class Point extends Geometry { constructor(x?: number | Coordinate, y?: number, z?: number); }
+export class Point extends Geometry { constructor(point: Point); constructor(x?: number | Coordinate, y?: number, z?: number); }
 export class MultiPoint extends Geometry { constructor(values?: Coordinate[]); }
 export class LineString extends Geometry { constructor(values?: Coordinate[]); }
 export class LinearRing extends Geometry { constructor(values?: Coordinate[]); }

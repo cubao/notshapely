@@ -24,19 +24,20 @@ class Handle {
 // Every constructor and factory closes over the same Embind class table.
 // A second create() call must never redirect the first instance's objects.
 export function bindings(runtime) {
-  const json = value => JSON.stringify(value, (_key, item) => {
-    if (item instanceof Geometry) return item.toGeoJSON();
-    return item;
-  });
-  const unbox = value => {
-    if (value instanceof Geometry) return value._core;
-    if (value instanceof Handle) throw new TypeError("Expected a geometry from the same WASM instance");
-    return value;
+  // Check the owner before falling back to a coordinate or GeoJSON input.
+  // In particular, a foreign Point must never take the empty-point branch.
+  const isGeometry = value => {
+    if (!(value instanceof Handle)) return false;
+    if (!(value instanceof Geometry))
+      throw new TypeError("Expected a geometry from the same WASM instance");
+    return true;
   };
-  const coordinateValue = value => value instanceof Geometry ? value.toGeoJSON() : value;
+  const unbox = value => isGeometry(value) ? value._core : value;
+  const coordinateValue = value => isGeometry(value) ? value.toGeoJSON() : value;
+  const json = value => JSON.stringify(coordinateValue(value));
   const deepCoordinates = value => ArrayBuffer.isView(value) ? Array.from(value, deepCoordinates)
     : Array.isArray(value) ? value.map(deepCoordinates)
-      : value instanceof Geometry ? value.coordinates : value;
+      : isGeometry(value) ? value.coordinates : value;
   const closeRing = value => {
     const ring = deepCoordinates(value);
     if (!ring.length) return ring;
@@ -54,7 +55,7 @@ export function bindings(runtime) {
 
   class Geometry extends Handle {
     constructor(core) {
-      if (core instanceof Geometry) core = core._core.copy();
+      if (isGeometry(core)) core = core._core.copy();
       else if (typeof core === "string") core = runtime.Geometry.fromJSON(core);
       else if (core && typeof core === "object" && !(core instanceof runtime.Geometry))
         core = runtime.Geometry.fromJSON(json(core));
@@ -268,7 +269,7 @@ export function bindings(runtime) {
 
   class Point extends Geometry {
     constructor(x = undefined, y = undefined, z = undefined) {
-      if (x instanceof Geometry && y === undefined) { super(x._core.copy()); return; }
+      if (isGeometry(x) && y === undefined) { super(x); return; }
       if (x === undefined) { super(runtime.Geometry.fromJSON(geometryJSON("Point", []))); return; }
       if (Array.isArray(x) || ArrayBuffer.isView(x)) { super(runtime.Geometry.fromJSON(geometryJSON("Point", Array.from(x)))); return; }
       if (y === undefined) super(runtime.Geometry.fromJSON(geometryJSON("Point", [])));
@@ -281,7 +282,7 @@ export function bindings(runtime) {
   class MultiLineString extends Geometry { constructor(values = []) { super(runtime.Geometry.fromJSON(geometryJSON("MultiLineString", deepCoordinates(values)))); } }
   class Polygon extends Geometry {
     constructor(shell = [], holes = []) {
-      if (shell instanceof Geometry && holes.length === 0) { super(shell._core.copy()); return; }
+      if (isGeometry(shell) && holes.length === 0) { super(shell); return; }
       const rings = [];
       if (shell?.length) rings.push(closeRing(shell));
       for (const hole of holes ?? []) rings.push(closeRing(hole));

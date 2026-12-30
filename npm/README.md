@@ -19,7 +19,12 @@ console.log(new Polygon([[0, 0], [3, 0], [3, 4], [0, 0]]).toWKT());
 Call `await create()` before using a named constructor. Named imports refer
 to the first initialized module. Each subsequent call returns an independent
 set of constructors. Keep the operands of one operation in the same instance.
-Use `second.fromWKB(firstGeometry.toWKB())` to transfer a geometry.
+Passing a geometry handle from a different instance to a constructor,
+collection or binary operation raises a `TypeError`. Use
+`second.fromWKB(firstGeometry.toWKB())` to transfer a geometry, or
+`second.fromJSON(firstFeature.toGeoJSON())` to include feature properties.
+Within one instance, `new ns.Point(point)` and `point.copy()` both return
+independent copies.
 
 Geometry objects, child views and indexes own native handles. Call `delete()`
 when finished, especially inside long loops. Repeated calls are safe.
