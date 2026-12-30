@@ -37,6 +37,32 @@ def test_callback_dimensions_and_shape(name, interleaved, include_z):
         return result, seen
 
     actual, calls = run(ns)
+    if not hasattr(sh, "transform_coordseq"):
+        # The Python 3.9 job uses Shapely 2.0. It lacks per-sequence
+        # callbacks, interleaved=False and per-geometry Z inference.
+        source = sh.from_wkt(texts).reshape(2, 3)[:, ::-1]
+        per_sequence = name == "transform_coordseq"
+        xy = 3 if include_z else 2
+        xyz = 2 if include_z is False else 3
+        if per_sequence:
+            assert calls == [(2, xyz), (1, xy), (4, xy)]
+        else:
+            assert calls == ([(2, 3), (5, 2)] if include_z is None else [(7, xy)])
+        for value, original in zip(actual.flat, source.flat):
+            if original is None:
+                assert value is None
+                continue
+            dim = int(sh.get_coordinate_dimension(original))
+            columns = xyz if dim == 3 else xy
+            output_dim = columns if per_sequence else min(dim, columns)
+            assert value.geom_type == original.geom_type
+            assert ns.get_coordinate_dimension(value) == output_dim
+            coords = sh.get_coordinates(original, include_z=output_dim == 3)
+            np.testing.assert_equal(
+                ns.get_coordinates(value, include_z=output_dim == 3),
+                np.nan_to_num(coords) + columns,
+            )
+        return
     expected, ref_calls = run(sh)
     assert calls == ref_calls
     for value, ref in zip(actual.flat, expected.flat):
@@ -84,11 +110,18 @@ def test_coordseq_retains_feature_structure_and_recloses_rings():
     collection = ns.FeatureCollection([feature, ns.Feature()])
     original = collection.to_dict()
     result = ns.transform_coordseq(collection, lambda a: a[:-1] + 5)
-    oracle = sh.transform_coordseq(sh.from_wkt(text), lambda a: a[:-1] + 5)
+    polygon = sh.from_wkt(text)
+    if hasattr(sh, "transform_coordseq"):
+        expected = sh.get_coordinates(
+            sh.transform_coordseq(polygon, lambda a: a[:-1] + 5)
+        )
+    else:
+        # Removing the closing row and closing again preserves the ring.
+        expected = sh.get_coordinates(polygon) + 5
     assert isinstance(result, ns.FeatureCollection) and len(result) == 2
     assert result[0].properties() == feature.properties() and result[0].id() == "two"
     assert result[1].geometry() is None
-    np.testing.assert_equal(ns.get_coordinates(result[0]), sh.get_coordinates(oracle))
+    np.testing.assert_equal(ns.get_coordinates(result[0]), expected)
     assert collection.to_dict() == original
 
 

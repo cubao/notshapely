@@ -24,12 +24,28 @@ import notshapely as ns
 def test_interchange(text):
     g = ns.from_wkt(text)
     ref = sh.from_wkt(text)
-    assert ns.to_wkt(g) == sh.to_wkt(ref)
+    if ref.geom_type == "MultiPoint" and sh.geos_version < (3, 12):
+        # GEOS 3.11 omits the individual point parentheses.
+        assert ns.to_wkt(g) == text
+    else:
+        assert ns.to_wkt(g) == sh.to_wkt(ref)
     assert sh.from_wkt(g.wkt).equals(ref)
     assert ns.from_wkb(ref.wkb).to_dict() == g.to_dict()
     assert ns.from_wkb(g.wkb_hex).to_dict() == g.to_dict()
-    assert ns.from_geojson(sh.to_geojson(ref)).to_dict() == g.to_dict()
-    assert sh.from_geojson(ns.to_geojson(ns.Feature(g))).equals(ref)
+    if ref.geom_type == "Point" and sh.__version__.startswith("2.0."):
+        # This writer rejects empty points and drops Z. Use the original
+        # Shapely coordinates so the reader still has to preserve both.
+        coords = sh.get_coordinates(ref, include_z=ref.has_z)
+        wire = json.dumps({"type": "Point", "coordinates": coords.ravel().tolist()})
+    else:
+        wire = sh.to_geojson(ref)
+    assert ns.from_geojson(wire).to_dict() == g.to_dict()
+    feature = ns.to_geojson(ns.Feature(g))
+    if ref.has_z and sh.geos_version < (3, 12):
+        # Older readers only accept XY. Compare all three ordinates.
+        assert json.loads(feature) == json.loads(wire)
+    else:
+        assert sh.from_geojson(feature).equals(ref)
     for order in (0, 1):
         for flavor in ("iso", "extended"):
             opts = dict(byte_order=order, flavor=flavor)

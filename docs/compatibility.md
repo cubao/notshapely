@@ -5,6 +5,7 @@ Development uses `../shapely/` for API examples and the released Shapely 2.2.0 p
 ## Verification
 
 - `make test` builds the extension and runs pytest. Installing pybind11-geobuf enables additional interoperability tests for indexes.
+- The [Python 3.9 CI job](../.github/workflows/pip.yml) uses Shapely 2.0.7. Its older GeoJSON writer omits Z and cannot encode empty points. Its transform API lacks per-sequence callbacks, separate coordinate arguments and automatic dimension grouping. For these cases the tests check the source coordinates, callback shapes and expected dimensions directly. The Python 3.11–3.13 jobs compare against Shapely 2.2.0.
 - [The API inventory](../tests/test_coverage.py) checks for a callable with the same name as each public top-level function identified by `inspect.isfunction` in Shapely. This checks names only. Individual tests cover signatures, return types and behavior.
 - [Benchmarks](benchmarks.md) cover scalar operations, arrays, indexes, serialization, linear referencing, Polyline and coordinate transforms. Each comparison uses operation-specific checks for topology, numeric tolerances, types, indices or encoded bytes.
 - Tests allow differences in starting vertices, ring orientation, part order and the order of equally distant candidates where the API permits them.
