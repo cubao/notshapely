@@ -5,7 +5,7 @@ namespace batch
 {
 // Hold the NumPy exporter and visit PEP 3118 slots in logical C order.
 // Broadcasting, slicing and reversing an input never require a flat copy.
-template <class T> class StridedBuffer
+template <class T, bool output = false> class StridedBuffer
 {
     Py_buffer view{};
     bool linear = false;
@@ -42,11 +42,11 @@ template <class T> class StridedBuffer
     }
 
   public:
-    explicit StridedBuffer(nb::handle array, bool writable = false)
+    explicit StridedBuffer(nb::handle array)
     {
-        int flags = PyBUF_STRIDES | PyBUF_FORMAT;
-        if (writable)
-            flags |= PyBUF_WRITABLE;
+        constexpr int flags =
+            PyBUF_FORMAT |
+            (output ? PyBUF_C_CONTIGUOUS | PyBUF_WRITABLE : PyBUF_STRIDES);
         if (PyObject_GetBuffer(array.ptr(), &view, flags) < 0)
             throw nb::python_error();
         constexpr bool objects = std::is_same_v<T, PyObject *>;
@@ -58,7 +58,7 @@ template <class T> class StridedBuffer
             throw nb::type_error(objects ? "Expected an object array"
                                          : "Expected a float64 array");
         }
-        if (PyBuffer_IsContiguous(&view, 'C'))
+        if (output || PyBuffer_IsContiguous(&view, 'C'))
             linear = true;
         else {
             linear = view.ndim == 1;
@@ -82,13 +82,15 @@ template <class T> class StridedBuffer
     // Only used on a new object array, whose slots initially contain None.
     void set(size_t i, nb::object value)
     {
-        static_assert(std::is_same_v<T, PyObject *>);
-        auto old = get(i);
+        static_assert(output && std::is_same_v<T, PyObject *>);
+        auto dst = static_cast<char *>(view.buf) + i * sizeof(T);
+        auto old = load(dst);
         auto p = value.release().ptr();
-        std::memcpy(slot(i), &p, sizeof(p));
+        std::memcpy(dst, &p, sizeof(p));
         Py_XDECREF(old);
     }
 };
 using ObjectBuffer = StridedBuffer<PyObject *>;
+using ObjectOutput = StridedBuffer<PyObject *, true>;
 using DoubleBuffer = StridedBuffer<double>;
 } // namespace batch

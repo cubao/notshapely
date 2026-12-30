@@ -113,12 +113,17 @@ def test_tree_mixed_and_empty_results():
     assert result.dtype == np.intp
 
 
-def test_tree_geometries_independent_arrays():
+@pytest.mark.parametrize("interval", [1, 4, 10000])
+def test_tree_geometries_independent_arrays(interval):
     p = Point(1, 2)
     inputs = [None, p, Point(), p, ns.Feature(p, {"id": 3}), box(0, 0, 1, 1)]
     tree = STRtree(inputs)
     assert len(tree) == 4
-    a = tree.geometries
+    ns.setup_signal_checks(interval)
+    try:
+        a = tree.geometries
+    finally:
+        ns.setup_signal_checks()
     assert a.dtype == object and a.shape == (len(inputs),)
     assert a.flags.writeable and a.flags.c_contiguous
     assert a[0] is None and type(a[2]) is Point and a[2].is_empty

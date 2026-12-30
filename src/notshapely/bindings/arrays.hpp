@@ -8,11 +8,6 @@ inline bool is_geometry_handle(nb::handle x)
     return nb::isinstance<GeoJSON>(x) || nb::isinstance<GeometryView>(x);
 }
 inline size_t signal_interval = 10000;
-inline void signal_check(size_t i)
-{
-    if (i % signal_interval == 0 && PyErr_CheckSignals() != 0)
-        throw nb::python_error();
-}
 inline nb::object numpy() { return nb::module_::import_("numpy"); }
 // Allocate the final NumPy buffer once, without boxing every C++ element.
 template <class T, class U>
@@ -149,6 +144,18 @@ struct Operand
         return i + 1 < size && storage->get(i + 1) == previous;
     }
 };
+// Signal handlers can change the interval and invalidate borrowed pointers.
+// Native kernels must reacquire their operands at the start of each chunk.
+template <class F> void chunks(size_t count, F fn)
+{
+    for (size_t begin = 0; begin < count;) {
+        if (PyErr_CheckSignals() != 0)
+            throw nb::python_error();
+        size_t end = begin + std::min(count - begin, signal_interval);
+        fn(begin, end);
+        begin = end;
+    }
+}
 template <class T> nb::object new_geometry(nb::handle type, Node &&value)
 {
     auto obj = nb::inst_alloc(type);
@@ -161,24 +168,24 @@ template <class T> nb::object new_geometry(nb::handle type, Node &&value)
 template <class F> nb::object object_array(nb::handle np, size_t count, F get)
 {
     auto out = np.attr("empty")(count, "object");
-    ObjectBuffer result(out, true);
+    ObjectOutput result(out);
     auto point = nb::type<ns::Point>();
     auto line = nb::type<ns::LineString>();
-    for (size_t i = 0; i < count; ++i) {
-        signal_check(i);
+    auto materialize = [&](size_t i) -> nb::object {
         if constexpr (std::is_same_v<decltype(get(i)), Node>) {
             Node value = get(i);
             if (value.kind == Kind::Point && !value.fields.is_null())
-                result.set(i, new_geometry<ns::Point>(point, std::move(value)));
-            else if (value.kind == Kind::LineString && !value.fields.is_null())
-                result.set(
-                    i, new_geometry<ns::LineString>(line, std::move(value)));
-            else
-                result.set(i, wrap(std::move(value)));
-        } else {
-            result.set(i, get(i));
-        }
-    }
+                return new_geometry<ns::Point>(point, std::move(value));
+            if (value.kind == Kind::LineString && !value.fields.is_null())
+                return new_geometry<ns::LineString>(line, std::move(value));
+            return wrap(std::move(value));
+        } else
+            return get(i);
+    };
+    chunks(count, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i)
+            result.set(i, materialize(i));
+    });
     return out;
 }
 
@@ -210,18 +217,6 @@ template <class F> nb::object map_geometry(nb::handle x, F fn)
     });
 }
 
-// Python callbacks can invalidate borrowed pointers to prepared geometry.
-// Run a contiguous chunk without entering Python, then reacquire any caches.
-template <class F> void chunks(size_t count, F fn)
-{
-    for (size_t begin = 0; begin < count;) {
-        if (PyErr_CheckSignals() != 0)
-            throw nb::python_error();
-        size_t end = begin + std::min(count - begin, signal_interval);
-        fn(begin, end);
-        begin = end;
-    }
-}
 template <class F> nb::object booleans(nb::handle shape, F fn)
 {
     if (!nb::len(shape)) {
