@@ -121,6 +121,14 @@ def compare_batch():
             measure(lambda: lib.is_valid_input(layout), 20),
             lib,
         )
+        repeated = np.broadcast_to(items[:1], items.shape)
+        assert lib.equals(lib.intersection_all(repeated), items[0])
+        record(
+            "intersection_all.repeated",
+            len(items),
+            measure(lambda: lib.intersection_all(repeated), 20),
+            lib,
+        )
     index, oracle = ns.STRtree(left), sh.STRtree(right)
     radii = np.linspace(0.02, 0.25, len(query))[::-1]
     pairs = oracle.query(b, "dwithin", radii)

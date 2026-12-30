@@ -840,16 +840,25 @@ inline bool equals(const Node &a, const Node &b)
 }
 namespace op
 {
+// Keep the source node for dimensions and line indexes, regardless of
+// whether the XY representation is cached or borrowed from a reduction.
+struct OverlayInput
+{
+    const Node &node;
+    const Shape &xy;
+};
+
 // Request both dimensions explicitly. A line touching a polygon at just a
 // vertex has a point intersection, even though there is no line to emit.
-inline bool clip_line(const Node &v, const Node &w, Shape &out)
+inline bool clip_line(OverlayInput path, OverlayInput window, Shape &out)
 {
+    auto &v = path.node, &w = window.node;
     auto line = std::get_if<LineString>(&v.data);
     if (!line || line->size() < 2 || w.kind != Kind::Polygon ||
-        shape(w).empty())
+        window.xy.empty())
         return false;
-    auto &src = std::get<Lines>(shape(v).front()).front();
-    auto &polygon = std::get<Areas>(shape(w).front()).front();
+    auto &src = std::get<Lines>(path.xy.front()).front();
+    auto &polygon = std::get<Areas>(window.xy.front()).front();
     std::tuple<Lines, Points> clipped;
     auto &pieces = std::get<Lines>(clipped);
     auto &points = std::get<Points>(clipped);
@@ -912,10 +921,11 @@ enum class SetOp
     difference,
     symmetric
 };
-inline Node overlay(const Node &a, const Node &b, SetOp which)
+inline Node overlay_projected(op::OverlayInput a, op::OverlayInput b,
+                              SetOp which)
 {
-    auto &x = shape(a);
-    auto &y = shape(b);
+    auto &x = a.xy;
+    auto &y = b.xy;
     // Polygon overlays stay areal except for intersections, where touching
     // edges and vertices must survive as lines and points.
     if (which != SetOp::intersection && x.size() == 1 && y.size() == 1) {
@@ -944,8 +954,7 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
     op::Shape out;
     switch (which) {
     case SetOp::intersection:
-        if (!op::clip_line(unbox(a), unbox(b), out) &&
-            !op::clip_line(unbox(b), unbox(a), out))
+        if (!op::clip_line(a, b, out) && !op::clip_line(b, a, out))
             boost::geometry::intersection(x, y, out);
         break;
     case SetOp::unite:
@@ -1076,8 +1085,8 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
         // Empty shapes have no projected parts. Preserve the dimensionality
         // of the original operands, including empty collections.
         auto k = which == SetOp::difference
-                     ? get_dimensions(a)
-                     : std::min(get_dimensions(a), get_dimensions(b));
+                     ? get_dimensions(a.node)
+                     : std::min(get_dimensions(a.node), get_dimensions(b.node));
         if (k == 0)
             return op::output(Kind::Point);
         if (k == 1) {
@@ -1092,6 +1101,10 @@ inline Node overlay(const Node &a, const Node &b, SetOp which)
     for (auto &part : out)
         std::get<Node::Children>(n.data).push_back(op::unpack(part));
     return n;
+}
+inline Node overlay(const Node &a, const Node &b, SetOp which)
+{
+    return overlay_projected({unbox(a), shape(a)}, {unbox(b), shape(b)}, which);
 }
 inline Node intersection(const Node &a, const Node &b)
 {
