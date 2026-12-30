@@ -44,6 +44,9 @@ def main():
     )
     expected = sh.contains_xy(oracle, x, y)
     probes = sh.to_wkt(sh.points(points), rounding_precision=-1)
+    radii = np.linspace(0.0, 1.7, 256, dtype=np.float32)[::-1]
+    origin = "POINT (0 0)"
+    nearby = sh.dwithin(sh.from_wkt(probes[:256])[:, None], sh.from_wkt(origin), radii)
     for lib, region in ((ns, poly), (sh, oracle)):
         sites = lib.from_wkt(probes)
         repeated = np.broadcast_to(region, sites.shape)
@@ -68,6 +71,16 @@ def main():
             lambda: lib.within(sites, repeated),
             len(points),
             len(points),
+            lib=lib,
+        )
+        column, center = sites[:256, None], lib.from_wkt(origin)
+        np.testing.assert_equal(lib.dwithin(column, center, radii), nearby)
+        measure(
+            "dwithin.broadcast",
+            lambda: lib.dwithin(column, center, radii),
+            nearby.size,
+            nearby.size,
+            number=2,
             lib=lib,
         )
     rows = points.tolist()

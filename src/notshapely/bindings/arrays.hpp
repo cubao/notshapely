@@ -154,6 +154,13 @@ struct Operand
             return &nb::inst_ptr<ns::LineString>(v)->node;
         return &node(v);
     }
+    nb::handle item(size_t i) const
+    {
+        return owner.is_valid() ? owner : nb::handle(storage->get(i));
+    }
+    // Python object allocation and user conversions can replace a live view.
+    // Use a fresh lookup for those loops and cache only in native chunks.
+    const Node *read_uncached(size_t i) const { return resolve(item(i)); }
     const Node *get(size_t i)
     {
         if (fixed)
@@ -217,7 +224,7 @@ template <class F> nb::object map_geometry(nb::handle x, F fn)
     auto a = objects(x);
     Operand values(a);
     return geometry_apply(a, [&](size_t i) {
-        auto p = values.get(i);
+        auto p = values.read_uncached(i);
         return p ? fn(*p) : missing();
     });
 }
@@ -249,7 +256,8 @@ template <class F> nb::object booleans(nb::handle shape, F fn)
 }
 
 // Unary and binary numeric kernels write into the final array.
-template <class T, class F> nb::object numeric_apply(nb::handle layout, F fn)
+template <class T, class F, class... Args>
+nb::object numeric_apply(nb::handle layout, F fn, Args &...inputs)
 {
     constexpr bool bounds = std::is_same_v<T, std::array<double, 4>>;
     using Scalar = std::conditional_t<bounds, double, T>;
@@ -257,14 +265,17 @@ template <class T, class F> nb::object numeric_apply(nb::handle layout, F fn)
                         : std::is_same_v<T, int> ? "int32"
                                                  : "float64";
     nb::object dims = layout.attr("shape");
-    if (!nb::len(dims))
+    if (!nb::len(dims)) {
+        (inputs.reset(), ...);
         return result(fn(0));
+    }
     if constexpr (bounds)
         dims = dims + nb::make_tuple(4);
     auto out = numpy().attr("empty")(dims, dtype);
     auto dst = nb::cast<nb::ndarray<nb::numpy, Scalar, nb::c_contig>>(out);
     size_t count = dst.size() / (bounds ? 4 : 1);
     chunks(count, [&](size_t begin, size_t end) {
+        (inputs.reset(), ...);
         for (size_t i = begin; i < end; ++i) {
             if constexpr (bounds) {
                 auto box = fn(i);
@@ -294,10 +305,13 @@ template <class F> void unary(nb::module_ &m, const char *name, F f)
                 if (nb::cast<int>(a.attr("ndim")) > 0) {
                     Operand values(a);
                     auto missing = missing_value<T>(key);
-                    return numeric_apply<T>(a, [&](size_t i) {
-                        auto p = values.get(i);
-                        return p ? f(*p) : missing;
-                    });
+                    return numeric_apply<T>(
+                        a,
+                        [&](size_t i) {
+                            auto p = values.get(i);
+                            return p ? f(*p) : missing;
+                        },
+                        values);
                 }
             }
             auto flat = a.attr("ravel")();
@@ -334,7 +348,7 @@ template <class F> nb::object parameter(nb::handle x, nb::handle value, F fn)
     Operand values(a);
     DoubleBuffer data(t);
     return geometry_apply(t, [&](size_t i) {
-        auto p = values.get(i);
+        auto p = values.read_uncached(i);
         return p ? fn(*p, data.get(i)) : missing();
     });
 }
@@ -371,7 +385,7 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
     Operand lhs(pair.a), rhs(pair.b);
     if constexpr (std::is_same_v<T, Node>) {
         return geometry_apply(layout, [&](size_t i) {
-            auto p = lhs.get(i), q = rhs.get(i);
+            auto p = lhs.read_uncached(i), q = rhs.read_uncached(i);
             return p && q ? fn(*p, *q) : missing();
         });
     } else if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, double>) {
@@ -379,10 +393,10 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
             auto p = lhs.get(i), q = rhs.get(i);
             return p && q ? fn(*p, *q) : std::numeric_limits<T>::quiet_NaN();
         };
-        return numeric_apply<T>(layout, at);
+        return numeric_apply<T>(layout, at, lhs, rhs);
     } else {
         return apply<T>(layout, [&](size_t i) {
-            auto p = lhs.get(i), q = rhs.get(i);
+            auto p = lhs.read_uncached(i), q = rhs.read_uncached(i);
             return p && q ? result(fn(*p, *q)) : nb::none();
         });
     }
@@ -397,24 +411,36 @@ nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
         });
     auto np = numpy();
     bool left = is_geometry_handle(x), right = is_geometry_handle(y);
-    auto triple = np.attr("broadcast_arrays")(objects(x), objects(y), limit);
+    // Convert numeric limits at their original shape. Expanding a row of
+    // integers or float32 values before casting can create a full matrix.
+    auto limits = np.attr("asarray")(limit);
+    auto kind = nb::cast<std::string>(limits.attr("dtype").attr("kind"));
+    bool numeric = kind == "f" || kind == "i" || kind == "u" || kind == "b";
+    limits = np.attr("asarray")(limits, numeric ? "float64" : "object");
+    auto triple = np.attr("broadcast_arrays")(objects(x), objects(y), limits);
     nb::object a = triple[0], b = triple[1], t = triple[2];
     Operand lhs(left ? x : a), rhs(right ? y : b);
-    // Read strided float64 limits directly. Keep lazy conversion for
-    // unusual dtypes and missing operands.
-    auto apply_limit = [&](auto at) {
+    if (numeric) {
+        DoubleBuffer data(t);
         auto test = [&](size_t i) {
             auto p = lhs.get(i), q = rhs.get(i);
-            return p && q && fn(*p, *q, at(i));
+            return p && q && fn(*p, *q, data.get(i));
         };
-        return numeric_apply<bool>(a, test);
-    };
-    if (t.attr("dtype").equal(np.attr("dtype")("float64"))) {
-        DoubleBuffer data(t);
-        return apply_limit([&](size_t i) { return data.get(i); });
+        return numeric_apply<bool>(a, test, lhs, rhs);
     }
-    auto limits = t.attr("ravel")();
-    return apply_limit([&](size_t i) { return nb::cast<double>(limits[i]); });
+    // Custom __float__ methods may edit either input. Skip missing pairs,
+    // hold the parameter alive through conversion, then resolve both nodes.
+    ObjectBuffer data(t);
+    return numeric_apply<bool>(a, [&](size_t i) {
+        if (lhs.item(i).is_none() || rhs.item(i).is_none())
+            return false;
+        auto value = nb::borrow<nb::object>(data.get(i));
+        double distance = PyFloat_AsDouble(value.ptr());
+        if (distance == -1 && PyErr_Occurred())
+            throw nb::python_error();
+        auto p = lhs.read_uncached(i), q = rhs.read_uncached(i);
+        return p && q && fn(*p, *q, distance);
+    });
 }
 // The core only needs to know if a polygon is reused. One-slot lookahead
 // avoids scanning the entire run, including at the start of a broadcast row.

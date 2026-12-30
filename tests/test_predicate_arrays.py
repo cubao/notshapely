@@ -102,3 +102,66 @@ def test_strided_numeric_parameters_across_signal_checks():
             np.testing.assert_array_equal(actual, expected)
     finally:
         ns.setup_signal_checks()
+
+
+@pytest.mark.parametrize("api", ["dwithin", "equals_exact"])
+@pytest.mark.parametrize("dtype", ["float32", ">f8", "uint32", "int64", "bool"])
+def test_broadcast_typed_thresholds(api, dtype):
+    texts = ["POINT (0 0)", "POINT (0 2)", "POINT (3 4)", None]
+    limits = np.arange(12).reshape(3, 4).astype(dtype)[::-1, ::-2]
+    limits.flags.writeable = False
+
+    def run(lib):
+        points = lib.from_wkt(texts)[:, None, None]
+        ref = lib.from_wkt("POINT (0 0)")
+        return getattr(lib, api)(points, ref, limits)
+
+    np.testing.assert_array_equal(run(ns), run(sh))
+
+
+@pytest.mark.parametrize("api", ["dwithin", "equals_exact"])
+def test_threshold_callback_reloads_live_operands(api):
+    source, target = ns.Point(0, 0), ns.Point(10, 0)
+    items = ns.empty(2)
+    items[0] = source
+    calls = []
+
+    class Update:
+        def __float__(self):
+            calls.append(True)
+            items[0] = target
+            return 0.5
+
+    limits = np.array([Update(), Update()], dtype=object)
+    np.testing.assert_equal(getattr(ns, api)(items, target, limits), [True, False])
+    assert len(calls) == 1
+
+    class Broken:
+        def __float__(self):
+            raise ValueError("invalid tolerance")
+
+    with pytest.raises(ValueError, match="invalid tolerance"):
+        getattr(ns, api)(items, target, [Broken()])
+
+
+@pytest.mark.parametrize("api", ["area", "boundary", "length"])
+def test_unary_chunks_handle_repeated_views(api):
+    text = "POLYGON ((0 0, 3 0, 3 2, 0 0))"
+    feature = ns.Feature(ns.from_wkt(text))
+    views = ns.empty(3)
+    views[0] = feature.geometry()
+    views[1] = views[0]
+    ns.setup_signal_checks(1)
+    try:
+        expected = getattr(sh, api)(sh.from_wkt([text, text, None]))
+        result = getattr(ns, api)(views)
+        if api == "boundary":
+            for value, reference in zip(result[:2], expected[:2]):
+                np.testing.assert_equal(
+                    ns.get_coordinates(value), sh.get_coordinates(reference)
+                )
+            assert result[2] is None
+        else:
+            np.testing.assert_equal(result, expected)
+    finally:
+        ns.setup_signal_checks()
