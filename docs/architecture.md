@@ -62,7 +62,9 @@ For example, read a JavaScript collection's area and then move a vertex through 
 
 WKT, WKB and GeoJSON readers keep their original NumPy layout and produce an independent geometry per valid slot. Missing or ignored invalid entries become `None`. The same [object array writer](../src/notshapely/bindings/arrays.hpp) handles strings such as `relate` results. Counts use the numeric writer, with an overflow check when converting native coordinate counts to NumPy int32.
 
-The [WKB writer](../src/notshapely/include/interchange.hpp) uses the same traversal to size the result and fill it. In native byte order, a three-dimensional sequence can be copied as one block. A two-dimensional sequence needs only the first 16 bytes of each XYZ position. Byte copies allow a coordinate block to start immediately after a header at any alignment.
+The [WKB reader](../src/notshapely/include/interchange.hpp) checks coordinate, ring and member counts against the remaining bytes before reserving storage. Each ring needs at least its coordinate count. The smallest collection member needs a five-byte header and a four-byte count. Dividing the remaining length by the minimum size keeps the check valid on 32-bit WebAssembly.
+
+The WKB writer uses the same traversal to size the result and fill it. In native byte order, a three-dimensional sequence can be copied as one block. A two-dimensional sequence needs only the first 16 bytes of each XYZ position. Byte copies allow a coordinate block to start immediately after a header at any alignment.
 
 For `get_coordinates`, the native code counts rows, allocates the buffers and fills coordinates and optional source indices before calling Python. This keeps a geometry replacement during a Python allocation from invalidating the row count. A capsule transfers ownership to NumPy. The resulting arrays are writable and independent of the geometry.
 

@@ -46,6 +46,17 @@ console.log(JSON.stringify(result));
     "Run make npm-test to build the WASM module",
 )
 class BindingTests(unittest.TestCase):
+    def test_invalid_wkb_counts_keep_the_target_unchanged(self):
+        result = evaluate("""
+const target = new ns.Point(3, 5);
+const errors = [2, 3, 4, 5, 6, 7].map(code => {
+  const data = Uint8Array.of(1, code, 0, 0, 0, 255, 255, 255, 255);
+  return rejected(() => target.readWKB(data));
+});
+return [errors, target.coordinates];
+""")
+        self.assertEqual(result, [[True] * 6, [3, 5]])
+
     def test_nested_coordinates_invalidate_only_ancestors(self):
         result = evaluate("""
 const inner = new ns.GeometryCollection([ns.box(0, 0, 2, 1)]);

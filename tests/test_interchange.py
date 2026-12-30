@@ -113,11 +113,26 @@ def test_wkb_xy_sequences(order, xyz):
 @pytest.mark.parametrize("order", ["little", "big"])
 def test_truncated_wkb_count(order):
     marker = bytes([order == "little"])
-    for code in [2, 1002, 0x80000002]:
-        data = marker + code.to_bytes(4, order) + b"\xff" * 4
-        with pytest.raises(ValueError, match="Truncated"):
-            ns.from_wkb(data)
-        assert ns.from_wkb(data, on_invalid="ignore") is None
+    for code in range(2, 8):
+        for encoded in (code, code + 1000, code | 0x80000000):
+            data = marker + encoded.to_bytes(4, order) + b"\xff" * 4
+            with pytest.raises(
+                ValueError, match="Truncated WKB (coordinates|rings|members)"
+            ):
+                ns.from_wkb(data)
+            assert ns.from_wkb(data, on_invalid="ignore") is None
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_wkb_minimum_member_sizes(order):
+    text = (
+        "GEOMETRYCOLLECTION (LINESTRING EMPTY, POLYGON EMPTY, GEOMETRYCOLLECTION EMPTY)"
+    )
+    expected = sh.to_wkb(sh.from_wkt(text), byte_order=order)
+    assert ns.to_wkb(ns.from_wkt(text), byte_order=order) == expected
+    assert ns.to_wkb(ns.from_wkb(expected), byte_order=order) == expected
+    with pytest.raises(ValueError, match="Truncated WKB members"):
+        ns.from_wkb(expected[:-1])
 
 
 def test_wkt_number_options_and_nested_output():
