@@ -100,6 +100,29 @@ def compare_segments():
         record("segment.path", size, measure(lambda: line.distance(edge), 100), lib)
 
 
+def compare_numeric_getters():
+    # Distinct points expose dispatch costs even when the answer is zero.
+    size = 16_384
+    x = np.arange(size)
+    texts = [f"POINT ({i} {-2 * i})" for i in range(size)]
+    boxes = np.column_stack([x, -2 * x, x, -2 * x])[::-1]
+    polygons = ["POLYGON EMPTY", "POLYGON ((0 0, 3 0, 3 3, 0 0))"] * 32
+    empty = np.broadcast_to((np.arange(64) % 2 == 0)[:, None], (64, 256))
+    for lib in (ns, sh):
+        points = lib.from_wkt(texts)
+        repeated = np.broadcast_to(lib.from_wkt(polygons)[:, None], empty.shape)
+        for name, fn, values, expected in [
+            ("area.points", lib.area, points, np.zeros(size)),
+            ("length.points", lib.length, points, np.zeros(size)),
+            ("bounds.reversed", lib.bounds, points[::-1], boxes),
+            ("is_empty.broadcast", lib.is_empty, repeated, empty),
+        ]:
+            actual = fn(values)
+            assert actual.shape == expected.shape
+            np.testing.assert_array_equal(actual, expected)
+            record(name, values.size, measure(lambda: fn(values), 20), lib)
+
+
 def compare_batch():
     rng = np.random.default_rng(42)
     sites = rng.normal(size=(1024, 2))
@@ -374,6 +397,7 @@ if __name__ == "__main__":
     for size in (8, 4096):
         compare_constructors(size)
     linear_arrays(1024)
+    compare_numeric_getters()
     compare_batch()
     compare_segments()
     compare_frames()
