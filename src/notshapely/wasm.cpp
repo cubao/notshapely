@@ -876,7 +876,6 @@ class Flatbush
 
 class WasmSTRtree
 {
-    std::vector<std::shared_ptr<Node>> roots_;
     std::unique_ptr<ns::STRtree> tree_;
 
     static Node parse_input(const val &value)
@@ -896,12 +895,21 @@ class WasmSTRtree
             values["length"].isUndefined())
             throw std::invalid_argument("Expected an array of geometries");
         const auto n = values["length"].as<uint32_t>();
-        roots_.reserve(n);
+        // Pin source handles only during construction. STRtree owns the
+        // snapshot, including the compact point and segment representations.
+        auto geometry = val::module_property("Geometry");
+        std::vector<WasmGeometry> sources;
+        sources.reserve(n);
         ns::Inputs inputs;
         inputs.reserve(n);
         for (uint32_t i = 0; i < n; ++i) {
-            roots_.push_back(std::make_shared<Node>(parse_input(values[i])));
-            inputs.push_back(roots_.back().get());
+            auto value = values[i];
+            if (value.instanceof(geometry))
+                sources.push_back(value.as<WasmGeometry>());
+            else
+                sources.emplace_back(std::make_shared<Node>(parse_input(value)),
+                                     std::vector<WasmGeometry::Step>{});
+            inputs.push_back(sources.back().node());
         }
         tree_ = std::make_unique<ns::STRtree>(inputs, capacity);
     }

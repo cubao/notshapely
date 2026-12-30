@@ -118,6 +118,65 @@ return [fc.type, fc.numGeometries, first.geoms.length, first.geometry.geoms.leng
             ],
         )
 
+    def test_instances_keep_their_constructors(self):
+        result = evaluate("""
+const {Point, STRtree, Flatbush, RBush} = await import("./npm/index.mjs");
+const original = new ns.Point(3, 4);
+const second = await create();
+const latest = new second.Point(0, 0);
+const firstTree = new STRtree([original]);
+const otherTree = new second.STRtree([latest]);
+return [
+  new ns.Point(0, 0).distance(original), new Point(0, 0).distance(original),
+  ns.fromWKT("POINT (0 0)").distance(original),
+  second.fromWKT("POINT (3 4)").distance(latest),
+  firstTree.nearest(new Point(1,1)), otherTree.nearest(new second.Point(2,3)),
+  rejected(() => latest.distance(original)), Point === ns.Point,
+  Flatbush === ns.Flatbush, RBush === ns.RBush,
+];
+""")
+        self.assertEqual(result, [5, 5, 5, 5, 0, 0, True, True, True, True])
+
+    def test_tree_preserves_native_precision(self):
+        result = evaluate("""
+const site = new ns.Point(1.1, 2.2).setPrecision(0.25);
+const tree = new ns.STRtree([site]);
+site.delete();
+const [snapshot] = tree.geometries;
+tree.delete();
+return [snapshot.precision, snapshot.coordinates];
+""")
+        self.assertEqual(result, [0.25, [1, 2.25]])
+
+    def test_delete_preserves_views_and_tree_snapshots(self):
+        result = evaluate("""
+const parent = new ns.Feature(new ns.Point(1,2), {label:"p"});
+const child = parent.geometry;
+const tree = new ns.STRtree([child, parent]);
+parent.delete();
+parent.delete();
+const original = child.coordinates;
+child.setCoordinates([7,8]);
+const current = child.coordinates;
+const snapshot = tree.geometries;
+const indexed = tree.query(ns.box(0,0,2,3), "intersects");
+const index = ns.Flatbush.load([[1,2],[2,3]]);
+const loaded = ns.Flatbush.fromBytes(index.data);
+const bush = new ns.RBush();
+for (const obj of [tree, index, loaded, bush]) {
+  obj.delete();
+  obj.delete();
+}
+return [original, current, indexed, snapshot[0].coordinates,
+        snapshot[1].property("label"), rejected(() => parent.geometry),
+        rejected(() => tree.size), rejected(() => index.size),
+        rejected(() => loaded.size), rejected(() => bush.size)];
+""")
+        self.assertEqual(
+            result,
+            [[1, 2], [7, 8], [0, 1], [1, 2], "p", True, True, True, True, True],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

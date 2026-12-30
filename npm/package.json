@@ -17,6 +17,7 @@
   },
   "files": [
     "index.mjs",
+    "bindings.mjs",
     "index.d.ts",
     "notshapely.mjs",
     "notshapely.wasm",
