@@ -22,8 +22,7 @@ inline nb::object matrix(const std::vector<Position> &pts, bool z,
 }
 inline std::vector<Position> positions(nb::handle obj, bool &z)
 {
-    auto data = batch::numpy().attr("ascontiguousarray")(obj, "float64");
-    auto a = nb::cast<nb::ndarray<nb::numpy, const double, nb::c_contig>>(data);
+    auto a = aligned_doubles(obj);
     if (a.ndim() != 2 || (a.shape(1) != 2 && a.shape(1) != 3))
         throw nb::value_error("Expected coordinates shaped (N, 2) or (N, 3)");
     z = a.shape(1) == 3;
@@ -41,9 +40,9 @@ inline nb::object transform(nb::object x, nb::callable fn,
 {
     auto np = batch::numpy();
     InputArray a(x);
-    bool z =
-        include_z.value_or(std::any_of(a.values.begin(), a.values.end(),
-                                       [](auto p) { return p && has_z(*p); }));
+    bool z = include_z ? *include_z
+                       : std::any_of(a.values.begin(), a.values.end(),
+                                     [](auto p) { return p && ns::xyz(*p); });
     auto call = [&](nb::object data) {
         nb::object out;
         if (interleaved)
@@ -56,15 +55,13 @@ inline nb::object transform(nb::object x, nb::callable fn,
         return out;
     };
     if (!per_sequence) {
-        auto input = coordinates(x, z, false);
+        auto input = coordinate_matrix(a, z, false);
         auto result = call(input);
         if (!nb::cast<bool>(np.attr("array_equal")(np.attr("shape")(result),
                                                    input.attr("shape"))))
             throw nb::value_error(
                 "Transformation must preserve coordinate shape");
-        if (nb::cast<int>(a.array.attr("ndim")) == 0)
-            return assign_coords(x, result);
-        return assign_coords(a.array.attr("copy")(), result);
+        return assigned_coordinates(x, result, true);
     }
     return batch::apply<Node>(a.array, [&](size_t i) -> nb::object {
         auto p = a.values[i];

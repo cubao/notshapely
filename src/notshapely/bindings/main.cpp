@@ -278,11 +278,9 @@ template <int K> void bind_type(nb::module_ &m)
     if constexpr (K < 11)
         bind_type<K + 1>(m);
 }
-using DoubleArray = nb::ndarray<nb::numpy, const double, nb::c_contig>;
 GeoJSON &affine(GeoJSON &s, nb::object matrix)
 {
-    auto data = batch::numpy().attr("ascontiguousarray")(matrix, "float64");
-    auto a = nb::cast<DoubleArray>(data);
+    auto a = binding::aligned_doubles(matrix);
     if (a.ndim() != 2 || a.shape(0) != 4 || a.shape(1) != 4)
         throw nb::value_error("Expected a 4x4 affine matrix");
     return s.affine(
@@ -294,8 +292,7 @@ GeoJSON &transform_pointwise(GeoJSON &s, nb::callable fn)
     auto asarray = batch::numpy().attr("asarray");
     return s.transform([&](const Eigen::Vector3d &p) -> Eigen::Vector3d {
         auto pt = asarray(nb::make_tuple(p.x(), p.y(), p.z()), "float64");
-        auto result = asarray(fn(pt), "float64", "order"_a = "C");
-        auto a = nb::cast<DoubleArray>(result);
+        auto a = binding::aligned_doubles(fn(pt));
         if (a.ndim() != 1 || a.shape(0) != 3)
             throw nb::value_error("Expected a vector of length 3");
         return Eigen::Map<const Eigen::Vector3d>(a.data());
@@ -440,22 +437,17 @@ NB_MODULE(_core, m)
         .def(
             "set_coordinates",
             [](GeoJSON &s, nb::object coords) -> GeoJSON & {
-                auto data =
-                    batch::numpy().attr("ascontiguousarray")(coords, "float64");
-                auto a = nb::cast<DoubleArray>(data);
+                auto a = binding::aligned_doubles(coords);
                 if (a.ndim() != 2)
                     throw nb::value_error("Expected an N x 2 or N x 3 array");
                 return s.set_coordinates(a.data(), a.shape(0), a.shape(1));
             },
             "coordinates"_a, ref)
-        .def("as_numpy", [](GeoJSON &s) {
-            auto p = new std::vector<double>(s.as_numpy());
-            nb::capsule owner(p, [](void *v) noexcept {
-                delete static_cast<std::vector<double> *>(v);
-            });
-            return nb::ndarray<nb::numpy, const double>(
-                p->data(), {p->size() / 3, size_t(3)}, owner);
-        });
+        .def("as_numpy",
+             [](const GeoJSON &s) { return binding::snapshot_array(s.node); });
+    geometry_view.def("as_numpy", [](const GeometryView &s) {
+        return binding::snapshot_array(s.node());
+    });
     binding::bind_properties(geometry_view);
     binding::bind_properties(base);
     nb::class_<Geometry, GeoJSON>(m, "Geometry").def(nb::init<>());

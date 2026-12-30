@@ -107,28 +107,11 @@ struct GeoJSON
                                : to_geobuf(precision, only_xy, round_z));
         return *this;
     }
-    std::vector<double> as_numpy() const
-    {
-        std::vector<double> out;
-        out.reserve(3 * get_num_coordinates(node));
-        visit_points(node, [&](const auto &p) {
-            out.insert(out.end(), {p.x, p.y, p.z});
-        });
-        return out;
-    }
+    std::vector<double> as_numpy() const { return coordinates3(node); }
     GeoJSON &set_coordinates(const double *data, size_t count, size_t dim,
                              bool transformed = false)
     {
-        if ((dim != 2 && dim != 3) || count != get_num_coordinates(node) ||
-            (transformed && dim != 3))
-            throw std::invalid_argument("Invalid coordinate shape");
-        for (size_t i = 0; i < count * dim; ++i)
-            if (!std::isfinite(data[i]))
-                throw std::invalid_argument("Expected finite coordinates");
-        auto mode = transformed ? CoordinateMode::Transform
-                    : dim == 3  ? CoordinateMode::XYZ
-                                : CoordinateMode::XY;
-        assign_buffer(node, data, dim, mode);
+        set_coordinate_buffer(node, data, count, dim, transformed);
         return *this;
     }
     template <class F> GeoJSON &transform(F fn)

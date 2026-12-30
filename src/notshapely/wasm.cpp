@@ -156,18 +156,6 @@ val bbox(const std::array<double, 4> &b)
     return val::array(std::vector<double>(b.begin(), b.end()));
 }
 
-std::vector<double> coordinates3(const Node &n)
-{
-    std::vector<double> out;
-    out.reserve(3 * ns::get_num_coordinates(n));
-    visit_points(n, [&](const auto &p) {
-        out.push_back(p.x);
-        out.push_back(p.y);
-        out.push_back(p.z);
-    });
-    return out;
-}
-
 Node parse_geojson(const std::string &s) { return ns::json_input::parse(s); }
 
 std::string bytes_to_string(const val &v)
@@ -311,7 +299,7 @@ class WasmGeometry
             return val::null();
         return to_js(value.at("coordinates"));
     }
-    val as_array() const { return array(coordinates3(*node())); }
+    val as_array() const { return array(ns::coordinates3(*node())); }
     val bounds() const { return bbox(ns::bounds(*node())); }
     WasmGeometry centroid() const { return result(ns::centroid(*node())); }
     WasmGeometry convex_hull() const
@@ -674,13 +662,10 @@ class WasmGeometry
                 throw std::invalid_argument(
                     "Expected a flat XY or XYZ coordinate array");
         }
-        if ((dim != 2 && dim != 3) ||
-            data.size() != ns::get_num_coordinates(*node()) * size_t(dim))
+        if ((dim != 2 && dim != 3) || data.size() % dim)
             throw std::invalid_argument("Invalid coordinate shape");
-        const double *p = data.data();
-        ns::assign_buffer(*mutable_node(), p, dim,
-                          dim == 3 ? ns::CoordinateMode::XYZ
-                                   : ns::CoordinateMode::XY);
+        ns::set_coordinate_buffer(*mutable_node(), data.data(),
+                                  data.size() / dim, dim);
     }
     void affine(const val &matrix)
     {

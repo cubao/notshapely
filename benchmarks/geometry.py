@@ -209,6 +209,20 @@ def compare_frames():
         return encode(build())
 
     assert reuse() == rebuild()
+    view = ns.Feature(ns.LineString(positions)).geometry()
+    np.testing.assert_array_equal(view.as_numpy(), positions)
+    np.testing.assert_array_equal(fc.as_numpy(), positions)
+    lines = ns.linestrings(xyz)
+
+    def indexed():
+        return ns.get_coordinates(lines, include_z=True, return_index=True)
+
+    coords, ids = indexed()
+    np.testing.assert_array_equal(coords, positions)
+    np.testing.assert_array_equal(ids, np.repeat(np.arange(64), 64))
+    record("as_numpy.collection", len(positions), measure(fc.as_numpy, 100))
+    record("as_numpy.view", len(positions), measure(lambda: view.as_numpy(), 100))
+    record("coords.indexed", len(positions), measure(indexed, 100))
     record(
         "set_coordinates",
         len(positions),

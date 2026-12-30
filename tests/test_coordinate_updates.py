@@ -132,3 +132,92 @@ def test_foreign_members(fmt):
     for obj, key in [(g, "geometries"), (f, "properties"), (fc, "features")]:
         with pytest.raises(ValueError):
             obj.custom_properties({key: 0})
+
+
+@pytest.mark.parametrize("column", [0, 1])
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "LINEARRING (0 0, 4 0, 4 4, 0 0)",
+        "POLYGON ((0 0, 5 0, 5 5, 0 5, 0 0), (1 1, 2 1, 2 2, 1 1))",
+        "MULTIPOLYGON (((0 0, 1 0, 0 1, 0 0)), ((4 4, 5 4, 4 5, 4 4)))",
+    ],
+)
+def test_unclosed_ring_rejected_before_mutation(wkt, column):
+    geom = ns.from_wkt(wkt)
+    feature = ns.Feature(ns.GeometryCollection([ns.Point(7, 8), geom]))
+    ns.prepare(feature)
+    original = feature.to_dict()
+    coordinates = feature.as_numpy() + 2
+    coordinates[-1, column] += 1
+    with pytest.raises(ValueError, match="closed"):
+        feature.set_coordinates(coordinates)
+    assert ns.is_prepared(feature)
+    assert feature.to_dict() == original
+
+    batch = ns.empty(2)
+    batch[0], batch[1] = ns.Point(7, 8), geom
+    first = batch[0]
+    with pytest.raises(ValueError, match="closed"):
+        ns.set_coordinates(batch, coordinates)
+    assert batch[0] is first and batch[1] is geom
+
+
+def test_coordinate_closure_uses_xy_only():
+    ring = ns.LinearRing([[1, 1], [1, 2], [2, 2], [1, 1]])
+    data = ring.as_numpy().copy()
+    data[-1, 2] = 5
+    assert ring.set_coordinates(data).is_closed
+    assert ring.coordinates()[-1] == [1, 1, 5]
+    # A caller can still move an open GeoJSON ring without changing its size.
+    poly = ns.from_geojson('{"type":"Polygon","coordinates":[[[0,0],[1,0],[0,1]]]}')
+    assert len(poly.set_coordinates(poly.as_numpy() + 1).as_numpy()) == 3
+
+
+def test_mixed_dimension_transform_keeps_xy_leaves():
+    original = ns.Feature(ns.GeometryCollection([ns.Point(1, 2), ns.Point(3, 4, 5)]))
+    for include_z in (True, None):
+        out = ns.transform(original, lambda a: a + 1, include_z=include_z)
+        assert out.geometry()[0].coordinates() == [2, 3]
+        assert out.geometry()[1].coordinates() == [4, 5, 6]
+        assert original.geometry()[0].coordinates() == [1, 2]
+        assert not out.geometry()[0].has_z
+
+
+def test_transform_feature_collection_retains_structure_and_metadata():
+    fc = collection()
+    original = fc.to_dict()
+    out = ns.transform(fc, lambda coords: coords + 1, include_z=None)
+    assert isinstance(out, ns.FeatureCollection)
+    assert out[0].geometry() is None
+    assert out[1].properties() == fc[1].properties() and out[1].id() == "f"
+    assert out[1].geometry()[0].coordinates() == [2, 3]
+    assert out[1].geometry()[1].coordinates() == [[3, 4, 5], [5, 6, 7]]
+    assert out[2].geometry().coordinates() == [3, 2]
+    assert fc.to_dict() == original
+
+
+def test_snapshot_shapes_indexes_and_alignment():
+    fc = collection()
+    view = fc[1].geometry()
+    snapshot = view.as_numpy()
+    assert not snapshot.flags.writeable
+    assert snapshot.shape == (8, 3)
+    np.testing.assert_array_equal(view.as_numpy(), fc.as_numpy()[:-1])
+    data = np.ndarray((9, 3), buffer=bytearray(217), dtype="float64", offset=1)
+    data[:] = fc.as_numpy() + 10
+    fc.set_coordinates(data)
+    assert not np.shares_memory(data, fc.as_numpy())
+    np.testing.assert_array_equal(fc.as_numpy(), data)
+    for a in [data, data.astype(">f8"), np.asfortranarray(data)]:
+        np.testing.assert_array_equal(ns.set_coordinates(fc, a).as_numpy(), a)
+
+    coords, ids = ns.get_coordinates([None, view, ns.Point(), fc], True, True)
+    assert ids.dtype == np.intp
+    np.testing.assert_array_equal(ids, [1] * 8 + [3] * 9)
+    assert np.isnan(coords[0, 2]) and coords[1, 2] == 4
+    np.testing.assert_array_equal(coords[8:], data)
+    for z in (False, True):
+        empty, indices = ns.get_coordinates([None, ns.Point()], z, True)
+        assert empty.shape == (0, 2 + z)
+        assert indices.shape == (0,) and indices.dtype == np.intp
