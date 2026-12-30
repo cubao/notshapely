@@ -80,6 +80,41 @@ struct Node
         out["coordinates"] = Json(jsoncons::json_array_arg);
         return out;
     }
+    // Native results defer the canonical fields until the first write.
+    // All writers, including live property handles, must keep those fields.
+    Json &writable_fields()
+    {
+        if (fields.is_null())
+            throw std::invalid_argument("Invalid null GeoJSON");
+        if (fields.empty())
+            fields = materialized_fields();
+        return fields;
+    }
+    Json custom_properties() const
+    {
+        Json out;
+        if (!fields.is_null())
+            for (auto &item : fields.object_range())
+                if (!reserved(item.key()))
+                    out[item.key()] = item.value();
+        return out;
+    }
+    void set_custom_properties(const Json &props, bool replace)
+    {
+        if (!props.is_object() || fields.is_null())
+            throw std::invalid_argument(
+                "Expected an object and non-null GeoJSON");
+        Json next = fields.empty() ? materialized_fields() : Json();
+        for (auto &item : fields.object_range())
+            if (!replace || reserved(item.key()))
+                next[item.key()] = item.value();
+        for (auto &item : props.object_range()) {
+            if (reserved(item.key()))
+                throw std::invalid_argument("Reserved GeoJSON key");
+            next[item.key()] = item.value();
+        }
+        fields = std::move(next);
+    }
     bool xyz = false;
     int32_t srid = 0;
     double precision = 0;

@@ -137,9 +137,27 @@ assert len(fc) == 1 and fc[0].id() == 7
 assert ns.FeatureCollection().from_json(fc.to_json())[0].properties() == props
 ```
 
-Read with `f.id()` and set with `f.id(7)`. Setters return the object so you can chain changes. `properties()` and `custom_properties()` return Python snapshots. `f.properties(name)` reads one property, `f.properties([name1, name2])` reads several, and `f.properties(name, value)` sets or deletes a property when `value` is `None`. The same key forms are available on `custom_properties()`.
+Read an ID with `f.id()` and set it with `f.id(7)`. Setters return the object for chaining. `f.properties()` returns a Python snapshot. Missing or null properties read as `None` until the first write. Use `f.properties(name)` for one value and `f.properties([name1, name2])` for several. Call `f.properties(name, value)` to set a key or `f.properties(name, None)` to delete it. The same key forms work on `custom_properties()`, which excludes reserved GeoJSON members.
 
-`f.geometry()` returns a live `GeometryView`. Query methods read the current feature geometry, and changing custom properties through the view changes that geometry in the feature. The view does not allow coordinate writes, `set_coordinates`, `transform` or `affine`. Use the feature's own mutating methods for coordinate changes because they invalidate its internal calculation caches. `_properties_()` and `_custom_properties_()` return live `ojson` references. They preserve C++ JSON values until `()` or `.value()` is called. `ojson.get(key, default)` returns a C++ value handle for an existing key or the supplied default for a missing key. `copy()` on geometries, features, feature collections and `ojson` makes an independent value copy. Custom views reject reserved GeoJSON members.
+`f.geometry()` returns a live `GeometryView`. It follows replacements of the feature's geometry. Edit foreign members through the view and use the feature itself for coordinate changes. Property writes preserve prepared geometry and measurement caches.
+
+Use `_properties_()` or `_custom_properties_()` for a live `ojson` handle. Indexing and `get(key, default)` return handles for existing keys. Call `()` or `.value()` to get a Python snapshot. Assigning `None` through a handle stores JSON null. Use `del` to remove a key.
+
+```python
+import notshapely as ns
+
+site = ns.Feature(ns.box(0, 0, 2, 2), {"samples": [1, 2]})
+site.geometry().custom_properties("source", "survey")
+samples = site._properties_()["samples"]
+saved = samples.copy()
+samples[-1] = 5
+assert site.properties("samples") == [1, 5]
+assert saved() == [1, 2]
+site.properties({"samples": [7, 8]})
+assert samples() == [7, 8]
+```
+
+A handle follows its path in the current object, including handles created from `ns.ojson(value)`. If a key disappears or an index goes out of range, reading the handle raises `KeyError` or `IndexError`. Use `.copy()` on a handle, geometry, feature or collection to keep an independent value.
 
 | Data to preserve | Write | Read |
 | --- | --- | --- |

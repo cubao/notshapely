@@ -587,15 +587,7 @@ class WasmGeometry
                                            only_edges, ordered));
     }
 
-    val custom_properties() const
-    {
-        Json out;
-        if (!node()->fields.is_null())
-            for (const auto &item : node()->fields.object_range())
-                if (!node()->reserved(item.key()))
-                    out[item.key()] = item.value();
-        return to_js(out);
-    }
+    val custom_properties() const { return to_js(node()->custom_properties()); }
     val property(const std::string &key) const
     {
         if (node()->kind != Kind::Feature)
@@ -658,24 +650,12 @@ class WasmGeometry
         if (value.isNull() || value.isUndefined()) {
             if (!mutable_node()->fields.is_null())
                 mutable_node()->fields.erase(key);
-        } else {
-            if (mutable_node()->fields.is_null())
-                throw std::invalid_argument("Invalid null GeoJSON");
-            mutable_node()->fields[key] = from_js(value);
-        }
+        } else
+            mutable_node()->writable_fields()[key] = from_js(value);
     }
     void set_custom_properties(const val &value)
     {
-        auto p = from_js(value);
-        if (!p.is_object())
-            throw std::invalid_argument("Expected an object");
-        if (mutable_node()->fields.is_null())
-            throw std::invalid_argument("Invalid null GeoJSON");
-        for (const auto &item : p.object_range()) {
-            if (mutable_node()->reserved(item.key()))
-                throw std::invalid_argument("Reserved GeoJSON key");
-            mutable_node()->fields[item.key()] = item.value();
-        }
+        mutable_node()->set_custom_properties(from_js(value), false);
     }
     void set_coordinates(const val &input, int dim = 0)
     {

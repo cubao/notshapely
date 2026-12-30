@@ -150,30 +150,10 @@ struct GeoJSON
             return T.topLeftCorner<3, 3>() * p + T.topRightCorner<3, 1>();
         });
     }
-    Json custom_properties() const
-    {
-        Json out;
-        if (!node.fields.is_null())
-            for (auto &item : node.fields.object_range())
-                if (!node.reserved(item.key()))
-                    out[item.key()] = item.value();
-        return out;
-    }
+    Json custom_properties() const { return node.custom_properties(); }
     GeoJSON &custom_properties(const Json &props)
     {
-        if (!props.is_object() || node.fields.is_null())
-            throw std::invalid_argument(
-                "Expected an object and non-null GeoJSON");
-        Json fields = node.fields.empty() ? node.materialized_fields() : Json();
-        for (auto &item : node.fields.object_range())
-            if (node.reserved(item.key()))
-                fields[item.key()] = item.value();
-        for (auto &item : props.object_range()) {
-            if (node.reserved(item.key()))
-                throw std::invalid_argument("Reserved GeoJSON key");
-            fields[item.key()] = item.value();
-        }
-        node.fields = std::move(fields);
+        node.set_custom_properties(props, true);
         return *this;
     }
     const auto &children() const { return std::get<Node::Children>(node.data); }

@@ -5,6 +5,11 @@ The JavaScript classes keep their geometry in WASM. Collection children are
 path views into the same C++ object, so editing a Feature geometry does not
 round-trip the complete GeoJSON value through JavaScript.
 
+Use `geometry.setCustomProperty("source", "survey")` to write one foreign
+member and `geometry.setCustomProperties({ label: "A" })` to merge several.
+The latter checks all keys before applying changes. Reserved GeoJSON members
+such as `type` and `coordinates` on a Point cannot be overwritten.
+
 Spatial indexes include `STRtree`, `Flatbush` and `RBush`.
 
 ```js
