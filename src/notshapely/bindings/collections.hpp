@@ -1,5 +1,5 @@
 #pragma once
-#include <aggregate.hpp>
+#include "coordinates.hpp"
 namespace binding
 {
 struct InputArray
@@ -33,95 +33,9 @@ inline nb::object many(nb::handle x, int mode, bool z, bool index)
         return nb::make_tuple(data, batch::index_array(ids));
     return data;
 }
-using CoordinateBuffer =
-    nb::ndarray<nb::numpy, const double, nb::c_contig, nb::device::cpu>;
-inline CoordinateBuffer aligned_doubles(nb::handle input,
-                                        bool numeric_only = false)
-{
-    CoordinateBuffer a;
-    if (nb::try_cast(input, a, false) &&
-        reinterpret_cast<uintptr_t>(a.data()) % alignof(double) == 0)
-        return a;
-    if (numeric_only) {
-        auto kind = nb::cast<std::string>(input.attr("dtype").attr("kind"));
-        if (kind != "f" && kind != "i" && kind != "u")
-            return {};
-    }
-    return nb::cast<CoordinateBuffer>(
-        batch::numpy().attr("require")(input, "float64", "CA"));
-}
-
-inline auto snapshot_array(const Node &n)
-{
-    size_t count = get_num_coordinates(n);
-    // Every element is written below. Avoid zero-initializing a large array.
-    std::unique_ptr<double[]> data(new double[3 * count]);
-    write_coordinates(n, data.get(), 3, 0);
-    nb::capsule owner(data.get(), [](void *v) noexcept {
-        delete[] static_cast<double *>(v);
-    });
-    return nb::ndarray<nb::numpy, const double>(data.release(),
-                                                {count, size_t(3)}, owner);
-}
-inline nb::object coordinate_matrix(const InputArray &a, bool z, bool index)
-{
-    auto np = batch::numpy();
-    size_t count = ns::count_coordinates(a.values), dim = z ? 3 : 2;
-    auto data = np.attr("empty")(nb::make_tuple(count, dim), "float64");
-    auto buf = nb::cast<nb::ndarray<nb::numpy, double, nb::c_contig>>(data);
-    nb::object ids;
-    nb::ndarray<nb::numpy, intptr_t, nb::c_contig> indices;
-    if (index) {
-        ids = np.attr("empty")(count, "intp");
-        indices = nb::cast<decltype(indices)>(ids);
-    }
-    size_t k = 0;
-    for (size_t i = 0; i < a.values.size(); ++i)
-        if (auto p = a.values[i]) {
-            auto rows =
-                ns::write_coordinates(*p, buf.data() + dim * k, dim, NAN);
-            if (index)
-                std::fill_n(indices.data() + k, rows, intptr_t(i));
-            k += rows;
-        }
-    if (index)
-        return nb::make_tuple(data, ids);
-    return data;
-}
 inline nb::object coordinates(nb::handle x, bool z, bool index)
 {
-    return coordinate_matrix(InputArray(x), z, index);
-}
-inline nb::object assigned_coordinates(nb::object x, nb::object coords,
-                                       bool transform)
-{
-    auto buf = aligned_doubles(coords);
-    InputArray input(x);
-    if (buf.ndim() != 2 ||
-        buf.shape(0) != ns::count_coordinates(input.values) ||
-        (buf.shape(1) != 2 && buf.shape(1) != 3))
-        throw nb::value_error("Invalid coordinate shape");
-    const double *src = buf.data();
-    auto out = batch::geometry_apply(input.array, [&](size_t i) {
-        auto p = input.values.at(i);
-        if (!p)
-            return ns::missing();
-        Node result = *p;
-        auto mode = transform && buf.shape(1) == 3
-                        ? CoordinateMode::Preserve
-                        : assignment_mode(*p, buf.shape(1) == 3);
-        assign_buffer(result, src, buf.shape(1), mode);
-        return result;
-    });
-    if (!transform && nb::isinstance(x, batch::numpy().attr("ndarray"))) {
-        x[nb::ellipsis()] = out;
-        return x;
-    }
-    return out;
-}
-inline nb::object assign_coords(nb::object x, nb::object coords)
-{
-    return assigned_coordinates(x, coords, false);
+    return coordinate_matrix(InputArray(x).values, z, index);
 }
 // Retain the sequence path for subclasses (e.g. masked arrays), object
 // arrays containing geometries and non-numeric values.

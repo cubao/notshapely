@@ -114,6 +114,27 @@ inline std::vector<Node> components(const Node &input, int mode, bool include_z)
     }
     return out;
 }
+// NumPy pads XY rows with NaN in the Z column. Mapbox stores one dimension
+// per leaf, so only a supplied height promotes a nonempty leaf to XYZ.
+inline Position read_position(Position p, bool z, bool &has_z)
+{
+    if (z && !std::isnan(p.z))
+        has_z = true;
+    else
+        p.z = 0;
+    return p;
+}
+// A reconstructed ring can omit the closing row. Compare XY only, since
+// the heights at the two ends need not match.
+inline void finish_ring(Ring &ring)
+{
+    if (ring.empty())
+        return;
+    if (!same_xy(ring.front(), ring.back()))
+        ring.push_back(ring.front());
+    if (ring.size() < 4 || !same_xy(ring.front(), ring.back()))
+        throw std::invalid_argument("Invalid polygon ring");
+}
 // Read a contiguous XY or XYZ array into owned Mapbox storage. Closing
 // rings compares all ordinates, as in the JSON constructors below.
 inline void read_positions(std::vector<Position> &line, const double *data,

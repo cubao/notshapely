@@ -220,9 +220,24 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 
 - `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z with zero and flattens compound geometries in order. Use `.copy()` for a writable array or ragged array offsets to preserve part and ring boundaries.
 - `get_coordinates` returns N×2 by default. With `include_z=True`, missing Z becomes NaN. Use `return_index=True` to trace each coordinate to its source. Pass `include_z=True` to `ns.transform` to retain XYZ coordinates while keeping XY parts two-dimensional. For a FeatureCollection, `ns.transform` applies the callback to all rows together and returns a copy with the original IDs and properties.
+- Use `ns.transform_coordseq` to change the number of rows in a line or ring. The callback runs separately for each point, line and ring with coordinates. A point must keep one row. A nonempty line needs at least two rows. Rings close automatically in XY and need at least four rows after closure. With `include_z=True`, the callback can supply heights for a 2D geometry. If every height is NaN, a nonempty geometry stays 2D.
+- Both functions copy the inputs before calling Python, including live geometry views. With `include_z=None`, `ns.transform` calls the function once for XYZ inputs and once for XY inputs. Either group can be empty. `ns.transform_coordseq` infers the dimension of each input separately and constructs the result from the returned rows.
 - The top-level `set_coordinates` returns a new object for a single geometry. It may replace elements in a NumPy object array, so copy the array first if needed. Geometry, Feature and FeatureCollection methods `obj.set_coordinates(xy_or_xyz)` update the object in snapshot order. Match the number of rows, including closing ring vertices. A closed ring must remain closed in XY. Its two endpoint heights may differ. A closure error leaves the input and its caches intact.
 - For polygons, `contains_xy` excludes the boundary and `intersects_xy` includes it. Both accept separate X and Y inputs or an array of shape `(..., 2)`. NumPy broadcasts the geometry array against the coordinate dimensions before the last axis. A missing geometry yields `False`. Repeated queries reuse cached edges. Call `prepare` to warm caches, `is_prepared` to inspect them and `destroy_prepared` to clear them. The implementation differs from GEOS.
 - `None` is missing and `ns.Point()` is empty. Check them with `is_missing` and `is_empty` respectively. Reading coordinates from an empty point raises `ValueError`. Invalid WKT or WKB raises by default. Pass `on_invalid="ignore"` to get `None`.
+
+For example, keep the first and last points of each route while preserving the feature metadata.
+
+```python
+import notshapely as ns
+
+routes = ns.MultiLineString([[[1, 1], [1, 2], [2, 3]], [[4, 5], [6, 7]]])
+feature = ns.Feature(routes, {"route": "east"}).id(9)
+ends = ns.transform_coordseq(feature, lambda rows: rows[[0, -1]])
+assert ends.geometry().coordinates() == [[[1, 1], [2, 3]], [[4, 5], [6, 7]]]
+assert ends.id() == 9 and ends.properties() == {"route": "east"}
+assert len(feature.as_numpy()) == 5
+```
 
 ### Ragged coordinate arrays
 

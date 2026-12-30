@@ -125,6 +125,7 @@ nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
 #include "io.hpp"
 #include "predicates.hpp"
 #include "ragged.hpp"
+#include "transform.hpp"
 #include "tree.hpp"
 constexpr auto ref = nb::rv_policy::reference_internal;
 template <int K> void bind_type(nb::module_ &m)
@@ -459,6 +460,7 @@ NB_MODULE(_core, m)
     binding::bind_collections(m);
     binding::bind_coverage(m, base);
     binding::bind_ragged(m);
+    binding::bind_transform(m);
     binding::bind_tree(m);
     base.def_prop_ro("coords", [](const GeoJSON &g) {
         auto &n = unbox(g.node);

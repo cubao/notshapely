@@ -94,8 +94,13 @@ void update_coordinates(Node &n, CoordinateMode mode, Read &read)
             update_coordinates(child, mode, read);
         return;
     }
-    if (std::holds_alternative<std::monostate>(n.data))
+    // Empty geometries carry their dimension even without a position to visit.
+    if (mode == CoordinateMode::XY)
+        n.xyz = false;
+    if (std::holds_alternative<std::monostate>(n.data)) {
+        n.cache.reset();
         return;
+    }
     // Cached leaves need detached storage. Uncached leaves can reuse their
     // buffers.
     Node::Data detached;
@@ -108,10 +113,8 @@ void update_coordinates(Node &n, CoordinateMode mode, Read &read)
     }
     visit_points(next, [&](auto &p) {
         p = read();
-        if (mode == CoordinateMode::XY)
-            next.xyz = false;
-        else if (mode == CoordinateMode::XYZ ||
-                 (mode == CoordinateMode::Transform && p.z != 0))
+        if (mode == CoordinateMode::XYZ ||
+            (mode == CoordinateMode::Transform && p.z != 0))
             next.xyz = true;
         if (!next.xyz)
             p.z = 0;

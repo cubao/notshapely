@@ -51,25 +51,14 @@ struct Ragged
             else
                 read(value.emplace_back(), level - 1, j, position);
         }
-        if constexpr (std::is_same_v<T, Ring>) {
-            if (!value.empty()) {
-                if (!same_xy(value.front(), value.back()))
-                    value.push_back(value.front());
-                if (value.size() < 4 || !same_xy(value.front(), value.back()))
-                    throw std::invalid_argument("Invalid polygon ring");
-            }
-        }
+        if constexpr (std::is_same_v<T, Ring>)
+            finish_ring(value);
     }
     template <class Read> Node geometry(size_t i, const Read &get) const
     {
         auto n = io::empty(id);
         auto position = [&](size_t j) {
-            auto p = get(j);
-            if (z && !std::isnan(p.z))
-                n.xyz = true;
-            else
-                p.z = 0;
-            return p;
+            return read_position(get(j), z, n.xyz);
         };
         if (id == 0) {
             auto p = position(i);
@@ -176,30 +165,4 @@ struct Ragged
             });
     }
 };
-template <class F> Node transform_sequences(const Node &input, F fn, bool z)
-{
-    return transform_node(input, [&](Node &n) {
-        auto apply = [&](auto &line) {
-            std::vector<Position> pts(line.begin(), line.end());
-            auto result = fn(pts, n.xyz);
-            line.assign(result.begin(), result.end());
-        };
-        if (auto p = std::get_if<Position>(&n.data)) {
-            auto pts = fn(std::vector<Position>{*p}, n.xyz);
-            if (pts.size() != 1)
-                throw std::invalid_argument(
-                    "Point must retain a single coordinate");
-            *p = pts[0];
-        } else if (auto multi = std::get_if<MultiPt>(&n.data)) {
-            for (auto &p : *multi) {
-                auto pts = fn(std::vector<Position>{p}, n.xyz);
-                if (pts.size() != 1)
-                    throw std::invalid_argument("Expected one coordinate");
-                p = pts.front();
-            }
-        } else
-            std::visit([&](auto &v) { visit_lines(v, apply); }, n.data);
-        n.xyz = z && n.xyz;
-    });
-}
 } // namespace ns
