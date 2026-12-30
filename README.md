@@ -2,7 +2,7 @@
 
 A Python library for planar geometry with a Shapely-style API.
 
-[Get started](src/notshapely/tutorial.md) · [Shapely compatibility](docs/compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Dependencies](docs/dependencies.md)
+[Get started](src/notshapely/tutorial.md) · [Shapely compatibility](docs/compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Dependencies](docs/dependencies.md)
 
 ## Install
 
@@ -13,6 +13,10 @@ python3 -m pip install notshapely
 ```
 
 The [tutorial and migration guide](src/notshapely/tutorial.md) covers Shapely and pybind11-geobuf. Run `python3 -m notshapely` to read the installed version in your terminal, or save the Markdown for offline use.
+
+```sh
+python3 -m notshapely > tutorial.md
+```
 
 ### JavaScript and WebAssembly
 
@@ -27,17 +31,19 @@ import create, { Point, Feature } from "@cubao/notshapely";
 
 const ns = await create();
 const region = ns.box(0, 0, 3, 4);
-console.log(region.area); // 12
-console.log(region.contains(new Point(1, 2)));
-const feature = new Feature(new Point(1, 2), { name: "origin" });
-feature.geometry.setCoordinates([2, 3], 2);
+const site = new Point(1, 2);
+const feature = new Feature(site, { name: "origin" });
+const view = feature.geometry;
+try {
+  console.log(region.area); // 12
+  console.log(region.contains(site)); // true
+  view.setCoordinates([2, 3], 2);
+} finally {
+  for (const handle of [view, feature, site, region]) handle.delete();
+}
 ```
 
-Constructors, measurements, predicates, overlay and editing operations, geometry collections and features, WKT/WKB/GeoJSON/MessagePack/Geobuf/Polyline I/O, STRtree, Flatbush/RBush, hull helpers and coordinate transforms are exposed from the same core. Binary encoders return `Uint8Array`. Run `make npm-test` for the local WASM regression and `node benchmarks/wasm/geometry.mjs` for the optional Turf comparison.
-
-```sh
-python3 -m notshapely > tutorial.md
-```
+Binary encoders return independent `Uint8Array` values. See the [npm guide](npm/README.md) for multiple WASM instances, handle lifetimes, collection edits and typed arrays. Run `make npm-test` for the local regression suite and `make npm-benchmark` for the optional Turf comparison.
 
 ## From coordinates to geometries and features
 
@@ -233,6 +239,8 @@ Both indexes accept points, bounding boxes, geometries and features. They store 
 - `RBush` keeps the original objects. Remove an item before changing its geometry and reinsert it afterwards. Internally it combines packed R-trees, filters deleted entries and periodically rebuilds. Tree shape and traversal order can differ from JavaScript. `to_json()` returns a tree dictionary for `from_json()`. For JSON exchange with JavaScript, use serializable items with `minX`, `minY`, `maxX` and `maxY`.
 
 ## Development
+
+See [the architecture guide](docs/architecture.md) for the module map, data ownership and the path from a batch call to a native geometry operation.
 
 Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.Geometry headers and fast_float for WKT and JSON number parsing. [Dependency notes](docs/dependencies.md) list the upstream revisions, licenses and update procedures. Builds use the vendored sources.
 
