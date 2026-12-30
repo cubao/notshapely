@@ -135,6 +135,44 @@ def test_wkb_minimum_member_sizes(order):
         ns.from_wkb(expected[:-1])
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MULTILINESTRING (empty, (1 2, 3 4), EMPTY)",
+        "MULTILINESTRING Z (EMPTY, (1 2 3, 4 5 6))",
+        "MULTILINESTRING (EMPTY, EMPTY)",
+        "MULTIPOLYGON (((0 0, 3 0, 3 3, 0 0)), EMPTY)",
+        "MULTIPOLYGON Z (EMPTY, ((0 0 1, 3 0 2, 3 3 3, 0 0 1)))",
+        "MULTIPOLYGON ((EMPTY), EMPTY)",
+        "POLYGON ((0 0, 3 0, 3 3, 0 0), EMPTY)",
+        "GEOMETRYCOLLECTION (MULTIPOLYGON (EMPTY), MULTILINESTRING (EMPTY))",
+    ],
+)
+def test_wkt_empty_members(text):
+    actual, reference = ns.from_wkt(text), sh.from_wkt(text)
+    assert ns.get_num_geometries(actual) == sh.get_num_geometries(reference)
+    assert ns.get_num_coordinates(actual) == sh.get_num_coordinates(reference)
+    assert actual.is_empty == reference.is_empty
+    assert actual.wkb == reference.wkb
+    assert ns.from_wkt(actual.wkt).wkb == reference.wkb
+    assert ns.from_wkt(ns.from_wkb(reference.wkb).wkt).wkb == reference.wkb
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "POLYGON (EMPTY, (0 0, 3 0, 3 3, 0 0))",
+        "MULTIPOINT (EMPTY, (1 2))",
+        "MULTILINESTRING (EMPTYX, (1 2, 3 4))",
+        "MULTIPOLYGON (EMPTY,)",
+    ],
+)
+def test_wkt_invalid_members(text):
+    with pytest.raises(ValueError):
+        ns.from_wkt(text)
+    assert ns.from_wkt(text, on_invalid="ignore") is None
+
+
 def test_wkt_number_options_and_nested_output():
     text = "\tgeometrycollection (point (+1.5 -2E+1), linestring (-.125 0.25, 1.25e-6 0))\n"
     ref = sh.from_wkt(text)

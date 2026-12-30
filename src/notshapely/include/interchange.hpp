@@ -131,7 +131,13 @@ struct WktReader
     template <class T> T sequence(bool &z)
     {
         T v;
-        require('(');
+        if (!take('(')) {
+            // The writer emits EMPTY for an empty line, polygon or ring
+            // nested in a sequence. Keep that member in its original slot.
+            if (word() == "EMPTY")
+                return v;
+            throw std::invalid_argument("Expected WKT sequence or EMPTY");
+        }
         do {
             if constexpr (std::is_same_v<typename T::value_type, Position>)
                 v.push_back(position(z));
@@ -139,6 +145,14 @@ struct WktReader
                 v.push_back(sequence<typename T::value_type>(z));
         } while (take(','));
         require(')');
+        if constexpr (std::is_same_v<T, Poly>) {
+            if (v.front().empty()) {
+                for (auto &ring : v)
+                    if (!ring.empty())
+                        throw std::invalid_argument("Hole without a shell");
+                v.clear();
+            }
+        }
         return v;
     }
     Node read(int depth = 0)
