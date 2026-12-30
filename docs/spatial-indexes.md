@@ -37,7 +37,20 @@ For up to 16 neighbors on trees with fanout at most 32, an unfiltered query visi
 
 The Geobuf `.idx` file stores a tree with the root first. Each node has four double-precision coordinates and a 64-bit offset. A parent points to its first child. A leaf points to the original feature number. New builds order the leaves by Hilbert key without moving any features in the `.pbf` file. A query returns a set of candidate feature numbers. Multiple leaves for the same feature contribute one number, including in older per-segment indexes.
 
+The writer scans feature offsets and then decodes one feature at a time. A file build maps the source read-only. Memory for offsets, IDs and bounding boxes grows with the feature count, while the decoded geometry and properties are released after each row. Features without bounds have no leaf and can still be decoded. ID lookup uses the feature ID first, then the first available property among `id`, `feature_id` and `fid`. IDs are strings in the index. For duplicate IDs the first row wins.
+
+| Operation | Inputs | State after success |
+| --- | --- | --- |
+| `index.init(idx)` | Index bytes | Spatial queries only |
+| `index.init(idx, data)` | Index and Geobuf bytes | Queries and decoding from an owned copy |
+| `index.mmap_init(idx_path, data_path)` | Index and Geobuf paths | Queries and decoding from a read-only data mapping |
+| `index.mmap_init(data_path)` | Geobuf path | Attach a data mapping to the current index |
+
+If loading fails, the previous index and data remain available. The loader checks the file length and collection header. It verifies each feature span when decoding that row. These checks cannot identify every pair of different files with the same layout. Keep the original data unchanged while it is mapped.
+
 The reader keeps the stored leaf order, checks child links and feature numbers, and reconstructs parent bounds. File and memory indexes use the same bytes. [Tests](../tests/test_geobuf_index.py) read a pair of files written by 0.4.1. You can keep using an existing index with its matching data. Rebuild only the index to give previously unordered leaves the new spatial ordering. Rebuild it whenever the data changes.
+
+On macOS or Linux, run `.venv/bin/python benchmarks/geobuf_memory.py` to measure file and in-memory builds in fresh Python processes. The benchmark writes 100,000 XYZ LineString features with nested properties in a separate process. It reports the median of five builds and the increase in peak resident memory after loading the input. It also compares the two indexes byte for byte.
 
 ## Workloads
 

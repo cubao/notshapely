@@ -203,7 +203,7 @@ assert index.decode_feature_of_id("7").id() == 7
 
 The standalone `ns.Encoder(max_precision=10**6)` takes a decimal scale factor and accepts a geometry, feature, collection or dictionary. Compare decoded values when exchanging data with pybind11-geobuf. Property order and encoded bytes can differ.
 
-`GeobufIndex.indexing_bytes(data)` and `indexing(data)` both return bytes. For spatial queries alone use `init(idx)`. For random access use `init(idx, data)`, which also stores a copy of the data in C++. Use `mmap_init` for files.
+`GeobufIndex.indexing_bytes(data)` and `indexing(data)` both return bytes. For spatial queries alone use `init(idx)`. For random access use `init(idx, data)`, which also stores a copy of the data in C++. File builds map the input and decode one feature at a time. Use `mmap_init(index_path, data_path)` to query and decode from files. If a load fails, the previous index and data remain usable.
 
 Existing Geobuf `.idx` files still open with their matching `.pbf` files. To use [Hilbert ordering](docs/spatial-indexes.md#geobuf-indexes) on an older index, rebuild just the `.idx` file. Feature numbers and IDs stay the same.
 

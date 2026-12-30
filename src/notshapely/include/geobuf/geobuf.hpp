@@ -406,10 +406,17 @@ struct Codec
         result.fields = std::move(j);
         return result;
     }
-    Node decode(const char *p, size_t n)
+    // Leave the reader on the payload tag. Decoding, indexing and random
+    // access must interpret the same keys, dimensions and precision.
+    size_t read_header(R &r)
     {
-        R r(p, n);
-        while (r.next()) {
+        keys.clear();
+        dim = 2;
+        scale = 1e6;
+        size_t size = r.data().size();
+        while (r) {
+            size_t offset = size - r.data().size();
+            r.next();
             auto t = r.tag();
             if (t == 1)
                 keys.push_back(r.get_string());
@@ -422,12 +429,21 @@ struct Codec
                 if (e > 18)
                     throw std::invalid_argument("Invalid precision");
                 scale = std::pow(10, e);
-            } else if (t >= 4 && t <= 6)
-                return read(r.get_message(), t);
-            else
+            } else if (t >= 4 && t <= 6) {
+                if (r.wire_type() != protozero::pbf_wire_type::length_delimited)
+                    throw std::invalid_argument("Invalid Geobuf payload");
+                return offset;
+            } else
                 r.skip();
         }
         throw std::invalid_argument("Missing Geobuf payload");
+    }
+    Node decode(const char *p, size_t n)
+    {
+        R r(p, n);
+        read_header(r);
+        auto kind = r.tag();
+        return read(r.get_message(), kind);
     }
 };
 } // namespace mapbox::geojson

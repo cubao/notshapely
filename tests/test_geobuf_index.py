@@ -148,3 +148,106 @@ def test_legacy_segment_tree(tmp_path):
     assert tree.query([19, 1], [19, 1]) == {0}
     assert tree.query([21, 2], [21, 2]) == set()
     assert tree.decode_feature_of_id("route").id() == "route"
+
+
+@pytest.mark.parametrize("initial", ["memory", "mapped"])
+def test_failed_replacement_keeps_query_and_decode_state(tmp_path, initial):
+    data = ns.FeatureCollection(
+        [ns.Feature(ns.Point(1.25, 2, 3), {"label": "original"}).id("old")]
+    ).to_geobuf()
+    packed = ns.GeobufIndex.indexing(data)
+    tree = ns.GeobufIndex()
+    src, idx = tmp_path / "数据.pbf", tmp_path / "数据.idx"
+    src.write_bytes(data)
+    assert tree.indexing(src, idx)
+    if initial == "memory":
+        assert tree.init(packed, data)
+    else:
+        assert tree.mmap_init(idx, src)
+
+    replacement = ns.FeatureCollection(
+        [ns.Feature(), ns.Feature(ns.Point(6, 7)).id(123)]
+    ).to_geobuf()
+    other, truncated = tmp_path / "other.idx", tmp_path / "truncated.pbf"
+    other.write_bytes(ns.GeobufIndex.indexing(replacement))
+    truncated.write_bytes(replacement[:-1])
+    for load in (
+        lambda: tree.mmap_init(other, truncated),
+        lambda: tree.mmap_init(truncated),
+        lambda: tree.init(other.read_bytes(), replacement[:-1]),
+    ):
+        with pytest.raises(ValueError, match="size mismatch"):
+            load()
+        assert tree.num_features == 1 and tree.ids == {"old": 0}
+        assert tree.query([1, 1], [2, 2]) == {0}
+        assert tree.decode_feature_of_id("old").properties("label") == "original"
+        assert tree.decode_feature(0).geometry().z == 3
+    assert tree.init(other.read_bytes())
+    with pytest.raises(IndexError):
+        tree.decode_feature(0)
+    assert tree.ids == {"123": 1}
+    assert tree.init(packed)
+    assert tree.mmap_init(src)
+    assert tree.decode_feature(0).id() == "old"
+
+
+def test_index_requires_matching_collection_header_and_feature_spans():
+    payload = ns.FeatureCollection(
+        [ns.Feature(ns.Point(2, 3)), ns.Feature(ns.Point(4, 5))]
+    ).to_geobuf()
+    packed = ns.GeobufIndex.indexing(payload)
+    tree = ns.GeobufIndex()
+    assert tree.init(packed, payload)
+    # The first two bytes encode the precision. A Feature tag takes the same
+    # space as the FeatureCollection tag but does not describe this index.
+    head = tree.header_size
+    assert payload[head] == 0x22
+    wrong_type = payload[:head] + b"\x2a" + payload[head + 1 :]
+    with pytest.raises(ValueError):
+        tree.init(packed, wrong_type)
+    assert tree.decode_feature(1).geometry().x == 4
+    # Offsets are small single-byte varints in this two-feature fixture.
+    first, middle, last, end = tree.offsets
+    spans = bytes([first, middle, last, end])
+    assert packed.count(spans) == 1
+    with pytest.raises(ValueError):
+        tree.init(packed.replace(spans, bytes([first, first, last, end])))
+    assert tree.init(
+        packed.replace(spans, bytes([first, middle + 1, last, end])), payload
+    )
+    with pytest.raises(ValueError, match="feature"):
+        tree.decode_feature(0)
+
+
+def test_collection_metadata_and_feature_id_fallbacks(tmp_path):
+    rows = [
+        ns.Feature(),
+        ns.Feature(ns.Point(2, 3), {"id": "A", "feature_id": 1}),
+        ns.Feature(ns.Point(4, 5), {"feature_id": "B", "fid": 2}),
+        ns.Feature(ns.Point(6, 7), {"fid": "C"}),
+        ns.Feature(ns.Point(8, 9), {"id": "D"}).id("A"),
+    ]
+    data = ns.FeatureCollection(rows).custom_properties("title", "sites").to_geobuf()
+    tree = ns.GeobufIndex()
+    assert tree.init(tree.indexing(data), data)
+    assert tree.ids == {"A": 1, "B": 2, "C": 3}
+    assert tree.offsets[-2] < tree.offsets[-1] == len(data)
+    assert tree.query([0, 0], [10, 10]) == {1, 2, 3, 4}
+    order = [4, 0, 1, 3, 2, 2]
+    assert [f.to_dict() for f in tree.decode_features(order)] == [
+        rows[i].to_dict() for i in order
+    ]
+    assert tree.decode_feature_of_id("A").geometry().x == 2
+    src = tmp_path / "data.pbf"
+    src.write_bytes(data)
+    with pytest.raises(ValueError, match="paths"):
+        tree.indexing(src, src)
+    assert src.read_bytes() == data
+
+
+def test_reject_features_after_collection_metadata():
+    # Two empty Features separated by an unknown collection field.
+    data = bytes.fromhex("22 06 0a 00 28 01 0a 00")
+    assert len(ns.FeatureCollection().from_geobuf(data)) == 2
+    with pytest.raises(ValueError, match="Non-contiguous"):
+        ns.GeobufIndex.indexing(data)
