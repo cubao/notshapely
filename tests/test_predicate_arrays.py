@@ -170,3 +170,43 @@ def test_unary_chunks_handle_repeated_views(api):
             np.testing.assert_equal(result, expected)
     finally:
         ns.setup_signal_checks()
+
+
+@pytest.mark.parametrize("api", ["is_missing", "is_geometry", "is_valid_input"])
+def test_input_predicates_follow_strides_and_accept_non_geometries(api):
+    def inputs(lib):
+        items = lib.from_wkt(["POINT (1 2)", None, "LINESTRING EMPTY", None])
+        items[3] = {"type": "Point", "coordinates": [1, 2]}
+        return np.broadcast_to(items[::-1], (13, 5, 4)).transpose(1, 2, 0)
+
+    actual, expected = inputs(ns), inputs(sh)
+    fn = getattr(ns, api)
+    for a, b in [
+        (actual, expected),
+        (actual[:0], expected[:0]),
+        (actual[:, ::-1, ::2], expected[:, ::-1, ::2]),
+        (np.asfortranarray(actual), np.asfortranarray(expected)),
+    ]:
+        out = fn(a)
+        assert out.dtype == np.bool_ and out.shape == a.shape
+        np.testing.assert_array_equal(out, getattr(sh, api)(b))
+
+    for i in range(4):
+        a, b = actual[0, i, 0], expected[0, i, 0]
+        assert fn(a) == getattr(sh, api)(b)
+        scalar = np.empty((), dtype=object)
+        scalar[()] = a
+        assert np.isscalar(fn(scalar)) and fn(scalar) == fn(a)
+
+
+def test_input_predicates_classify_views_without_converting_values():
+    class Invalid:
+        def __bool__(self):
+            raise AssertionError("must not coerce unrelated values")
+
+    feature = ns.Feature(ns.Point(1, 2))
+    items = np.empty(4, dtype=object)
+    items[:] = [feature, feature.geometry(), None, Invalid()]
+    np.testing.assert_equal(ns.is_missing(items), [False, False, True, False])
+    np.testing.assert_equal(ns.is_geometry(items), [True, True, False, False])
+    np.testing.assert_equal(ns.is_valid_input(items), [True, True, True, False])

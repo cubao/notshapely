@@ -239,23 +239,28 @@ inline void bind_collections(nb::module_ &m)
         },
         "geometry"_a.none());
     batch::unary(m, "is_prepared", ns::is_prepared);
-    for (auto k : {"is_missing", "is_geometry", "is_valid_input"}) {
+    // Input tests also accept non-geometries. Inspect the object slots
+    // directly, without coercing their contents to nodes.
+    auto input_predicate = [&](const char *name, auto test) {
         m.def(
-            k,
-            [name = std::string(k)](nb::object x) {
+            name,
+            [test](nb::object x) {
+                if (x.is_none() || batch::is_geometry_handle(x))
+                    return nb::cast(test(x));
                 auto a = batch::objects(x);
-                auto flat = a.attr("ravel")();
-                return batch::apply<bool>(a, [&](size_t i) {
-                    nb::object v = flat[i];
-                    bool geom = batch::is_geometry_handle(v);
-                    return nb::cast(name == "is_missing" ? v.is_none()
-                                    : name == "is_geometry"
-                                        ? geom
-                                        : geom || v.is_none());
+                batch::ObjectBuffer values(a);
+                return batch::numeric_apply<bool>(a, [&](size_t i) {
+                    auto item = values.get(i);
+                    return test(nb::handle(item ? item : Py_None));
                 });
             },
             "geometry"_a.none());
-    }
+    };
+    input_predicate("is_missing", [](nb::handle x) { return x.is_none(); });
+    input_predicate("is_geometry", batch::is_geometry_handle);
+    input_predicate("is_valid_input", [](nb::handle x) {
+        return x.is_none() || batch::is_geometry_handle(x);
+    });
     for (int id = 0; id < 3; ++id) {
         m.def(
             id == 0   ? "points"

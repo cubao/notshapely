@@ -108,6 +108,19 @@ def compare_batch():
     query_wkt = sh.to_wkt(sh.points(query), rounding_precision=-1)
     left, right = ns.from_wkt(site_wkt), sh.from_wkt(site_wkt)
     a, b = ns.from_wkt(query_wkt), sh.from_wkt(query_wkt)
+    for lib, items in [(ns, left), (sh, right)]:
+        mixed = items.copy()
+        mixed[::4] = None
+        mixed[1::4] = 42
+        layout = np.broadcast_to(mixed[::-1], (16, len(items)))
+        expected = np.broadcast_to((np.arange(len(items)) % 4 != 1)[::-1], layout.shape)
+        np.testing.assert_array_equal(lib.is_valid_input(layout), expected)
+        record(
+            "is_valid_input.broadcast",
+            layout.size,
+            measure(lambda: lib.is_valid_input(layout), 20),
+            lib,
+        )
     index, oracle = ns.STRtree(left), sh.STRtree(right)
     radii = np.linspace(0.02, 0.25, len(query))[::-1]
     pairs = oracle.query(b, "dwithin", radii)
