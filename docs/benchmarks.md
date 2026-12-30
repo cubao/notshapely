@@ -32,7 +32,7 @@ Each case runs in three processes per build by default. Increase `BENCHMARK_RUNS
 
 ## WebAssembly transfers
 
-Run `make npm-test` and then `python3 benchmarks/wasm/transfer.py` with Node on the path. This separate check measures the public JavaScript methods for WKB, MessagePack, Geobuf and typed coordinate arrays. Each measurement uses the same 4,096-row XYZ LineString. It includes the copy between WASM memory and a JavaScript array. The script checks the reconstructed geometry after each case and reports the median time per call from seven rounds.
+Run `make npm-test` and then `python3 benchmarks/wasm/transfer.py` with Node on the path. This separate check measures the public JavaScript methods for WKB, MessagePack, Geobuf and typed coordinate arrays. Each measurement uses the same 4,096-row XYZ LineString. It includes the copy between WASM memory and a JavaScript array. Each warmup starts with a separate LineString whose X, Y and Z values differ from the source. For encoders, the script decodes the returned bytes into that target. For decoders and coordinate updates, it checks the target directly. The snapshot check compares every float64 ordinate. Setup and validation run outside the timer. The output reports the median time per call from seven rounds of five calls.
 
 ## Updating tables without timing
 
