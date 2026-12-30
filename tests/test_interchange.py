@@ -94,6 +94,22 @@ def test_wkb_coordinate_blocks(order, flavor, dim):
             ns.from_wkb(expected[:end])
 
 
+@pytest.mark.parametrize("order", [0, 1])
+@pytest.mark.parametrize("xyz", [False, True])
+def test_wkb_xy_sequences(order, xyz):
+    tag = " Z" if xyz else ""
+    opts = dict(byte_order=order, output_dimension=2)
+    for count in (2, 3, 4, 5, 6, 7, 8, 9, 1025):
+        points = [
+            f"{i + 0.5} {-i}.0" + (f" {100 + i}" if xyz else "") for i in range(count)
+        ]
+        text = f"MULTILINESTRING{tag} (({','.join(points)}),({','.join(points[:2])}))"
+        actual = ns.to_wkb(ns.from_wkt(text), **opts)
+        reference = sh.to_wkb(sh.from_wkt(text), **opts)
+        assert actual == reference
+        assert ns.to_wkb(ns.from_wkb(reference), **opts) == reference
+
+
 @pytest.mark.parametrize("order", ["little", "big"])
 def test_truncated_wkb_count(order):
     marker = bytes([order == "little"])

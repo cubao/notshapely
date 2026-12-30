@@ -569,9 +569,13 @@ class WkbWriter
                 }
             } else if (z)
                 std::memcpy(dst, v.data(), v.size() * width);
-            else
-                for (size_t i = 0; i < v.size(); ++i)
-                    std::memcpy(dst + i * width, &v[i], 2 * sizeof(double));
+            else {
+                constexpr size_t xy = 2 * sizeof(double);
+                for (auto &p : v) {
+                    std::memcpy(dst, &p, xy);
+                    dst += xy;
+                }
+            }
         } else
             for (auto &part : v)
                 sequence(part, z);
