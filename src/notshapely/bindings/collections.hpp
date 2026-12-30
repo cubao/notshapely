@@ -17,11 +17,13 @@ struct InputArray
 };
 inline nb::object many(nb::handle x, int mode, bool z, bool index)
 {
-    InputArray a(x);
+    auto array = batch::objects(x);
+    batch::Operand items(array);
+    size_t count = nb::cast<size_t>(array.attr("size"));
     nb::list result;
     std::vector<size_t> ids;
-    for (size_t i = 0; i < a.values.size(); ++i)
-        if (auto p = a.values[i]) {
+    for (size_t i = 0; i < count; ++i)
+        if (auto p = items.read_uncached(i)) {
             for (auto &part : ns::components(*p, mode, z)) {
                 result.append(wrap(std::move(part)));
                 if (index)

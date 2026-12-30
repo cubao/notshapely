@@ -19,8 +19,12 @@ inline size_t count_coordinates(const Inputs &inputs)
 {
     size_t count = 0;
     for (auto p : inputs)
-        if (p)
-            count += get_num_coordinates(*p);
+        if (p) {
+            auto rows = get_num_coordinates(*p);
+            if (rows > SIZE_MAX - count)
+                throw std::length_error("Too many coordinates");
+            count += rows;
+        }
     return count;
 }
 inline Node reduce(const Inputs &inputs, SetOp op)

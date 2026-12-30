@@ -37,6 +37,22 @@ inline size_t get_num_coordinates(const Node &n)
     return count;
 }
 
+inline void write_positions(const Point *p, size_t size, bool xyz, double *out,
+                            size_t dim, double missing_z)
+{
+    if (dim == 2) {
+        for (size_t i = 0; i < size; ++i) {
+            out[2 * i] = p[i].x;
+            out[2 * i + 1] = p[i].y;
+        }
+    } else {
+        for (size_t i = 0; i < size; ++i) {
+            out[3 * i] = p[i].x;
+            out[3 * i + 1] = p[i].y;
+            out[3 * i + 2] = xyz ? p[i].z : missing_z;
+        }
+    }
+}
 // The caller provides space for get_num_coordinates(n) rows. Object
 // snapshots pad XY with zero, while Shapely-style exports use NaN.
 inline size_t write_coordinates(const Node &n, double *out, size_t dim,
@@ -44,18 +60,7 @@ inline size_t write_coordinates(const Node &n, double *out, size_t dim,
 {
     size_t written = 0;
     coordinate_sequences(n, [&](const Point *p, size_t size, bool xyz, bool) {
-        if (dim == 2) {
-            for (size_t i = 0; i < size; ++i) {
-                out[2 * i] = p[i].x;
-                out[2 * i + 1] = p[i].y;
-            }
-        } else {
-            for (size_t i = 0; i < size; ++i) {
-                out[3 * i] = p[i].x;
-                out[3 * i + 1] = p[i].y;
-                out[3 * i + 2] = xyz ? p[i].z : missing_z;
-            }
-        }
+        write_positions(p, size, xyz, out, dim, missing_z);
         out += size * dim;
         written += size;
     });

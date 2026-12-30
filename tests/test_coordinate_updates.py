@@ -221,3 +221,30 @@ def test_snapshot_shapes_indexes_and_alignment():
         empty, indices = ns.get_coordinates([None, ns.Point()], z, True)
         assert empty.shape == (0, 2 + z)
         assert indices.shape == (0,) and indices.dtype == np.intp
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_export_completes_before_numpy_can_replace_a_view(monkeypatch, indexed):
+    source = ns.Feature(ns.LineString([[1, 2], [3, 4]]))
+    items = ns.empty(1)
+    items[0] = source.geometry()
+    real_empty = np.empty
+
+    def replace_during_allocation(shape, *args, **kwargs):
+        data = real_empty(shape, *args, **kwargs)
+        if shape == (2, 2):
+            data.fill(-1)
+            source.geometry(ns.Point(5, 6))
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "empty", replace_during_allocation)
+        result = ns.get_coordinates(items, return_index=indexed)
+
+    if indexed:
+        result, ids = result
+        np.testing.assert_equal(ids, [0, 0])
+        assert ids.flags.writeable and ids.dtype == np.intp
+    np.testing.assert_equal(result, [[1, 2], [3, 4]])
+    result.fill(0)
+    np.testing.assert_equal(source.as_numpy()[:, :2], [[1, 2], [3, 4]])

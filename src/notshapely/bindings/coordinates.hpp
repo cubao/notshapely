@@ -21,60 +21,62 @@ inline CoordinateBuffer aligned_doubles(nb::handle input,
         batch::numpy().attr("require")(input, "float64", "CA"));
 }
 
+// The capsule assumes ownership only after its construction succeeds.
+template <class T>
+auto export_buffer(std::unique_ptr<std::remove_const_t<T>[]> data,
+                   std::initializer_list<size_t> shape)
+{
+    nb::capsule owner(data.get(), [](void *v) noexcept {
+        delete[] static_cast<std::remove_const_t<T> *>(v);
+    });
+    return nb::ndarray<nb::numpy, T>(data.release(), shape, owner);
+}
+
+inline auto allocate_rows(size_t count, size_t dim)
+{
+    if (count > size_t(PY_SSIZE_T_MAX) / sizeof(double) / dim)
+        throw std::length_error("Too many coordinates");
+    return std::unique_ptr<double[]>(new double[dim * count]);
+}
 inline auto snapshot_array(const Node &n)
 {
     size_t count = get_num_coordinates(n);
-    // Every element is written below. Avoid zero-initializing a large array.
-    std::unique_ptr<double[]> data(new double[3 * count]);
+    auto data = allocate_rows(count, 3);
     write_coordinates(n, data.get(), 3, 0);
-    nb::capsule owner(data.get(), [](void *v) noexcept {
-        delete[] static_cast<double *>(v);
-    });
-    return nb::ndarray<nb::numpy, const double>(data.release(),
-                                                {count, size_t(3)}, owner);
+    return export_buffer<const double>(std::move(data), {count, 3});
 }
 inline nb::object coordinate_matrix(const ns::Inputs &values, bool z,
                                     bool index)
 {
-    auto np = batch::numpy();
+    // Do not call Python between measuring and filling the buffers. A
+    // callback can change the number of rows or replace a view's owner.
     size_t count = ns::count_coordinates(values), dim = z ? 3 : 2;
-    auto data = np.attr("empty")(nb::make_tuple(count, dim), "float64");
-    auto buf = nb::cast<nb::ndarray<nb::numpy, double, nb::c_contig>>(data);
-    nb::object ids;
-    nb::ndarray<nb::numpy, intptr_t, nb::c_contig> indices;
-    if (index) {
-        ids = np.attr("empty")(count, "intp");
-        indices = nb::cast<decltype(indices)>(ids);
-    }
+    auto data = allocate_rows(count, dim);
+    std::unique_ptr<intptr_t[]> indices;
+    if (index)
+        indices.reset(new intptr_t[count]);
     size_t k = 0;
     for (size_t i = 0; i < values.size(); ++i)
         if (auto p = values[i]) {
             auto rows =
-                ns::write_coordinates(*p, buf.data() + dim * k, dim, NAN);
+                ns::write_coordinates(*p, data.get() + dim * k, dim, NAN);
             if (index)
-                std::fill_n(indices.data() + k, rows, intptr_t(i));
+                std::fill_n(indices.get() + k, rows, intptr_t(i));
             k += rows;
         }
+    auto out = export_buffer<double>(std::move(data), {count, dim});
     if (index)
-        return nb::make_tuple(data, ids);
-    return data;
+        return nb::make_tuple(
+            out, export_buffer<intptr_t>(std::move(indices), {count}));
+    return out.cast();
 }
 inline nb::object position_matrix(const Position *pts, size_t count, bool z,
                                   bool xyz = true)
 {
     size_t dim = z ? 3 : 2;
-    auto out =
-        batch::numpy().attr("empty")(nb::make_tuple(count, dim), "float64");
-    auto view = nb::cast<nb::ndarray<nb::numpy, double, nb::c_contig>>(out);
-    for (size_t i = 0; i < count; ++i) {
-        auto &p = pts[i];
-        auto ptr = view.data() + dim * i;
-        ptr[0] = p.x;
-        ptr[1] = p.y;
-        if (z)
-            ptr[2] = xyz ? p.z : NAN;
-    }
-    return out;
+    auto data = allocate_rows(count, dim);
+    ns::write_positions(pts, count, xyz, data.get(), dim, NAN);
+    return export_buffer<double>(std::move(data), {count, dim}).cast();
 }
 struct CoordinateRows
 {
