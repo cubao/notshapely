@@ -118,6 +118,11 @@ class STRtree
     static Box bbox(const Node &n, double d = 0)
     {
         auto [x, y, u, v] = bounds(n);
+        // Rounding x - d can exclude a point for which x - p rounds to d.
+        // Expand the search radius before subtraction. Candidate distances
+        // still have to pass the original, unmodified threshold.
+        if (d > 0)
+            d = std::nextafter(d, INFINITY);
         return {{x - d, y - d}, {u + d, v + d}};
     }
     Tree build(const Inputs &inputs, int capacity)

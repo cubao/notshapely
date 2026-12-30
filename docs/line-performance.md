@@ -20,6 +20,8 @@ assert pieces[0].length == 1
 
 ## Repeated queries
 
+For `STRtree.query(..., predicate="dwithin", distance=r)`, the index expands the candidate window by one floating-point step in the radius before computing its bounds. For example, `1.1 - 0.1` rounds to 1, yet `1.1 - 1` rounds above 0.1. The wider window keeps that candidate. The distance test still uses the original inclusive radius, so a radius just below 1 excludes it. [Tree tests](../tests/test_tree.py) compare indexed results with a direct `dwithin` scan.
+
 For long lines, the first distance or projection can scan the coordinates. Repeated calls can reuse a [hierarchy of bounding boxes](../src/notshapely/include/line_index.hpp) over consecutive groups of 16 segments. Nearest queries visit the closest child first and retain ties. Clipping visits the groups in source order. When most groups overlap the center of the line's bounds, queries fall back to a scan.
 
 When one LineString has two vertices, [segment queries](../src/notshapely/include/line_distance.hpp) test each candidate edge with adaptive orientation predicates. Disjoint segments use the minimum of the four endpoint-to-segment distances. This shares the point projection calculation with `dwithin` and nearest queries. It also avoids subtracting a rounded projected position from a large coordinate. A long target line can reuse the same block hierarchy for a point or a segment probe. All distances use XY, including for XYZ inputs.

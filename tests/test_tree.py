@@ -495,3 +495,45 @@ def test_batch_nearest_retains_input_shape():
     np.testing.assert_array_equal(hits, [[1, 0]] * 3)
     assert np.isscalar(tree.nearest(sites[:1].reshape(())))
     assert tree.nearest(probes[:0]).shape == (0, 2)
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize(
+    "kind,size",
+    [
+        ("point", 1),
+        ("line", 1),
+        ("mixed", 2),
+        ("point", 512),
+        ("line", 512),
+    ],
+)
+def test_dwithin_keeps_candidates_at_a_rounded_radius(sign, vertical, kind, size):
+    # 1.1 - 0.1 rounds to 1, but 1.1 - 1 rounds above 0.1.
+    def xy(x, y):
+        return (y, sign * x) if vertical else (sign * x, y)
+
+    def edge(x):
+        return ns.LineString([xy(x, -0.25), xy(x, 0.25)])
+
+    def point(x):
+        return ns.Point(*xy(x, 0))
+
+    if kind == "mixed":
+        sites = [point(0.1), edge(0.1)]
+    else:
+        make = point if kind == "point" else edge
+        sites = [make(0.1)] + [make(i + 4) for i in range(size - 1)]
+
+    tree = ns.STRtree(sites)
+    for probe in (point(1.1), edge(1.1)):
+        assert probe.distance(sites[0]) == 1
+        for radius in (np.nextafter(1.0, 0), 1.0, np.nextafter(1.0, np.inf)):
+            expected = np.flatnonzero(ns.dwithin(probe, sites, radius))
+            np.testing.assert_array_equal(
+                tree.query(probe, "dwithin", radius), expected
+            )
+        pairs = tree.query([probe, probe], "dwithin", [np.nextafter(1.0, 0), 1.0])
+        ids = np.flatnonzero(ns.dwithin(probe, sites, 1.0))
+        np.testing.assert_array_equal(pairs, [np.ones_like(ids), ids])
