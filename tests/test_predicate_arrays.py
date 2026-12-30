@@ -52,13 +52,18 @@ def test_xy_buffers_and_scalar_shape(api):
 @pytest.mark.parametrize(
     "api", ["contains", "intersects", "covers", "within", "covered_by"]
 )
-def test_scalar_and_repeated_predicates(api):
+@pytest.mark.parametrize("point_first", [False, True])
+def test_scalar_and_repeated_predicates(api, point_first):
     def invoke(lib):
         shapes = lib.from_wkt(SHAPES)
         points = lib.from_wkt([None, "POINT (1 1)", "POINT (3 3)", "POINT EMPTY"])
         a = np.broadcast_to(shapes[:, None, None], (5, 4, 4))
         b = points[None, ::-1, None]
-        fn = getattr(lib, api)
+
+        def fn(left, right):
+            op = getattr(lib, api)
+            return op(right, left) if point_first else op(left, right)
+
         return fn(a[::-1, ::-1, ::2], b), fn(a[0, 0, :1].reshape(()), points[1])
 
     (actual, scalar), (expected, ref) = invoke(ns), invoke(sh)

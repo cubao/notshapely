@@ -442,41 +442,6 @@ nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
         return p && q && fn(*p, *q, distance);
     });
 }
-// The core only needs to know if a polygon is reused. One-slot lookahead
-// avoids scanning the entire run, including at the start of a broadcast row.
-template <class F>
-nb::object point_predicate_apply(nb::object x, nb::object y, F fn,
-                                 bool inclusive, bool reverse)
-{
-    if (is_geometry_handle(x) && is_geometry_handle(y))
-        return result(fn(node(x), node(y)));
-    BinaryLayout pair(x, y);
-    Operand area(reverse ? pair.b : pair.a), point(reverse ? pair.a : pair.b);
-    auto count = nb::cast<size_t>(pair.layout().attr("size"));
-    return booleans(
-        pair.layout().attr("shape"), [&](size_t begin, size_t end, bool *out) {
-            area.reset();
-            point.reset();
-            mapbox::geojson::PointPredicateCache predicate;
-            auto test = [&](size_t i, const Node *p, bool reused) {
-                auto q = point.get(i);
-                if (!p || !q)
-                    return false;
-                if (auto fast = predicate.test(*p, *q, reused, inclusive))
-                    return *fast;
-                return reverse ? fn(*q, *p) : fn(*p, *q);
-            };
-            if (auto fixed = area.fixed) {
-                for (size_t i = begin; i < end; ++i)
-                    out[i] = test(i, fixed, count > 1);
-            } else {
-                for (size_t i = begin; i < end; ++i) {
-                    auto p = area.get(i);
-                    out[i] = test(i, p, area.repeats(i, count));
-                }
-            }
-        });
-}
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
     m.def(
@@ -491,16 +456,5 @@ inline nb::object write_output(nb::object value, nb::object out)
         return value;
     numpy().attr("copyto")(out, value);
     return out;
-}
-template <class F>
-void point_predicate_fn(nb::module_ &m, const char *name, F f, bool inclusive,
-                        bool reverse = false)
-{
-    m.def(
-        name,
-        [f, inclusive, reverse](nb::object x, nb::object y) {
-            return point_predicate_apply(x, y, f, inclusive, reverse);
-        },
-        "a"_a.none(), "b"_a.none());
 }
 } // namespace batch

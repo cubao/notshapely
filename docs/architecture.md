@@ -54,6 +54,8 @@ For example, read a JavaScript collection's area and then move a vertex through 
 3. The core evaluates the geometry operation. Repeated point-in-polygon queries can reuse [edge stripes](../src/notshapely/include/polygon_query.hpp). Long lines can use [blocks of segments](../src/notshapely/include/line_index.hpp) to skip distant sections.
 4. The binding writes to the final NumPy buffer. Geometry results get independent wrappers. An `out` argument, where supported, receives the completed result so it can overlap an input.
 
+[Point predicate bindings](../src/notshapely/bindings/predicates.hpp) specify which operand is the point and whether a polygon boundary counts. For example, `covers(polygon, point)` and `covered_by(point, polygon)` both include the boundary. If a pair does not match the fast path, the original predicate receives both operands in their original order.
+
 For `get_coordinates`, the native code counts rows, allocates the buffers and fills coordinates and optional source indices before calling Python. This keeps a geometry replacement during a Python allocation from invalidating the row count. A capsule transfers ownership to NumPy. The resulting arrays are writable and independent of the geometry.
 
 Coordinate callbacks have a different lifetime. [The binding](../src/notshapely/bindings/transform.hpp) owns copies of all input nodes before calling Python. `transform` processes a coordinate matrix with a fixed shape. `transform_coordseq` processes one sequence at a time and can change its length. The [tutorial](../src/notshapely/tutorial.md) covers dimensions, missing heights and ring rules.

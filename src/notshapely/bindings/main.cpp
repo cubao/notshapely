@@ -729,17 +729,21 @@ NB_MODULE(_core, m)
     property("is_empty", ns::is_empty);
     property("is_valid", ns::is_valid);
     binary_op("distance", ns::distance);
-    auto point_predicate = [&](const char *name, auto fn, bool inclusive,
-                               bool reverse = false) {
+    using batch::Boundary;
+    using batch::PointSide;
+    auto point_predicate = [&](const char *name, auto fn, Boundary boundary,
+                               PointSide point = PointSide::Right) {
         binary_methods(name, fn);
-        batch::point_predicate_fn(m, name, fn, inclusive, reverse);
+        m.def(name, batch::PointPredicate{fn, boundary, point}, "a"_a.none(),
+              "b"_a.none());
     };
-    point_predicate("intersects", ns::intersects, true);
+    point_predicate("intersects", ns::intersects, Boundary::Include);
     binary_op("disjoint", ns::disjoint);
-    point_predicate("contains", ns::contains, false);
-    point_predicate("within", ns::within, false, true);
-    point_predicate("covers", ns::covers, true);
-    point_predicate("covered_by", ns::covered_by, true, true);
+    point_predicate("contains", ns::contains, Boundary::Exclude);
+    point_predicate("within", ns::within, Boundary::Exclude, PointSide::Left);
+    point_predicate("covers", ns::covers, Boundary::Include);
+    point_predicate("covered_by", ns::covered_by, Boundary::Include,
+                    PointSide::Left);
     binary_op("equals", ns::equals);
     binary_op("intersection", ns::intersection);
     binary_op("union", ns::union_);

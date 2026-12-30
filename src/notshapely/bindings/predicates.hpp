@@ -1,5 +1,64 @@
 #pragma once
 
+namespace batch
+{
+enum class Boundary
+{
+    Exclude,
+    Include
+};
+enum class PointSide
+{
+    Left,
+    Right
+};
+
+// The core only needs to know if a polygon is reused. One-slot lookahead
+// avoids scanning the entire run, including at the start of a broadcast row.
+struct PointPredicate
+{
+    bool (*fallback)(const Node &, const Node &);
+    Boundary boundary;
+    PointSide point_side;
+
+    nb::object operator()(nb::object x, nb::object y) const
+    {
+        bool reverse = point_side == PointSide::Left;
+        bool inclusive = boundary == Boundary::Include;
+        if (is_geometry_handle(x) && is_geometry_handle(y))
+            return result(fallback(node(x), node(y)));
+        BinaryLayout pair(x, y);
+        Operand area(reverse ? pair.b : pair.a),
+            point(reverse ? pair.a : pair.b);
+        auto count = nb::cast<size_t>(pair.layout().attr("size"));
+        return booleans(
+            pair.layout().attr("shape"),
+            [&](size_t begin, size_t end, bool *out) {
+                area.reset();
+                point.reset();
+                mapbox::geojson::PointPredicateCache predicate;
+                auto test = [&](size_t i, const Node *p, bool reused) {
+                    auto q = point.get(i);
+                    if (!p || !q)
+                        return false;
+                    if (auto fast = predicate.test(*p, *q, reused, inclusive))
+                        return *fast;
+                    return reverse ? fallback(*q, *p) : fallback(*p, *q);
+                };
+                if (auto fixed = area.fixed) {
+                    for (size_t i = begin; i < end; ++i)
+                        out[i] = test(i, fixed, count > 1);
+                } else {
+                    for (size_t i = begin; i < end; ++i) {
+                        auto p = area.get(i);
+                        out[i] = test(i, p, area.repeats(i, count));
+                    }
+                }
+            });
+    }
+};
+} // namespace batch
+
 namespace binding
 {
 // A single geometry and an interleaved array need neither separate column
