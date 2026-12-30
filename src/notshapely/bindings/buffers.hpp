@@ -33,6 +33,13 @@ template <class T> class StridedBuffer
         return linear ? static_cast<char *>(view.buf) + Py_ssize_t(i) * stride
                       : row_slot(i);
     }
+    static T load(const char *address)
+    {
+        // Even a contiguous array can start at an unaligned byte offset.
+        T value;
+        std::memcpy(&value, address, sizeof(T));
+        return value;
+    }
 
   public:
     explicit StridedBuffer(nb::handle array, bool writable = false)
@@ -61,12 +68,16 @@ template <class T> class StridedBuffer
     StridedBuffer(const StridedBuffer &) = delete;
     StridedBuffer &operator=(const StridedBuffer &) = delete;
     ~StridedBuffer() { PyBuffer_Release(&view); }
-    T get(size_t i) const
+    T get(size_t i) const { return load(slot(i)); }
+    template <class F> auto with_reader(F run) const
     {
-        // Slices are not necessarily aligned.
-        T value;
-        std::memcpy(&value, slot(i), sizeof(T));
-        return value;
+        // Select the addressing mode once for a whole numeric kernel.
+        if (linear)
+            return run([p = static_cast<const char *>(view.buf),
+                        step = stride](size_t i) {
+                return load(p + Py_ssize_t(i) * step);
+            });
+        return run([this](size_t i) { return load(row_slot(i)); });
     }
     // Only used on a new object array, whose slots initially contain None.
     void set(size_t i, nb::object value)

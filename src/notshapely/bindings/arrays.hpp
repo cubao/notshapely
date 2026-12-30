@@ -409,11 +409,13 @@ nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
     Operand lhs(left ? x : a), rhs(right ? y : b);
     if (numeric) {
         DoubleBuffer data(t);
-        auto test = [&](size_t i) {
-            auto p = lhs.get(i), q = rhs.get(i);
-            return p && q && fn(*p, *q, data.get(i));
-        };
-        return numeric_apply<bool>(a, test, lhs, rhs);
+        return data.with_reader([&](auto at) {
+            auto test = [&](size_t i) {
+                auto p = lhs.get(i), q = rhs.get(i);
+                return p && q && fn(*p, *q, at(i));
+            };
+            return numeric_apply<bool>(a, test, lhs, rhs);
+        });
     }
     // Custom __float__ methods may edit either input. Skip missing pairs,
     // hold the parameter alive through conversion, then resolve both nodes.

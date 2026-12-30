@@ -125,6 +125,25 @@ def test_broadcast_typed_thresholds(api, dtype):
 
 
 @pytest.mark.parametrize("api", ["dwithin", "equals_exact"])
+def test_unaligned_thresholds_across_chunks(api):
+    raw = np.ndarray(12, dtype="f8", buffer=bytearray(97), offset=1)
+    raw[:] = [0, 1.5, 3, 4, 2, 1, 0, 3, 2, 5, 6, 1]
+    raw.flags.writeable = False
+
+    def run(lib, limits):
+        items = lib.from_wkt(["POINT (0 2)", None, "POINT (3 4)"] * 4)
+        target = lib.from_wkt("POINT (0 0)")
+        return getattr(lib, api)(items.reshape(limits.shape), target, limits)
+
+    ns.setup_signal_checks(3)
+    try:
+        for limits in (raw, raw[::-1], raw.reshape(3, 4), raw.reshape(4, 3).T):
+            np.testing.assert_array_equal(run(ns, limits), run(sh, limits))
+    finally:
+        ns.setup_signal_checks()
+
+
+@pytest.mark.parametrize("api", ["dwithin", "equals_exact"])
 def test_threshold_callback_reloads_live_operands(api):
     source, target = ns.Point(0, 0), ns.Point(10, 0)
     items = ns.empty(2)
