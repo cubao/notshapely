@@ -209,7 +209,7 @@ Existing Geobuf `.idx` files still open with their matching `.pbf` files. To use
 
 ## Spatial queries and indexes
 
-`contains_xy(poly, xy)` excludes the polygon boundary. `intersects_xy(poly, x, y)` includes it. Both accept NumPy coordinates and reuse polygon edges indexed by Y interval until the geometry changes or you call `destroy_prepared`.
+`contains_xy(poly, xy)` excludes the polygon boundary. `intersects_xy(poly, x, y)` includes it. Both broadcast geometries against separate X and Y inputs or the leading axes of an `(..., 2)` array. For example, `ns.contains_xy(polygons[:, None], xy)` checks every polygon against every row of an N×2 array. Repeated queries reuse polygon edges indexed by Y interval until the geometry changes or you call `destroy_prepared`.
 
 ```python
 from notshapely.extras import Flatbush, RBush

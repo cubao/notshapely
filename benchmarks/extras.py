@@ -22,8 +22,9 @@ def main():
     rng = np.random.default_rng(42)
     theta = np.linspace(0, 2 * np.pi, 4096, endpoint=False)
     ring = np.column_stack((np.cos(theta), np.sin(theta))).tolist()
-    poly = ns.Polygon(ring)
-    oracle = sh.Polygon(ring)
+    wkt = sh.to_wkt(sh.Polygon(ring), rounding_precision=-1)
+    poly = ns.from_wkt(wkt)
+    oracle = sh.from_wkt(wkt)
     points = rng.uniform(-1.2, 1.2, (10000, 2))
     x, y = points.T
     np.testing.assert_equal(ns.contains_xy(poly, x, y), sh.contains_xy(oracle, x, y))
@@ -41,6 +42,34 @@ def main():
         len(x),
         lib=sh,
     )
+    expected = sh.contains_xy(oracle, x, y)
+    probes = sh.to_wkt(sh.points(points), rounding_precision=-1)
+    for lib, region in ((ns, poly), (sh, oracle)):
+        sites = lib.from_wkt(probes)
+        repeated = np.broadcast_to(region, sites.shape)
+        np.testing.assert_equal(lib.contains_xy(region, points), expected)
+        np.testing.assert_equal(lib.within(sites, repeated), expected)
+        measure(
+            "contains_xy.interleaved",
+            lambda: lib.contains_xy(region, points),
+            len(points),
+            len(points),
+            lib=lib,
+        )
+        measure(
+            "contains.points",
+            lambda: lib.contains(region, sites),
+            len(points),
+            len(points),
+            lib=lib,
+        )
+        measure(
+            "within.broadcast",
+            lambda: lib.within(sites, repeated),
+            len(points),
+            len(points),
+            lib=lib,
+        )
     rows = points.tolist()
     queries = [(a, b, a + 0.05, b + 0.05) for a, b in rows[:256]]
     for cls in (ns.extras.Flatbush, ns.extras.RBush):

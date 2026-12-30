@@ -1,5 +1,5 @@
 #pragma once
-#include <cstring>
+#include "buffers.hpp"
 // Use numpy for shape broadcasting; kernels always operate on native nodes.
 namespace batch
 {
@@ -118,67 +118,33 @@ template <class T, class F> nb::object apply(nb::object a, F fn)
         return out.attr("reshape")(dims);
     }
 }
-// NumPy object arrays export PyObject* slots as PEP 3118 format O. Keep
-// the exporter alive for the whole traversal, including temporary ravel copies.
-// memcpy also permits unaligned slots.
-class ObjectBuffer
-{
-    Py_buffer view{};
-    char *slot(size_t i) const
-    {
-        return static_cast<char *>(view.buf) + i * sizeof(PyObject *);
-    }
-
-  public:
-    explicit ObjectBuffer(nb::handle flat, bool writable = false)
-    {
-        int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT;
-        if (writable)
-            flags |= PyBUF_WRITABLE;
-        if (PyObject_GetBuffer(flat.ptr(), &view, flags) < 0)
-            throw nb::python_error();
-        if (view.itemsize != sizeof(PyObject *) || !view.format ||
-            std::string_view(view.format) != "O") {
-            PyBuffer_Release(&view);
-            throw nb::type_error("Expected an object array");
-        }
-    }
-    ObjectBuffer(const ObjectBuffer &) = delete;
-    ObjectBuffer &operator=(const ObjectBuffer &) = delete;
-    ~ObjectBuffer() { PyBuffer_Release(&view); }
-    PyObject *get(size_t i) const
-    {
-        PyObject *p;
-        std::memcpy(&p, slot(i), sizeof(p));
-        return p;
-    }
-    // Only used on a new object array, whose slots initially contain None.
-    void set(size_t i, nb::object value)
-    {
-        auto old = get(i);
-        auto p = value.release().ptr();
-        std::memcpy(slot(i), &p, sizeof(p));
-        Py_XDECREF(old);
-    }
-};
 struct Operand
 {
     std::optional<ObjectBuffer> storage;
     nb::handle point_type = nb::type<ns::Point>();
     nb::handle line_type = nb::type<ns::LineString>();
+    nb::handle owner;
     const Node *fixed = nullptr;
+    PyObject *previous = nullptr;
+    const Node *cached = nullptr;
     explicit Operand(nb::handle obj)
     {
         if (is_geometry_handle(obj))
-            fixed = &node(obj);
+            owner = obj;
         else
-            storage.emplace(obj.attr("ravel")());
+            storage.emplace(obj);
+        reset();
     }
-    const Node *get(size_t i) const
+    // A Python signal handler can replace a geometry or clear its cache.
+    void reset()
     {
-        if (fixed)
-            return fixed;
-        nb::handle v(storage->get(i));
+        previous = nullptr;
+        cached = nullptr;
+        if (owner.is_valid())
+            fixed = &node(owner);
+    }
+    const Node *resolve(nb::handle v) const
+    {
         if (!v.is_valid() || v.is_none())
             return nullptr;
         // Bypass conversions only for exact, initialized native types.
@@ -188,7 +154,21 @@ struct Operand
             return &nb::inst_ptr<ns::LineString>(v)->node;
         return &node(v);
     }
-    PyObject *raw(size_t i) const { return fixed ? nullptr : storage->get(i); }
+    const Node *get(size_t i)
+    {
+        if (fixed)
+            return fixed;
+        auto raw = storage->get(i);
+        if (raw != previous) {
+            cached = resolve(raw);
+            previous = raw;
+        }
+        return cached;
+    }
+    bool repeats(size_t i, size_t size) const
+    {
+        return i + 1 < size && storage->get(i + 1) == previous;
+    }
 };
 template <class T> nb::object new_geometry(nb::handle type, Node &&value)
 {
@@ -242,6 +222,32 @@ template <class F> nb::object map_geometry(nb::handle x, F fn)
     });
 }
 
+// Python callbacks can invalidate borrowed pointers to prepared geometry.
+// Run a contiguous chunk without entering Python, then reacquire any caches.
+template <class F> void chunks(size_t count, F fn)
+{
+    for (size_t begin = 0; begin < count;) {
+        if (PyErr_CheckSignals() != 0)
+            throw nb::python_error();
+        size_t end = begin + std::min(count - begin, signal_interval);
+        fn(begin, end);
+        begin = end;
+    }
+}
+template <class F> nb::object booleans(nb::handle shape, F fn)
+{
+    if (!nb::len(shape)) {
+        bool value;
+        fn(0, 1, &value);
+        return nb::cast(value);
+    }
+    auto out = numpy().attr("empty")(shape, "bool");
+    auto dst = nb::cast<nb::ndarray<nb::numpy, bool, nb::c_contig>>(out);
+    chunks(dst.size(),
+           [&](size_t begin, size_t end) { fn(begin, end, dst.data()); });
+    return out;
+}
+
 // Unary and binary numeric kernels write into the final array.
 template <class T, class F> nb::object numeric_apply(nb::handle layout, F fn)
 {
@@ -251,19 +257,22 @@ template <class T, class F> nb::object numeric_apply(nb::handle layout, F fn)
                         : std::is_same_v<T, int> ? "int32"
                                                  : "float64";
     nb::object dims = layout.attr("shape");
+    if (!nb::len(dims))
+        return result(fn(0));
     if constexpr (bounds)
         dims = dims + nb::make_tuple(4);
     auto out = numpy().attr("empty")(dims, dtype);
     auto dst = nb::cast<nb::ndarray<nb::numpy, Scalar, nb::c_contig>>(out);
     size_t count = dst.size() / (bounds ? 4 : 1);
-    for (size_t i = 0; i < count; ++i) {
-        signal_check(i);
-        if constexpr (bounds) {
-            auto box = fn(i);
-            std::copy(box.begin(), box.end(), dst.data() + i * 4);
-        } else
-            dst.data()[i] = fn(i);
-    }
+    chunks(count, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            if constexpr (bounds) {
+                auto box = fn(i);
+                std::copy(box.begin(), box.end(), dst.data() + i * 4);
+            } else
+                dst.data()[i] = fn(i);
+        }
+    });
     return out;
 }
 template <class F> void unary(nb::module_ &m, const char *name, F f)
@@ -305,35 +314,6 @@ inline bool scalar_limit(nb::handle limit, double &value)
             nb::isinstance<nb::int_>(limit)) &&
            nb::try_cast(limit, value);
 }
-template <class F>
-nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
-{
-    auto np = numpy();
-    bool left = is_geometry_handle(x), right = is_geometry_handle(y);
-    auto triple = np.attr("broadcast_arrays")(objects(x), objects(y), limit);
-    nb::object a = triple[0], b = triple[1], t = triple[2];
-    Operand lhs(left ? x : a), rhs(right ? y : b);
-    // Read scalar or contiguous limits without boxing them for every pair.
-    // Keep lazy conversion for unusual dtypes and missing operands.
-    auto apply_limit = [&](auto at) {
-        auto test = [&](size_t i) {
-            auto p = lhs.get(i), q = rhs.get(i);
-            return p && q && fn(*p, *q, at(i));
-        };
-        if (!nb::cast<int>(a.attr("ndim")))
-            return nb::cast(test(0));
-        return numeric_apply<bool>(a, test);
-    };
-    double scalar;
-    if (scalar_limit(limit, scalar))
-        return apply_limit([&](size_t) { return scalar; });
-    nb::ndarray<nb::numpy, const double, nb::c_contig> data;
-    if (nb::try_cast(t, data, false) &&
-        reinterpret_cast<uintptr_t>(data.data()) % alignof(double) == 0)
-        return apply_limit([&](size_t i) { return data.data()[i]; });
-    auto limits = t.attr("ravel")();
-    return apply_limit([&](size_t i) { return nb::cast<double>(limits[i]); });
-}
 // Broadcast a numeric parameter against geometries. Avoid expanding a
 // fixed geometry or a scalar parameter into an array of repeated values.
 template <class F> nb::object parameter(nb::handle x, nb::handle value, F fn)
@@ -352,34 +332,43 @@ template <class F> nb::object parameter(nb::handle x, nb::handle value, F fn)
         t = pair[1];
     }
     Operand values(a);
-    using Numbers =
-        nb::ndarray<nb::numpy, const double, nb::c_contig, nb::device::cpu>;
-    Numbers data;
-    if (!nb::try_cast(t, data, false) ||
-        uintptr_t(data.data()) % alignof(double))
-        data = nb::cast<Numbers>(np.attr("require")(t, "float64", "CA"));
+    DoubleBuffer data(t);
     return geometry_apply(t, [&](size_t i) {
         auto p = values.get(i);
-        return p ? fn(*p, data.data()[i]) : missing();
+        return p ? fn(*p, data.get(i)) : missing();
     });
 }
+
+// Keep scalar operands outside NumPy. Only two array operands need
+// broadcasting, and the returned views retain the original strides.
+struct BinaryLayout
+{
+    nb::object a, b;
+    bool fixed_left;
+    BinaryLayout(nb::object x, nb::object y)
+    {
+        fixed_left = is_geometry_handle(x);
+        bool fixed_right = is_geometry_handle(y);
+        a = fixed_left ? x : objects(x);
+        b = fixed_right ? y : objects(y);
+        if (!fixed_left && !fixed_right) {
+            auto pair = numpy().attr("broadcast_arrays")(a, b);
+            a = pair[0];
+            b = pair[1];
+        }
+    }
+    const nb::object &layout() const { return fixed_left ? b : a; }
+};
 
 template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
 {
     using T = decltype(fn(std::declval<const Node &>(),
                           std::declval<const Node &>()));
-    bool left = is_geometry_handle(x), right = is_geometry_handle(y);
-    if (left && right)
+    if (is_geometry_handle(x) && is_geometry_handle(y))
         return result(fn(node(x), node(y)));
-    auto a = left ? x : objects(x);
-    auto b = right ? y : objects(y);
-    if (!left && !right) {
-        auto pair = numpy().attr("broadcast_arrays")(a, b);
-        a = pair[0];
-        b = pair[1];
-    }
-    auto &layout = left ? b : a;
-    Operand lhs(a), rhs(b);
+    BinaryLayout pair(x, y);
+    auto &layout = pair.layout();
+    Operand lhs(pair.a), rhs(pair.b);
     if constexpr (std::is_same_v<T, Node>) {
         return geometry_apply(layout, [&](size_t i) {
             auto p = lhs.get(i), q = rhs.get(i);
@@ -390,8 +379,6 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
             auto p = lhs.get(i), q = rhs.get(i);
             return p && q ? fn(*p, *q) : std::numeric_limits<T>::quiet_NaN();
         };
-        if (!nb::cast<int>(layout.attr("ndim")))
-            return nb::cast(at(0));
         return numeric_apply<T>(layout, at);
     } else {
         return apply<T>(layout, [&](size_t i) {
@@ -400,72 +387,69 @@ template <class F> nb::object binary_apply(nb::object x, nb::object y, F fn)
         });
     }
 }
-// Point predicates have a common hot shape: a polygon array is paired with a
-// point array, often with the same polygon repeated for many points. Keep the
-// prepared polygon query from the previous item and avoid rebuilding the
-// generic inclusion dispatch for those pairs. All other pairs use the exact
-// existing kernel, so the public semantics remain unchanged.
+template <class F>
+nb::object threshold(nb::object x, nb::object y, nb::object limit, F fn)
+{
+    double scalar;
+    if (scalar_limit(limit, scalar))
+        return binary_apply(x, y, [&](const Node &a, const Node &b) {
+            return fn(a, b, scalar);
+        });
+    auto np = numpy();
+    bool left = is_geometry_handle(x), right = is_geometry_handle(y);
+    auto triple = np.attr("broadcast_arrays")(objects(x), objects(y), limit);
+    nb::object a = triple[0], b = triple[1], t = triple[2];
+    Operand lhs(left ? x : a), rhs(right ? y : b);
+    // Read strided float64 limits directly. Keep lazy conversion for
+    // unusual dtypes and missing operands.
+    auto apply_limit = [&](auto at) {
+        auto test = [&](size_t i) {
+            auto p = lhs.get(i), q = rhs.get(i);
+            return p && q && fn(*p, *q, at(i));
+        };
+        return numeric_apply<bool>(a, test);
+    };
+    if (t.attr("dtype").equal(np.attr("dtype")("float64"))) {
+        DoubleBuffer data(t);
+        return apply_limit([&](size_t i) { return data.get(i); });
+    }
+    auto limits = t.attr("ravel")();
+    return apply_limit([&](size_t i) { return nb::cast<double>(limits[i]); });
+}
+// The core only needs to know if a polygon is reused. One-slot lookahead
+// avoids scanning the entire run, including at the start of a broadcast row.
 template <class F>
 nb::object point_predicate_apply(nb::object x, nb::object y, F fn,
-                                 bool inclusive)
+                                 bool inclusive, bool reverse)
 {
-    if (x.is_none() || y.is_none())
-        return binary_apply(x, y, fn);
-    bool left = is_geometry_handle(x), right = is_geometry_handle(y);
-    if (left && right)
+    if (is_geometry_handle(x) && is_geometry_handle(y))
         return result(fn(node(x), node(y)));
-    auto a = left ? x : objects(x);
-    auto b = right ? y : objects(y);
-    if (!left && !right) {
-        auto pair = numpy().attr("broadcast_arrays")(a, b);
-        a = pair[0];
-        b = pair[1];
-    }
-    auto &layout = left ? b : a;
-    Operand lhs(a), rhs(b);
-    PyObject *last_left_raw = nullptr, *last_right_raw = nullptr;
-    const Node *last_left = nullptr, *last_right = nullptr;
-    bool have_left = false, have_right = false;
-    mapbox::geojson::PointPredicateCache predicate;
-    size_t repetitions = 1;
-    size_t count = nb::cast<size_t>(layout.attr("size"));
-    return numeric_apply<bool>(layout, [&](size_t i) {
-        auto left_raw = lhs.raw(i), right_raw = rhs.raw(i);
-        bool new_left = !have_left || left_raw != last_left_raw;
-        bool new_right = !have_right || right_raw != last_right_raw;
-        auto p = !left_raw && lhs.fixed
-                     ? lhs.fixed
-                     : (have_left && left_raw == last_left_raw ? last_left
-                                                               : lhs.get(i));
-        auto q = !right_raw && rhs.fixed
-                     ? rhs.fixed
-                     : (have_right && right_raw == last_right_raw ? last_right
-                                                                  : rhs.get(i));
-        if (new_left) {
-            last_left_raw = left_raw;
-            last_left = p;
-            have_left = true;
-        }
-        if (new_right) {
-            last_right_raw = right_raw;
-            last_right = q;
-            have_right = true;
-        }
-        if (!p || !q)
-            return false;
-        if (new_left) {
-            repetitions = 1;
-            if (left_raw) {
-                while (i + repetitions < count &&
-                       lhs.raw(i + repetitions) == left_raw)
-                    ++repetitions;
-            } else
-                repetitions = count;
-        }
-        if (auto fast = predicate.test(*p, *q, repetitions, inclusive))
-            return *fast;
-        return fn(*p, *q);
-    });
+    BinaryLayout pair(x, y);
+    Operand area(reverse ? pair.b : pair.a), point(reverse ? pair.a : pair.b);
+    auto count = nb::cast<size_t>(pair.layout().attr("size"));
+    return booleans(
+        pair.layout().attr("shape"), [&](size_t begin, size_t end, bool *out) {
+            area.reset();
+            point.reset();
+            mapbox::geojson::PointPredicateCache predicate;
+            auto test = [&](size_t i, const Node *p, bool reused) {
+                auto q = point.get(i);
+                if (!p || !q)
+                    return false;
+                if (auto fast = predicate.test(*p, *q, reused, inclusive))
+                    return *fast;
+                return reverse ? fn(*q, *p) : fn(*p, *q);
+            };
+            if (auto fixed = area.fixed) {
+                for (size_t i = begin; i < end; ++i)
+                    out[i] = test(i, fixed, count > 1);
+            } else {
+                for (size_t i = begin; i < end; ++i) {
+                    auto p = area.get(i);
+                    out[i] = test(i, p, area.repeats(i, count));
+                }
+            }
+        });
 }
 template <class F> void binary_fn(nb::module_ &m, const char *name, F f)
 {
@@ -483,12 +467,13 @@ inline nb::object write_output(nb::object value, nb::object out)
     return out;
 }
 template <class F>
-void point_predicate_fn(nb::module_ &m, const char *name, F f, bool inclusive)
+void point_predicate_fn(nb::module_ &m, const char *name, F f, bool inclusive,
+                        bool reverse = false)
 {
     m.def(
         name,
-        [f, inclusive](nb::object x, nb::object y) {
-            return point_predicate_apply(x, y, f, inclusive);
+        [f, inclusive, reverse](nb::object x, nb::object y) {
+            return point_predicate_apply(x, y, f, inclusive, reverse);
         },
         "a"_a.none(), "b"_a.none());
 }

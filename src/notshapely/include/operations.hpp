@@ -138,29 +138,25 @@ struct PointPredicateCache
     const Node *polygon = nullptr;
     const PolygonQuery *query = nullptr;
 
-    const PolygonQuery *prepare(const Node &polygon_node, bool stripes)
-    {
-        auto &polygon_value = unbox(polygon_node);
-        if (polygon != &polygon_value || !query ||
-            (stripes && !query->point_queries_ready())) {
-            polygon = &polygon_value;
-            query = polygon_query(polygon_value, stripes);
-        }
-        return query;
-    }
     std::optional<bool> test(const Node &polygon_node, const Node &point_node,
-                             size_t repetitions, bool inclusive)
+                             bool repeated, bool inclusive)
     {
-        auto &point_value = unbox(point_node);
-        auto point = std::get_if<Point>(&point_value.data);
+        auto point = std::get_if<Point>(&unbox(point_node).data);
         if (!point)
             return {};
-        auto *candidate = prepare(polygon_node, repetitions >= 2);
-        if (!candidate)
-            return {};
-        if (candidate->point_queries_ready())
-            return candidate->test(point->x, point->y, inclusive);
-        return candidate->test(*polygon, point->x, point->y, inclusive);
+        // Only remember prepared queries. A one-shot query can acquire
+        // stripes later, when the same polygon starts a repeated run.
+        if (polygon != &polygon_node) {
+            auto candidate = polygon_query(polygon_node, repeated);
+            if (!candidate)
+                return {};
+            if (!candidate->point_queries_ready())
+                return candidate->test(unbox(polygon_node), point->x, point->y,
+                                       inclusive);
+            polygon = &polygon_node;
+            query = candidate;
+        }
+        return query->test(point->x, point->y, inclusive);
     }
 };
 inline Node snapshot(const Node &n)
@@ -855,6 +851,30 @@ inline bool within(const Node &a, const Node &b)
     return inclusion<false>(a, b);
 }
 inline bool contains(const Node &a, const Node &b) { return within(b, a); }
+// Reuse a prepared polygon for a run of XY probes. Other geometry
+// kinds use the same predicates as ordinary Point arguments.
+struct XYQuery
+{
+    const Node &geometry;
+    const PolygonQuery *polygon;
+    bool inclusive;
+
+    XYQuery(const Node &n, bool boundary)
+        : geometry(n), polygon(polygon_query(n)), inclusive(boundary)
+    {
+    }
+    bool operator()(double x, double y) const
+    {
+        if (polygon)
+            return polygon->test(x, y, inclusive);
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return false;
+        auto point = op::output(Kind::Point);
+        point.data = Position{x, y};
+        return inclusive ? intersects(geometry, point)
+                         : contains(geometry, point);
+    }
+};
 inline bool covers(const Node &a, const Node &b)
 {
     return inclusion<true>(b, a);

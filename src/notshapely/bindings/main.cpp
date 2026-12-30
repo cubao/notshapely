@@ -123,6 +123,7 @@ nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
 #include "coordinate_transforms.hpp"
 #include "coverage.hpp"
 #include "io.hpp"
+#include "predicates.hpp"
 #include "ragged.hpp"
 #include "tree.hpp"
 constexpr auto ref = nb::rv_policy::reference_internal;
@@ -726,20 +727,17 @@ NB_MODULE(_core, m)
     property("is_empty", ns::is_empty);
     property("is_valid", ns::is_valid);
     binary_op("distance", ns::distance);
-    auto intersects = [](const Node &a, const Node &b) {
-        return ns::intersects(a, b);
+    auto point_predicate = [&](const char *name, auto fn, bool inclusive,
+                               bool reverse = false) {
+        binary_methods(name, fn);
+        batch::point_predicate_fn(m, name, fn, inclusive, reverse);
     };
-    binary_methods("intersects", intersects);
-    batch::point_predicate_fn(m, "intersects", intersects, true);
+    point_predicate("intersects", ns::intersects, true);
     binary_op("disjoint", ns::disjoint);
-    auto contains = [](const Node &a, const Node &b) {
-        return ns::contains(a, b);
-    };
-    binary_methods("contains", contains);
-    batch::point_predicate_fn(m, "contains", contains, false);
-    binary_op("within", ns::within);
-    binary_op("covers", ns::covers);
-    binary_op("covered_by", ns::covered_by);
+    point_predicate("contains", ns::contains, false);
+    point_predicate("within", ns::within, false, true);
+    point_predicate("covers", ns::covers, true);
+    point_predicate("covered_by", ns::covered_by, true, true);
     binary_op("equals", ns::equals);
     binary_op("intersection", ns::intersection);
     binary_op("union", ns::union_);
@@ -963,55 +961,7 @@ NB_MODULE(_core, m)
         base.def(k, [](const GeoJSON &g) {
             return wrap(ns::point_on_surface(g.node));
         });
-    for (bool inclusive : {false, true})
-        m.def(
-            inclusive ? "intersects_xy" : "contains_xy",
-            [inclusive](const GeoJSON &g, nb::object x,
-                        nb::object y) -> nb::object {
-                auto q = polygon_query(g.node);
-                auto test = [&](double a, double b) {
-                    if (q)
-                        return q->test(a, b, inclusive);
-                    if (!std::isfinite(a) || !std::isfinite(b))
-                        return false;
-                    auto pt = ns::make_node(Position{a, b});
-                    return inclusive ? ns::intersects(g.node, pt)
-                                     : ns::contains(g.node, pt);
-                };
-                double a, b;
-                if (!y.is_none() && nb::try_cast(x, a) && nb::try_cast(y, b))
-                    return nb::cast(test(a, b));
-                auto np = batch::numpy();
-                nb::object xs, ys;
-                if (y.is_none()) {
-                    auto pts = np.attr("asarray")(x, "float64");
-                    if (nb::cast<int>(pts.attr("ndim")) < 1 ||
-                        nb::cast<int>(
-                            pts.attr("shape").attr("__getitem__")(-1)) != 2)
-                        throw nb::value_error("Expected (..., 2) coordinates");
-                    xs = pts[nb::make_tuple(nb::ellipsis(), 0)];
-                    ys = pts[nb::make_tuple(nb::ellipsis(), 1)];
-                } else {
-                    auto pair = np.attr("broadcast_arrays")(x, y);
-                    xs = pair[0];
-                    ys = pair[1];
-                }
-                using Values =
-                    nb::ndarray<nb::numpy, const double, nb::c_contig>;
-                auto xx = nb::cast<Values>(
-                    np.attr("ascontiguousarray")(xs, "float64"));
-                auto yy = nb::cast<Values>(
-                    np.attr("ascontiguousarray")(ys, "float64"));
-                if (nb::cast<int>(xs.attr("ndim")) == 0)
-                    return nb::cast(test(xx.data()[0], yy.data()[0]));
-                auto result = np.attr("empty")(xs.attr("shape"), "bool");
-                auto dst = nb::cast<nb::ndarray<nb::numpy, bool, nb::c_contig>>(
-                    result);
-                for (size_t k = 0; k < dst.size(); ++k)
-                    dst.data()[k] = test(xx.data()[k], yy.data()[k]);
-                return result;
-            },
-            "geom"_a, "x"_a, "y"_a = nb::none());
+    binding::bind_xy_predicates(m);
     nb::class_<Encoder>(m, "Encoder")
         .def(nb::init<uint32_t, bool, std::optional<int>>(), nb::kw_only(),
              "max_precision"_a = 1000000, "only_xy"_a = false,
