@@ -1,6 +1,6 @@
 {
   "name": "@cubao/notshapely",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Planar geometry for JavaScript and WebAssembly with a Shapely-style API",
   "type": "module",
   "main": "index.mjs",
