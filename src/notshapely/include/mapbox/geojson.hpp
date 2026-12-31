@@ -52,6 +52,16 @@ struct Node
     {
         return kind == Kind::Feature || kind == Kind::FeatureCollection;
     }
+    void validate_parent(Kind parent) const
+    {
+        if (parent == Kind::Feature) {
+            if (is_feature_like())
+                throw std::invalid_argument("Invalid geometry");
+        } else if (kind == Kind::Null || kind == Kind::FeatureCollection ||
+                   (kind == Kind::Feature) !=
+                       (parent == Kind::FeatureCollection))
+            throw std::invalid_argument("Invalid collection member");
+    }
     bool reserved(std::string_view key) const
     {
         if (key == "type")
@@ -79,6 +89,41 @@ struct Node
         out["type"] = kinds[int(kind)];
         out["coordinates"] = Json(jsoncons::json_array_arg);
         return out;
+    }
+    // Native results defer the canonical fields until the first write.
+    // All writers, including live property handles, must keep those fields.
+    Json &writable_fields()
+    {
+        if (fields.is_null())
+            throw std::invalid_argument("Invalid null GeoJSON");
+        if (fields.empty())
+            fields = materialized_fields();
+        return fields;
+    }
+    Json custom_properties() const
+    {
+        Json out;
+        if (!fields.is_null())
+            for (auto &item : fields.object_range())
+                if (!reserved(item.key()))
+                    out[item.key()] = item.value();
+        return out;
+    }
+    void set_custom_properties(const Json &props, bool replace)
+    {
+        if (!props.is_object() || fields.is_null())
+            throw std::invalid_argument(
+                "Expected an object and non-null GeoJSON");
+        Json next = fields.empty() ? materialized_fields() : Json();
+        for (auto &item : fields.object_range())
+            if (!replace || reserved(item.key()))
+                next[item.key()] = item.value();
+        for (auto &item : props.object_range()) {
+            if (reserved(item.key()))
+                throw std::invalid_argument("Reserved GeoJSON key");
+            next[item.key()] = item.value();
+        }
+        fields = std::move(next);
     }
     bool xyz = false;
     int32_t srid = 0;
@@ -120,9 +165,7 @@ struct Node
                     throw std::invalid_argument("Invalid properties");
                 auto &geom = fields.at("geometry");
                 children.emplace_back(std::move(geom));
-                if (children.back().is_feature_like())
-                    throw std::invalid_argument("Invalid geometry");
-
+                children.back().validate_parent(kind);
                 fields["geometry"] = Json::null();
             } else {
                 auto key = kind == Kind::GeometryCollection ? "geometries"
@@ -132,12 +175,7 @@ struct Node
                 children.reserve(fields.at(key).size());
                 for (auto &v : fields.at(key).array_range()) {
                     auto &child = children.emplace_back(std::move(v));
-                    if (child.kind == Kind::Null ||
-                        child.kind == Kind::FeatureCollection ||
-                        (child.kind == Kind::Feature) !=
-                            (kind == Kind::FeatureCollection))
-                        throw std::invalid_argument(
-                            "Invalid collection member");
+                    child.validate_parent(kind);
                 }
                 fields[key] = Json(jsoncons::json_array_arg);
             }

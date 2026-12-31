@@ -1,6 +1,5 @@
 #pragma once
 #include "geobuf.hpp"
-#include <functional>
 #include <packedrtree.hpp>
 namespace mapbox::geojson
 {
@@ -8,33 +7,39 @@ inline std::string build_index(const char *head, size_t len)
 {
     using namespace FlatGeobuf;
     Codec codec;
-    auto fc = codec.decode(head, len);
     R r(head, len);
-    if (!r.next(4))
+    auto header_size = codec.read_header(r);
+    if (r.tag() != 4)
         throw std::invalid_argument("Expected FeatureCollection");
     auto data = r.get_message();
+    // The index stores offsets before IDs. Scan the contiguous feature
+    // frames first, then decode just one feature at a time for IDs and boxes.
+    std::vector<uint64_t> offsets;
+    auto scan = data;
+    while (true) {
+        offsets.push_back(scan.data().data() - head);
+        if (!scan.next() || scan.tag() != 1)
+            break;
+        if (scan.wire_type() != protozero::pbf_wire_type::length_delimited)
+            throw std::invalid_argument("Invalid feature");
+        scan.skip();
+    }
+    auto count = offsets.size() - 1;
+    if (count > UINT32_MAX || header_size > UINT32_MAX)
+        throw std::overflow_error("Geobuf index too large");
+    offsets.push_back(len);
     std::string out;
     W w(out);
-    w.add_uint32(1, data.data().data() - head - 1 -
-                        protozero::length_of_varint(data.data().size()));
-    std::vector<uint64_t> offsets;
-    while (true) {
-        offsets.push_back(data.data().data() - head);
-        if (!data.next() || data.tag() != 1)
-            break;
-        data.skip();
-    }
-    offsets.push_back(len);
-    auto &features = std::get<Node::Children>(fc.data);
-    if (offsets.size() != features.size() + 2)
-        throw std::invalid_argument("Non-contiguous features");
-    w.add_uint32(2, features.size());
+    w.add_uint32(1, uint32_t(header_size));
+    w.add_uint32(2, uint32_t(count));
     w.add_packed_uint64(3, offsets.begin(), offsets.end());
     std::vector<uint32_t> ids;
     std::vector<NodeItem> items;
-    items.reserve(features.size());
-    for (size_t i = 0; i < features.size(); ++i) {
-        auto &f = features[i].fields;
+    items.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        data.next();
+        auto feature = codec.read(data.get_message(), 5, 1);
+        auto &f = feature.fields;
         auto &props = f.at("properties");
         const Json *id = nullptr;
         if (f.contains("id"))
@@ -50,20 +55,16 @@ inline std::string build_index(const char *head, size_t len)
             ids.push_back(i);
         }
         auto box = NodeItem::create(i);
-        auto visit = [&](auto &&self, const auto &v) -> void {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, Point>)
-                box.expand(NodeItem{v.x, v.y, v.x, v.y, 0});
-            else if constexpr (std::is_same_v<T, Node>)
-                std::visit([&](auto &a) { self(self, a); }, v.data);
-            else if constexpr (!std::is_same_v<T, std::monostate>)
-                for (auto &child : v)
-                    self(self, child);
-        };
-        visit(visit, features[i]);
+        visit_points(feature, [&](const Point &v) {
+            box.expand(NodeItem{v.x, v.y, v.x, v.y, 0});
+        });
         if (box.minX <= box.maxX)
             items.push_back(box);
     }
+    // Collection properties may follow the features. The offset table
+    // cannot describe features interleaved with collection metadata.
+    if (data && !std::get<Node::Children>(codec.read(data, 4).data).empty())
+        throw std::invalid_argument("Non-contiguous features");
     if (!ids.empty())
         w.add_packed_uint32(5, ids.begin(), ids.end());
     if (!items.empty()) {
@@ -117,7 +118,10 @@ struct GeobufIndex
     Codec decoder;
     static bool indexing(const fs::path &src, const fs::path &dst)
     {
-        auto data = load_bytes(src);
+        std::error_code ec;
+        if (fs::equivalent(src, dst, ec))
+            throw std::invalid_argument("Index and data paths must differ");
+        mio::mmap_source data(src.native());
         dump_bytes(dst, build_index(data.data(), data.size()));
         return true;
     }
@@ -169,6 +173,7 @@ struct GeobufIndex
         R r(bytes.data(), bytes.size());
         std::vector<std::string> keys;
         std::vector<uint32_t> idx;
+        std::optional<R> packed;
         while (r.next())
             switch (r.tag()) {
             case 1:
@@ -189,20 +194,27 @@ struct GeobufIndex
                     idx.push_back(v);
                 break;
             case 8:
-                tmp.load_tree(r.get_message());
+                packed = r.get_message();
                 break;
             default:
                 r.skip();
             }
-        if (keys.size() != idx.size() ||
-            tmp.offsets.size() != size_t(tmp.num_features) + 2 ||
-            !std::is_sorted(tmp.offsets.begin(), tmp.offsets.end()) ||
-            tmp.header_size > tmp.offsets.front())
+        // Each feature has a nonempty frame. The final offset records the
+        // source length and can equal the end of the last feature.
+        if (keys.size() != idx.size() || tmp.offsets.size() < 2 ||
+            tmp.offsets.size() - 2 != tmp.num_features ||
+            tmp.header_size > tmp.offsets.front() ||
+            tmp.offsets[tmp.num_features] > tmp.offsets.back())
             throw std::invalid_argument("Invalid index");
+        for (size_t i = 0; i < tmp.num_features; ++i)
+            if (tmp.offsets[i] >= tmp.offsets[i + 1])
+                throw std::invalid_argument("Invalid feature offsets");
+        if (packed)
+            tmp.load_tree(*packed);
         for (size_t i = 0; i < keys.size(); i++) {
             if (idx[i] >= tmp.num_features)
                 throw std::invalid_argument("Invalid ID");
-            tmp.ids.emplace(keys[i], idx[i]);
+            tmp.ids.emplace(std::move(keys[i]), idx[i]);
         }
         *this = std::move(tmp);
         return true;
@@ -211,44 +223,33 @@ struct GeobufIndex
     {
         if (offsets.empty() || offsets.back() != data.size())
             throw std::invalid_argument("Index/file size mismatch");
-        R r(data.data(), header_size);
+        R r(data.data(), data.size());
         Codec c;
-        while (r.next())
-            switch (r.tag()) {
-            case 1:
-                c.keys.push_back(r.get_string());
-                break;
-            case 2:
-                c.dim = r.get_uint32();
-                if (c.dim != 2 && c.dim != 3)
-                    throw std::invalid_argument("Invalid dimensions");
-                break;
-            case 3: {
-                auto e = r.get_uint32();
-                if (e > 18)
-                    throw std::invalid_argument("Invalid precision");
-                c.scale = std::pow(10, e);
-                break;
-            }
-            default:
-                r.skip();
-            }
-        decoder.keys = std::move(c.keys);
-        decoder.scale = c.scale;
-        decoder.dim = c.dim;
+        if (c.read_header(r) != header_size || r.tag() != 4)
+            throw std::invalid_argument("Index/header mismatch");
+        auto payload = r.get_message().data();
+        if (size_t(payload.data() - data.data()) != offsets.front() ||
+            offsets[num_features] - offsets.front() > payload.size())
+            throw std::invalid_argument("Index/collection mismatch");
+        decoder = std::move(c);
     }
     bool mmap_init(const fs::path &path)
     {
-        mio::mmap_source data(path.string());
+        mio::mmap_source data(path.native());
         parse_header(data);
-        storage.clear();
+        std::string().swap(storage);
         file = std::move(data);
         return true;
     }
     bool mmap_init(const fs::path &idx, const fs::path &path)
     {
-        init(load_bytes(idx));
-        return mmap_init(path);
+        // Commit the pair only after both mappings pass validation.
+        GeobufIndex tmp;
+        mio::mmap_source index(idx.native());
+        tmp.init({index.data(), index.size()});
+        tmp.mmap_init(path);
+        *this = std::move(tmp);
+        return true;
     }
     Feature decode_feature(size_t i)
     {
@@ -256,9 +257,13 @@ struct GeobufIndex
             throw std::out_of_range("Feature unavailable");
         R r((file.is_open() ? file.data() : storage.data()) + offsets[i],
             offsets[i + 1] - offsets[i]);
-        if (!r.next() || r.tag() != 1)
+        if (!r.next() || r.tag() != 1 ||
+            r.wire_type() != protozero::pbf_wire_type::length_delimited)
             throw std::invalid_argument("Invalid feature");
-        return Feature(decoder.read(r.get_message(), 5));
+        auto feature = r.get_message();
+        if (r)
+            throw std::invalid_argument("Invalid feature span");
+        return Feature(decoder.read(feature, 5, 1));
     }
     Feature decode_feature_of_id(const std::string &id)
     {
@@ -267,6 +272,7 @@ struct GeobufIndex
     std::vector<Feature> decode_features(const std::vector<size_t> &indices)
     {
         std::vector<Feature> out;
+        out.reserve(indices.size());
         for (auto i : indices)
             out.push_back(decode_feature(i));
         return out;

@@ -131,7 +131,13 @@ struct WktReader
     template <class T> T sequence(bool &z)
     {
         T v;
-        require('(');
+        if (!take('(')) {
+            // The writer emits EMPTY for an empty line, polygon or ring
+            // nested in a sequence. Keep that member in its original slot.
+            if (word() == "EMPTY")
+                return v;
+            throw std::invalid_argument("Expected WKT sequence or EMPTY");
+        }
         do {
             if constexpr (std::is_same_v<typename T::value_type, Position>)
                 v.push_back(position(z));
@@ -139,6 +145,14 @@ struct WktReader
                 v.push_back(sequence<typename T::value_type>(z));
         } while (take(','));
         require(')');
+        if constexpr (std::is_same_v<T, Poly>) {
+            if (v.front().empty()) {
+                for (auto &ring : v)
+                    if (!ring.empty())
+                        throw std::invalid_argument("Hole without a shell");
+                v.clear();
+            }
+        }
         return v;
     }
     Node read(int depth = 0)
@@ -388,14 +402,28 @@ struct WkbReader
         buf.remove_prefix(width);
         return le == little_endian() ? p : swapped(p, z);
     }
+    uint32_t read_count(bool le, size_t minimum, const char *message)
+    {
+        auto count = get<uint32_t>(le);
+        // Check before reserving storage. Division also works on wasm32.
+        if (count > buf.size() / minimum)
+            throw std::invalid_argument(message);
+        return count;
+    }
+    uint32_t member_count(bool le, uint32_t code)
+    {
+        // Each member starts with an order byte and a type. Even an empty
+        // Point needs XY, and any other geometry needs at least a count.
+        size_t body = code == 1 ? 2 * sizeof(double) : sizeof(uint32_t);
+        return read_count(le, 1 + sizeof(uint32_t) + body,
+                          "Truncated WKB members");
+    }
     template <class T> T sequence(bool le, bool z)
     {
         T v;
-        auto count = get<uint32_t>(le);
         if constexpr (std::is_same_v<typename T::value_type, Position>) {
             size_t width = (z ? 3 : 2) * sizeof(double);
-            if (count > buf.size() / width)
-                throw std::invalid_argument("Truncated WKB coordinates");
+            auto count = read_count(le, width, "Truncated WKB coordinates");
             if (count) {
                 v.resize(count);
                 auto src = buf.data();
@@ -415,6 +443,8 @@ struct WkbReader
                 buf.remove_prefix(count * width);
             }
         } else {
+            auto count =
+                read_count(le, sizeof(uint32_t), "Truncated WKB rings");
             v.reserve(count);
             while (count--)
                 v.push_back(sequence<typename T::value_type>(le, z));
@@ -449,10 +479,7 @@ struct WkbReader
     // into the typed Mapbox container, respecting its own order and dimension.
     template <class T> T multi(bool le, uint32_t code)
     {
-        auto count = get<uint32_t>(le);
-        // At least a header plus either XY or a coordinate/ring count.
-        if (count > buf.size() / (code == 1 ? 21 : 9))
-            throw std::invalid_argument("Truncated WKB members");
+        auto count = member_count(le, code);
         T out;
         out.reserve(count);
         while (count--) {
@@ -491,7 +518,7 @@ struct WkbReader
             n.data = multi<MultiPoly>(le, 3);
         else {
             auto &children = std::get<Node::Children>(n.data);
-            auto count = get<uint32_t>(le);
+            auto count = member_count(le, code);
             children.reserve(count);
             while (count--)
                 children.push_back(read(depth + 1));
@@ -569,9 +596,13 @@ class WkbWriter
                 }
             } else if (z)
                 std::memcpy(dst, v.data(), v.size() * width);
-            else
-                for (size_t i = 0; i < v.size(); ++i)
-                    std::memcpy(dst + i * width, &v[i], 2 * sizeof(double));
+            else {
+                constexpr size_t xy = 2 * sizeof(double);
+                for (auto &p : v) {
+                    std::memcpy(dst, &p, xy);
+                    dst += xy;
+                }
+            }
         } else
             for (auto &part : v)
                 sequence(part, z);

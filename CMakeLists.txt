@@ -10,6 +10,7 @@ if(NOTSHAPELY_BUILD_WASM)
     add_executable(notshapely_wasm src/notshapely/wasm.cpp)
     target_include_directories(notshapely_wasm SYSTEM PRIVATE src/notshapely/include)
     target_compile_features(notshapely_wasm PRIVATE cxx_std_17)
+    target_compile_options(notshapely_wasm PRIVATE -fexceptions)
     target_link_options(
         notshapely_wasm
         PRIVATE
@@ -71,15 +72,14 @@ nanobind_add_stub(
     .
     OUTPUT_PATH
     notshapely)
-if(EMSCRIPTEN)
-    # nanobind's install-time generator does not propagate a failed import.
-    install(
-        CODE [[
-        foreach(stub __init__ extras)
-            if(NOT EXISTS "${CMAKE_INSTALL_PREFIX}/notshapely/_core/${stub}.pyi")
-                message(FATAL_ERROR "Pyodide stub generation failed for ${stub}.pyi. Check the Node.js version.")
-            endif()
-        endforeach()
-    ]])
-endif()
+# nanobind's install-time generator does not propagate a failed import.
+install(
+    CODE [[
+    foreach(stub __init__ extras)
+        set(path "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/notshapely/_core/${stub}.pyi")
+        if(NOT EXISTS "${path}")
+            message(FATAL_ERROR "Missing generated stub ${path}. Check the extension import in the target interpreter.")
+        endif()
+    endforeach()
+]])
 install(FILES src/notshapely/py.typed DESTINATION notshapely)

@@ -1,5 +1,5 @@
 #pragma once
-#include <aggregate.hpp>
+#include "coordinates.hpp"
 namespace binding
 {
 struct InputArray
@@ -17,11 +17,13 @@ struct InputArray
 };
 inline nb::object many(nb::handle x, int mode, bool z, bool index)
 {
-    InputArray a(x);
+    auto array = batch::objects(x);
+    batch::Operand items(array);
+    size_t count = nb::cast<size_t>(array.attr("size"));
     nb::list result;
     std::vector<size_t> ids;
-    for (size_t i = 0; i < a.values.size(); ++i)
-        if (auto p = a.values[i]) {
+    for (size_t i = 0; i < count; ++i)
+        if (auto p = items.read_uncached(i)) {
             for (auto &part : ns::components(*p, mode, z)) {
                 result.append(wrap(std::move(part)));
                 if (index)
@@ -35,81 +37,16 @@ inline nb::object many(nb::handle x, int mode, bool z, bool index)
 }
 inline nb::object coordinates(nb::handle x, bool z, bool index)
 {
-    InputArray a(x);
-    auto np = batch::numpy();
-    size_t count = ns::count_coordinates(a.values), dim = z ? 3 : 2;
-    auto data = np.attr("empty")(nb::make_tuple(count, dim), "float64");
-    auto buf = nb::cast<nb::ndarray<nb::numpy, double, nb::c_contig>>(data);
-    size_t k = 0;
-    std::vector<size_t> ids;
-    for (size_t i = 0; i < a.values.size(); ++i)
-        if (auto p = a.values[i]) {
-            auto gather = [&](auto &&self, const Node &v) -> void {
-                if (auto children = std::get_if<Node::Children>(&v.data)) {
-                    for (auto &c : *children)
-                        self(self, c);
-                    return;
-                }
-                visit_points(v, [&](auto &pt) {
-                    auto out = buf.data() + dim * k++;
-                    out[0] = pt.x;
-                    out[1] = pt.y;
-                    if (z)
-                        out[2] = v.xyz ? pt.z : NAN;
-                    if (index)
-                        ids.push_back(i);
-                });
-            };
-            gather(gather, *p);
-        }
-    if (index)
-        return nb::make_tuple(data, batch::index_array(ids));
-    return data;
-}
-inline nb::object assign_coords(nb::object x, nb::object coords)
-{
-    InputArray input(x);
-    auto np = batch::numpy();
-    auto a = np.attr("ascontiguousarray")(coords, "float64");
-    auto buf = nb::cast<nb::ndarray<nb::numpy, const double, nb::c_contig>>(a);
-    if (buf.ndim() != 2 ||
-        buf.shape(0) != ns::count_coordinates(input.values) ||
-        (buf.shape(1) != 2 && buf.shape(1) != 3))
-        throw nb::value_error("Invalid coordinate shape");
-    const double *src = buf.data();
-    auto out = batch::apply<Node>(input.array, [&](size_t i) -> nb::object {
-        auto p = input.values.at(i);
-        if (!p)
-            return nb::none();
-        Node result = *p;
-        assign_buffer(result, src, buf.shape(1),
-                      assignment_mode(*p, buf.shape(1) == 3));
-        return wrap(std::move(result));
-    });
-    if (nb::isinstance(x, np.attr("ndarray"))) {
-        x[nb::ellipsis()] = out;
-        return x;
-    }
-    return out;
+    return coordinate_matrix(InputArray(x).values, z, index);
 }
 // Retain the sequence path for subclasses (e.g. masked arrays), object
 // arrays containing geometries and non-numeric values.
-using CoordinateBuffer =
-    nb::ndarray<nb::numpy, const double, nb::c_contig, nb::device::cpu>;
 inline CoordinateBuffer numeric_coordinates(nb::handle input)
 {
     if (!PyObject_CheckBuffer(input.ptr()) ||
         !input.type().is(batch::numpy().attr("ndarray")))
         return {};
-    CoordinateBuffer a;
-    if (nb::try_cast(input, a, false) &&
-        reinterpret_cast<uintptr_t>(a.data()) % alignof(double) == 0)
-        return a;
-    auto kind = nb::cast<std::string>(input.attr("dtype").attr("kind"));
-    if (kind != "f" && kind != "i" && kind != "u")
-        return {};
-    return nb::cast<CoordinateBuffer>(
-        batch::numpy().attr("require")(input, "float64", "CA"));
+    return aligned_doubles(input, true);
 }
 
 inline std::optional<Node> sequence_node(nb::handle input, Kind kind)
@@ -162,10 +99,10 @@ inline nb::object coordinate_array(nb::handle input, const CoordinateBuffer &a,
         size_t size = 1;
         for (auto n : shape)
             size *= n;
-        auto out = batch::geometry_array(np, size, make);
+        auto out = batch::object_array(np, size, make);
         return shape.size() == 1 ? out : out.attr("reshape")(nb::cast(shape));
     }
-    auto out = batch::geometry_array(np, a.size() / dim, [&](size_t i) {
+    auto out = batch::object_array(np, a.size() / dim, [&](size_t i) {
         auto p = a.data() + dim * i;
         if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
             (dim == 3 && !std::isfinite(p[2])))
@@ -252,31 +189,44 @@ inline void bind_collections(nb::module_ &m)
         "get_segments",
         [](nb::object v, bool z, bool index) { return many(v, 2, z, index); },
         "geometry"_a.none(), "include_z"_a = false, "return_index"_a = false);
-    auto reduce = [&](const char *name, auto fn) {
+    auto reduce = [&](const char *name, ns::SetOp op) {
         m.def(
             name,
-            [fn](nb::object v, nb::object axis) {
-                InputArray a(v);
-                if (axis.is_none())
-                    return wrap(fn(a.values));
-                auto np = batch::numpy();
-                auto moved = np.attr("moveaxis")(a.array, axis, -1);
-                auto dims = nb::cast<std::vector<size_t>>(moved.attr("shape"));
-                size_t width = dims.back();
-                dims.pop_back();
-                auto base = np.attr("empty")(nb::cast(dims), "object");
-                auto rows = moved.attr("reshape")(base.attr("size"), width);
-                return batch::apply<Node>(base, [&](size_t i) {
-                    return wrap(fn(InputArray(rows[i]).values));
-                });
+            [op](nb::object v, nb::object axis) {
+                auto items = batch::objects(v);
+                size_t width = nb::cast<size_t>(items.attr("size"));
+                std::vector<size_t> shape;
+                if (!axis.is_none()) {
+                    // Moving the axis changes strides only. Reshaping these
+                    // rows first could copy the entire broadcast array.
+                    items = batch::numpy().attr("moveaxis")(items, axis, -1);
+                    shape = nb::cast<std::vector<size_t>>(items.attr("shape"));
+                    width = shape.back();
+                    shape.pop_back();
+                }
+                batch::Operand values(items);
+                auto row = [&](size_t i) {
+                    values.reset();
+                    return ns::reduce(width, op, [&](size_t j) {
+                        return values.get(i * width + j);
+                    });
+                };
+                if (shape.empty())
+                    return wrap(row(0));
+                size_t count = 1;
+                for (size_t dim : shape)
+                    count *= dim;
+                auto out = batch::object_array(batch::numpy(), count, row);
+                return shape.size() == 1 ? out
+                                         : out.attr("reshape")(nb::cast(shape));
             },
             "geometries"_a, "axis"_a = nb::none());
     };
     for (auto k : {"union_all", "unary_union", "coverage_union_all",
                    "disjoint_subset_union_all"})
-        reduce(k, ns::union_all);
-    reduce("intersection_all", ns::intersection_all);
-    reduce("symmetric_difference_all", ns::symmetric_difference_all);
+        reduce(k, ns::SetOp::unite);
+    reduce("intersection_all", ns::SetOp::intersection);
+    reduce("symmetric_difference_all", ns::SetOp::symmetric);
     for (auto k : {"coverage_union", "disjoint_subset_union"})
         batch::binary_fn(m, k, ns::union_);
     m.def("clip_by_rect",
@@ -302,23 +252,28 @@ inline void bind_collections(nb::module_ &m)
         },
         "geometry"_a.none());
     batch::unary(m, "is_prepared", ns::is_prepared);
-    for (auto k : {"is_missing", "is_geometry", "is_valid_input"}) {
+    // Input tests also accept non-geometries. Inspect the object slots
+    // directly, without coercing their contents to nodes.
+    auto input_predicate = [&](const char *name, auto test) {
         m.def(
-            k,
-            [name = std::string(k)](nb::object x) {
+            name,
+            [test](nb::object x) {
+                if (x.is_none() || batch::is_geometry_handle(x))
+                    return nb::cast(test(x));
                 auto a = batch::objects(x);
-                auto flat = a.attr("ravel")();
-                return batch::apply<bool>(a, [&](size_t i) {
-                    nb::object v = flat[i];
-                    bool geom = batch::is_geometry_handle(v);
-                    return nb::cast(name == "is_missing" ? v.is_none()
-                                    : name == "is_geometry"
-                                        ? geom
-                                        : geom || v.is_none());
+                batch::ObjectBuffer values(a);
+                return batch::numeric_apply<bool>(a, [&](size_t i) {
+                    auto item = values.get(i);
+                    return test(nb::handle(item ? item : Py_None));
                 });
             },
             "geometry"_a.none());
-    }
+    };
+    input_predicate("is_missing", [](nb::handle x) { return x.is_none(); });
+    input_predicate("is_geometry", batch::is_geometry_handle);
+    input_predicate("is_valid_input", [](nb::handle x) {
+        return x.is_none() || batch::is_geometry_handle(x);
+    });
     for (int id = 0; id < 3; ++id) {
         m.def(
             id == 0   ? "points"

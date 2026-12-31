@@ -68,7 +68,8 @@ inline Indexes convex_hull_indexes(const Points &p,
         return polar_order(p, include_colinear);
 
     // Cull points strictly inside the quadrilateral of XY extrema.
-    auto [left, right] = std::minmax_element(p.begin(), p.end());
+    auto extrema = std::minmax_element(p.begin(), p.end());
+    auto left = extrema.first, right = extrema.second;
     auto [bottom, top] =
         std::minmax_element(p.begin(), p.end(), [](auto &a, auto &b) {
             return a[1] == b[1] ? a[0] < b[0] : a[1] < b[1];

@@ -3,8 +3,22 @@
 #include <coordinates.hpp>
 #include <jsoncons/json_cursor.hpp>
 #include <jsoncons/json_decoder.hpp>
+#include <jsoncons_ext/msgpack/msgpack.hpp>
 namespace ns
 {
+inline std::string msgpack_bytes(const Node &n)
+{
+    std::string out;
+    jsoncons::msgpack::encode_msgpack(n.value(), out);
+    return out;
+}
+inline Node read_msgpack(std::string_view input)
+{
+    auto data = reinterpret_cast<const uint8_t *>(input.data());
+    return Node(jsoncons::msgpack::decode_msgpack<Json>(
+        jsoncons::byte_string_view(data, input.size())));
+}
+
 // Stream directly into the output string. Coordinate numbers need to
 // round-trip as doubles, including integral values. Leave foreign members
 // (including large integers and escaped keys) entirely to jsoncons.

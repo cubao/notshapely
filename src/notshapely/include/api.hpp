@@ -4,7 +4,6 @@
 #include <fstream>
 #include <geobuf/geobuf.hpp>
 #include <geojson_io.hpp>
-#include <jsoncons_ext/msgpack/msgpack.hpp>
 namespace ns
 {
 using namespace mapbox::geojson;
@@ -49,17 +48,10 @@ struct GeoJSON
         return assign(json_input::parse(s));
     }
     std::string to_json() const { return geometry_json(node); }
-    std::string to_msgpack() const
+    std::string to_msgpack() const { return msgpack_bytes(node); }
+    GeoJSON &from_msgpack(std::string_view s)
     {
-        std::vector<uint8_t> b;
-        jsoncons::msgpack::encode_msgpack(node.value(), b);
-        return {reinterpret_cast<const char *>(b.data()), b.size()};
-    }
-    GeoJSON &from_msgpack(const std::string &s)
-    {
-        return assign(Node(
-            jsoncons::msgpack::decode_msgpack<Json>(jsoncons::byte_string_view(
-                reinterpret_cast<const uint8_t *>(s.data()), s.size()))));
+        return assign(read_msgpack(s));
     }
     std::string to_geobuf(int precision = 8, bool only_xy = false,
                           std::optional<int> round_z = {}) const
@@ -107,28 +99,11 @@ struct GeoJSON
                                : to_geobuf(precision, only_xy, round_z));
         return *this;
     }
-    std::vector<double> as_numpy() const
-    {
-        std::vector<double> out;
-        out.reserve(3 * get_num_coordinates(node));
-        visit_points(node, [&](const auto &p) {
-            out.insert(out.end(), {p.x, p.y, p.z});
-        });
-        return out;
-    }
+    std::vector<double> as_numpy() const { return coordinates3(node); }
     GeoJSON &set_coordinates(const double *data, size_t count, size_t dim,
                              bool transformed = false)
     {
-        if ((dim != 2 && dim != 3) || count != get_num_coordinates(node) ||
-            (transformed && dim != 3))
-            throw std::invalid_argument("Invalid coordinate shape");
-        for (size_t i = 0; i < count * dim; ++i)
-            if (!std::isfinite(data[i]))
-                throw std::invalid_argument("Expected finite coordinates");
-        auto mode = transformed ? CoordinateMode::Transform
-                    : dim == 3  ? CoordinateMode::XYZ
-                                : CoordinateMode::XY;
-        assign_buffer(node, data, dim, mode);
+        set_coordinate_buffer(node, data, count, dim, transformed);
         return *this;
     }
     template <class F> GeoJSON &transform(F fn)
@@ -150,30 +125,10 @@ struct GeoJSON
             return T.topLeftCorner<3, 3>() * p + T.topRightCorner<3, 1>();
         });
     }
-    Json custom_properties() const
-    {
-        Json out;
-        if (!node.fields.is_null())
-            for (auto &item : node.fields.object_range())
-                if (!node.reserved(item.key()))
-                    out[item.key()] = item.value();
-        return out;
-    }
+    Json custom_properties() const { return node.custom_properties(); }
     GeoJSON &custom_properties(const Json &props)
     {
-        if (!props.is_object() || node.fields.is_null())
-            throw std::invalid_argument(
-                "Expected an object and non-null GeoJSON");
-        Json fields = node.fields.empty() ? node.materialized_fields() : Json();
-        for (auto &item : node.fields.object_range())
-            if (node.reserved(item.key()))
-                fields[item.key()] = item.value();
-        for (auto &item : props.object_range()) {
-            if (node.reserved(item.key()))
-                throw std::invalid_argument("Reserved GeoJSON key");
-            fields[item.key()] = item.value();
-        }
-        node.fields = std::move(fields);
+        node.set_custom_properties(props, true);
         return *this;
     }
     const auto &children() const { return std::get<Node::Children>(node.data); }

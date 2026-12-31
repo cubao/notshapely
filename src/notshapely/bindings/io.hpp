@@ -94,24 +94,26 @@ inline void bind_io(nb::module_ &m, nb::class_<GeoJSON> &base)
             [fn](nb::object x, std::string policy) -> nb::object {
                 if (policy != "raise" && policy != "ignore")
                     throw nb::value_error("Expected raise or ignore");
-                auto one = [&](nb::handle item) -> nb::object {
-                    if (item.is_none())
-                        return nb::none();
+                auto one = [&](nb::handle item) -> Node {
+                    if (!item.is_valid() || item.is_none())
+                        return missing();
                     try {
-                        return wrap(fn(item));
+                        return fn(item);
                     } catch (const std::exception &e) {
                         if (policy == "ignore")
-                            return nb::none();
+                            return missing();
                         throw nb::value_error(e.what());
                     }
                 };
                 if (nb::isinstance<nb::str>(x) ||
                     nb::isinstance<nb::bytes>(x) || x.is_none())
-                    return one(x);
+                    return wrap(one(x));
                 auto a = batch::numpy().attr("asarray")(x, "object");
-                auto flat = a.attr("ravel")();
-                return batch::apply<Node>(
-                    a, [&](size_t i) { return one(flat[i]); });
+                batch::ObjectBuffer data(a);
+                return batch::object_apply(a, [&](size_t i) {
+                    auto item = nb::borrow<nb::object>(data.get(i));
+                    return one(item);
+                });
             },
             "geometry"_a.none(), "on_invalid"_a = "raise");
     };

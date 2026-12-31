@@ -68,7 +68,8 @@ Json from_js(const val &v)
     if (type != "object")
         throw std::invalid_argument("Expected a JSON-compatible value");
     const bool is_array = val::global("Array").call<bool>("isArray", v);
-    if (is_array || !v["length"].isUndefined()) {
+    if (is_array || (val::global("ArrayBuffer").call<bool>("isView", v) &&
+                     !v["length"].isUndefined())) {
         Json out(jsoncons::json_array_arg);
         const auto n = v["length"].as<uint32_t>();
         for (uint32_t i = 0; i < n; ++i)
@@ -111,11 +112,38 @@ val to_js(const Json &j)
     return out;
 }
 
+// A memory view only borrows WASM storage. Copy synchronously in either
+// direction so a returned typed array survives edits and heap growth.
+template <class T> void copy_from_js(const val &source, T *out, size_t n)
+{
+    if (n) {
+        val view(emscripten::typed_memory_view(n, out));
+        view.call<void>("set", source);
+    }
+}
+template <class T> val copy_to_js(const char *type, const T *data, size_t n)
+{
+    auto constructor = val::global(type);
+    if (!n)
+        return constructor.new_(0);
+    val view(emscripten::typed_memory_view(n, data));
+    return constructor.new_(view);
+}
+
 std::vector<double> numbers(const val &input)
 {
     if (input.isNull() || input.isUndefined())
         throw std::invalid_argument("Expected numeric coordinates");
     std::vector<double> out;
+    if (val::global("ArrayBuffer").call<bool>("isView", input) &&
+        !input["length"].isUndefined()) {
+        out.resize(input["length"].as<uint32_t>());
+        copy_from_js(input, out.data(), out.size());
+        for (double x : out)
+            if (!std::isfinite(x))
+                throw std::invalid_argument("Expected finite coordinates");
+        return out;
+    }
     auto visit = [&](auto &&self, const val &v) -> void {
         const auto type = type_of(v);
         if (type == "number") {
@@ -156,69 +184,69 @@ val bbox(const std::array<double, 4> &b)
     return val::array(std::vector<double>(b.begin(), b.end()));
 }
 
-std::vector<double> coordinates3(const Node &n)
-{
-    std::vector<double> out;
-    out.reserve(3 * ns::get_num_coordinates(n));
-    visit_points(n, [&](const auto &p) {
-        out.push_back(p.x);
-        out.push_back(p.y);
-        out.push_back(p.z);
-    });
-    return out;
-}
-
 Node parse_geojson(const std::string &s) { return ns::json_input::parse(s); }
 
 std::string bytes_to_string(const val &v)
 {
     if (type_of(v) == "string")
         return v.as<std::string>();
-    if (type_of(v) != "object" || !!v["length"].isUndefined())
+    if (v.isNull() || type_of(v) != "object" || v["length"].isUndefined())
         throw std::invalid_argument("Expected a byte string or Uint8Array");
-    const auto n = v["length"].as<uint32_t>();
-    std::string out(n, '\0');
-    for (uint32_t i = 0; i < n; ++i)
-        out[i] = static_cast<char>(v[i].as<uint32_t>());
+    std::string out(v["length"].as<uint32_t>(), '\0');
+    copy_from_js(v, reinterpret_cast<uint8_t *>(out.data()), out.size());
     return out;
 }
 val bytes(const std::string &s)
 {
-    std::vector<double> ignored;
-    val out = val::global("Uint8Array").new_(s.size());
-    for (size_t i = 0; i < s.size(); ++i)
-        out.set(i, static_cast<uint32_t>(static_cast<unsigned char>(s[i])));
-    return out;
+    return copy_to_js("Uint8Array", reinterpret_cast<const uint8_t *>(s.data()),
+                      s.size());
 }
 
 } // namespace
 
 class WasmGeometry
 {
+    struct Step
+    {
+        Kind parent;
+        size_t index;
+    };
     std::shared_ptr<Node> root_;
-    std::vector<size_t> path_;
+    std::vector<Step> path_;
 
-    Node *mutable_node()
+    Node *resolve() const
     {
         if (!root_)
             throw std::logic_error("Invalid geometry");
         Node *n = root_.get();
-        for (auto i : path_) {
+        for (auto step : path_) {
             auto *children = std::get_if<Node::Children>(&n->data);
-            if (!children || i >= children->size())
+            if (n->kind != step.parent || !children ||
+                step.index >= children->size())
                 throw std::logic_error("Invalid geometry view");
-            n = &children->at(i);
+            n = &(*children)[step.index];
         }
         return n;
     }
-    const Node *node() const
+    Node *mutable_node() { return resolve(); }
+    const Node *node() const { return resolve(); }
+
+    // A child change affects all enclosing measurements. Detach the
+    // ancestors' caches only after validation and keep independent copies
+    // on their old caches. The root object stays alive for existing views.
+    template <class Edit> void edit_geometry(Edit edit)
     {
-        return const_cast<WasmGeometry *>(this)->mutable_node();
+        edit(*resolve());
+        Node *parent = root_.get();
+        for (auto step : path_) {
+            parent->cache.reset();
+            parent = &std::get<Node::Children>(parent->data)[step.index];
+        }
     }
 
   public:
     friend class WasmSTRtree;
-    explicit WasmGeometry(std::shared_ptr<Node> root, std::vector<size_t> path)
+    explicit WasmGeometry(std::shared_ptr<Node> root, std::vector<Step> path)
         : root_(std::move(root)), path_(std::move(path))
     {
     }
@@ -226,10 +254,9 @@ class WasmGeometry
   private:
     void replace(Node n)
     {
-        if (path_.empty())
-            root_ = std::make_shared<Node>(std::move(n));
-        else
-            *mutable_node() = std::move(n);
+        if (!path_.empty())
+            n.validate_parent(path_.back().parent);
+        edit_geometry([&](Node &current) { current = std::move(n); });
     }
     WasmGeometry result(Node n) const
     {
@@ -266,8 +293,19 @@ class WasmGeometry
     }
 
     WasmGeometry copy() const { return result(*node()); }
-    std::string type() const { return ns::geom_type(*node()); }
-    bool is_empty() const { return ns::is_empty(*node()); }
+    std::string type() const
+    {
+        const auto &n = *node();
+        return n.kind == Kind::FeatureCollection ? "FeatureCollection"
+                                                 : ns::geom_type(n);
+    }
+    bool is_empty() const
+    {
+        const auto &n = *node();
+        return n.kind == Kind::FeatureCollection
+                   ? std::get<Node::Children>(n.data).empty()
+                   : ns::is_empty(n);
+    }
     bool is_valid() const { return ns::is_valid(*node()); }
     bool is_simple() const { return ns::is_simple(*node()); }
     bool is_closed() const { return ns::is_closed(*node()); }
@@ -279,15 +317,24 @@ class WasmGeometry
         return node()->kind == Kind::GeometryCollection ||
                node()->kind == Kind::FeatureCollection;
     }
-    bool has_z() const { return ns::has_z(*node()); }
+    bool has_z() const { return ns::xyz(*node()); }
     int coordinate_dimension() const
     {
-        return ns::get_coordinate_dimension(*node());
+        const auto &n = *node();
+        if (n.kind == Kind::FeatureCollection)
+            return ns::xyz(n) ? 3 : 2;
+        return ns::get_coordinate_dimension(n);
     }
     int type_id() const { return ns::get_type_id(*node()); }
     int dimensions() const { return ns::get_dimensions(*node()); }
     size_t num_coordinates() const { return ns::get_num_coordinates(*node()); }
-    int num_geometries() const { return ns::get_num_geometries(*node()); }
+    size_t num_geometries() const
+    {
+        const auto &n = *node();
+        if (auto children = std::get_if<Node::Children>(&n.data))
+            return children->size();
+        return ns::get_num_geometries(n);
+    }
     int num_points() const { return ns::get_num_points(*node()); }
     int num_interior_rings() const
     {
@@ -311,7 +358,11 @@ class WasmGeometry
             return val::null();
         return to_js(value.at("coordinates"));
     }
-    val as_array() const { return array(coordinates3(*node())); }
+    val as_array() const
+    {
+        auto data = ns::coordinates3(*node());
+        return copy_to_js("Float64Array", data.data(), data.size());
+    }
     val bounds() const { return bbox(ns::bounds(*node())); }
     WasmGeometry centroid() const { return result(ns::centroid(*node())); }
     WasmGeometry convex_hull() const
@@ -339,22 +390,21 @@ class WasmGeometry
     }
     WasmGeometry child(size_t i) const
     {
-        if (!std::holds_alternative<Node::Children>(node()->data))
-            return result(ns::get_geometry(*node(), int(i)));
-        const auto &children = std::get<Node::Children>(node()->data);
-        if (i >= children.size())
+        const auto &n = *node();
+        auto children = std::get_if<Node::Children>(&n.data);
+        if (!children)
+            return result(ns::get_geometry(n, int(i)));
+        if (i >= children->size())
             throw std::out_of_range("Geometry index out of range");
-        auto p = path_;
-        p.push_back(i);
-        return WasmGeometry(root_, std::move(p));
+        auto path = path_;
+        path.push_back({n.kind, i});
+        return WasmGeometry(root_, std::move(path));
     }
     WasmGeometry geometry() const
     {
         if (node()->kind != Kind::Feature)
             throw std::invalid_argument("Expected a Feature");
-        auto p = path_;
-        p.push_back(0);
-        return WasmGeometry(root_, std::move(p));
+        return child(0);
     }
     WasmGeometry point(size_t i) const
     {
@@ -587,15 +637,7 @@ class WasmGeometry
                                            only_edges, ordered));
     }
 
-    val custom_properties() const
-    {
-        Json out;
-        if (!node()->fields.is_null())
-            for (const auto &item : node()->fields.object_range())
-                if (!node()->reserved(item.key()))
-                    out[item.key()] = item.value();
-        return to_js(out);
-    }
+    val custom_properties() const { return to_js(node()->custom_properties()); }
     val property(const std::string &key) const
     {
         if (node()->kind != Kind::Feature)
@@ -623,23 +665,24 @@ class WasmGeometry
     }
     void set_property(const std::string &key, const val &value)
     {
+        auto converted = from_js(value);
         if (node()->kind != Kind::Feature)
             throw std::invalid_argument("Expected a Feature");
         auto &props = mutable_node()->fields["properties"];
-        if (value.isNull() || value.isUndefined()) {
+        if (converted.is_null()) {
             if (props.is_object())
                 props.erase(key);
         } else {
             if (!props.is_object())
                 props = Json();
-            props[key] = from_js(value);
+            props[key] = std::move(converted);
         }
     }
     void set_properties(const val &value)
     {
+        auto p = from_js(value);
         if (node()->kind != Kind::Feature)
             throw std::invalid_argument("Expected a Feature");
-        auto p = from_js(value);
         if (!p.is_object() && !p.is_null())
             throw std::invalid_argument(
                 "Expected an object or null properties");
@@ -647,42 +690,33 @@ class WasmGeometry
     }
     void set_id(const val &value)
     {
+        auto converted = from_js(value);
         if (node()->kind != Kind::Feature)
             throw std::invalid_argument("Expected a Feature");
-        mutable_node()->fields["id"] = from_js(value);
+        mutable_node()->fields["id"] = std::move(converted);
     }
     void set_custom_property(const std::string &key, const val &value)
     {
+        auto converted = from_js(value);
         if (node()->reserved(key))
             throw std::invalid_argument("Reserved GeoJSON key");
-        if (value.isNull() || value.isUndefined()) {
+        if (converted.is_null()) {
             if (!mutable_node()->fields.is_null())
                 mutable_node()->fields.erase(key);
-        } else {
-            if (mutable_node()->fields.is_null())
-                throw std::invalid_argument("Invalid null GeoJSON");
-            mutable_node()->fields[key] = from_js(value);
-        }
+        } else
+            mutable_node()->writable_fields()[key] = std::move(converted);
     }
     void set_custom_properties(const val &value)
     {
-        auto p = from_js(value);
-        if (!p.is_object())
-            throw std::invalid_argument("Expected an object");
-        if (mutable_node()->fields.is_null())
-            throw std::invalid_argument("Invalid null GeoJSON");
-        for (const auto &item : p.object_range()) {
-            if (mutable_node()->reserved(item.key()))
-                throw std::invalid_argument("Reserved GeoJSON key");
-            mutable_node()->fields[item.key()] = item.value();
-        }
+        auto properties = from_js(value);
+        mutable_node()->set_custom_properties(properties, false);
     }
     void set_coordinates(const val &input, int dim = 0)
     {
         auto data = numbers(input);
         if (dim == 0) {
             const auto count = ns::get_num_coordinates(*node());
-            const auto current = ns::get_coordinate_dimension(*node());
+            const auto current = coordinate_dimension();
             if ((current == 2 || current == 3) &&
                 data.size() == count * size_t(current))
                 dim = current;
@@ -694,13 +728,12 @@ class WasmGeometry
                 throw std::invalid_argument(
                     "Expected a flat XY or XYZ coordinate array");
         }
-        if ((dim != 2 && dim != 3) ||
-            data.size() != ns::get_num_coordinates(*node()) * size_t(dim))
+        if ((dim != 2 && dim != 3) || data.size() % dim)
             throw std::invalid_argument("Invalid coordinate shape");
-        const double *p = data.data();
-        ns::assign_buffer(*mutable_node(), p, dim,
-                          dim == 3 ? ns::CoordinateMode::XYZ
-                                   : ns::CoordinateMode::XY);
+        edit_geometry([&](Node &current) {
+            ns::set_coordinate_buffer(current, data.data(), data.size() / dim,
+                                      dim);
+        });
     }
     void affine(const val &matrix)
     {
@@ -713,28 +746,11 @@ class WasmGeometry
         g.affine(m);
         replace(std::move(g.node));
     }
-    std::string to_msgpack() const
-    {
-        std::vector<uint8_t> out;
-        jsoncons::msgpack::encode_msgpack(node()->value(), out);
-        return std::string(reinterpret_cast<const char *>(out.data()),
-                           out.size());
-    }
-    val to_msgpack_bytes() const
-    {
-        std::vector<uint8_t> out;
-        jsoncons::msgpack::encode_msgpack(node()->value(), out);
-        val result = val::global("Uint8Array").new_(out.size());
-        for (size_t i = 0; i < out.size(); ++i)
-            result.set(i, unsigned(out[i]));
-        return result;
-    }
+    std::string to_msgpack() const { return ns::msgpack_bytes(*node()); }
+    val to_msgpack_bytes() const { return bytes(to_msgpack()); }
     void from_msgpack(const val &data)
     {
-        const auto s = bytes_to_string(data);
-        replace(Node(
-            jsoncons::msgpack::decode_msgpack<Json>(jsoncons::byte_string_view(
-                reinterpret_cast<const uint8_t *>(s.data()), s.size()))));
+        replace(ns::read_msgpack(bytes_to_string(data)));
     }
     val to_geobuf(int precision = 8, bool only_xy = false,
                   int round_z = -1) const
@@ -869,7 +885,6 @@ class Flatbush
 
 class WasmSTRtree
 {
-    std::vector<std::shared_ptr<Node>> roots_;
     std::unique_ptr<ns::STRtree> tree_;
 
     static Node parse_input(const val &value)
@@ -889,12 +904,21 @@ class WasmSTRtree
             values["length"].isUndefined())
             throw std::invalid_argument("Expected an array of geometries");
         const auto n = values["length"].as<uint32_t>();
-        roots_.reserve(n);
+        // Pin source handles only during construction. STRtree owns the
+        // snapshot, including the compact point and segment representations.
+        auto geometry = val::module_property("Geometry");
+        std::vector<WasmGeometry> sources;
+        sources.reserve(n);
         ns::Inputs inputs;
         inputs.reserve(n);
         for (uint32_t i = 0; i < n; ++i) {
-            roots_.push_back(std::make_shared<Node>(parse_input(values[i])));
-            inputs.push_back(roots_.back().get());
+            auto value = values[i];
+            if (value.instanceof(geometry))
+                sources.push_back(value.as<WasmGeometry>());
+            else
+                sources.emplace_back(std::make_shared<Node>(parse_input(value)),
+                                     std::vector<WasmGeometry::Step>{});
+            inputs.push_back(sources.back().node());
         }
         tree_ = std::make_unique<ns::STRtree>(inputs, capacity);
     }
@@ -1377,11 +1401,11 @@ EMSCRIPTEN_BINDINGS(notshapely)
     emscripten::function("box", &make_box);
     emscripten::function("polygonize", &polygonize);
     emscripten::function(
-        "lla2ecef",
-        select_overload<val(double, double, double)>(&extras::lla2ecef));
+        "lla2ecef", emscripten::select_overload<val(double, double, double)>(
+                        &extras::lla2ecef));
     emscripten::function(
-        "ecef2lla",
-        select_overload<val(double, double, double)>(&extras::ecef2lla));
+        "ecef2lla", emscripten::select_overload<val(double, double, double)>(
+                        &extras::ecef2lla));
     emscripten::function("lla2ecefRows", &extras::lla2ecef_rows);
     emscripten::function("ecef2llaRows", &extras::ecef2lla_rows);
     emscripten::function("wgs84ToGcj02Rows", &extras::wgs84_to_gcj02_rows);

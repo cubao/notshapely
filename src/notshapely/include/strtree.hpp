@@ -2,6 +2,7 @@
 #include <boost/core/bit.hpp>
 #include <point_blocks.hpp>
 #include <segment_blocks.hpp>
+#include <string_view>
 namespace ns
 {
 namespace index = boost::geometry::index;
@@ -27,12 +28,15 @@ class STRtree
     // dense results, avoiding a second full-sized, unsorted index vector.
     struct Matches
     {
-        size_t size;
+        size_t size, start;
         size_t count = 0;
-        std::vector<size_t> hits;
+        std::vector<size_t> &hits;
         std::vector<uint64_t> bits;
 
-        explicit Matches(size_t n) : size(n) {}
+        Matches(size_t n, std::vector<size_t> &out)
+            : size(n), start(out.size()), hits(out)
+        {
+        }
         void mark(size_t i) { bits[i / 64] |= uint64_t(1) << (i % 64); }
         void add(size_t i)
         {
@@ -49,9 +53,9 @@ class STRtree
             // Switch when the bitmap has at most eight words per match.
             if (count >= 32 && count >= (size + 511) / 512) {
                 bits.resize((size + 63) / 64);
-                for (auto k : hits)
-                    mark(k);
-                hits.clear();
+                for (size_t i = start; i < hits.size(); ++i)
+                    mark(hits[i]);
+                hits.resize(start);
             }
         }
         template <class Groups>
@@ -69,21 +73,30 @@ class STRtree
             });
             count += n;
         }
-        std::vector<size_t> sorted()
+        void finish()
         {
-            if (bits.empty())
-                std::sort(hits.begin(), hits.end());
-            else {
-                hits.resize(count);
-                auto dst = hits.data();
+            if (bits.empty()) {
+                if (count > 1)
+                    std::sort(hits.begin() + start, hits.end());
+            } else {
+                hits.resize(start + count);
+                auto dst = hits.data() + start;
                 for (size_t i = 0; i < bits.size(); ++i)
                     for (auto word = bits[i]; word; word &= word - 1)
                         *dst++ = i * 64 + boost::core::countr_zero(word);
             }
-            return std::move(hits);
         }
     };
 
+    std::optional<op::SegmentQuery> segment_probe(const Node &g) const
+    {
+        if (segments.size()) {
+            auto line = std::get_if<Line>(&unbox(g).data);
+            if (line && line->size() == 2)
+                return op::SegmentQuery(line->front(), line->back());
+        }
+        return {};
+    }
     // A closed, hole-free rectangle makes the box test exact for points.
     static bool rectangle(const Node &g)
     {
@@ -105,6 +118,11 @@ class STRtree
     static Box bbox(const Node &n, double d = 0)
     {
         auto [x, y, u, v] = bounds(n);
+        // Rounding x - d can exclude a point for which x - p rounds to d.
+        // Expand the search radius before subtraction. Candidate distances
+        // still have to pass the original, unmodified threshold.
+        if (d > 0)
+            d = std::nextafter(d, INFINITY);
         return {{x - d, y - d}, {u + d, v + d}};
     }
     Tree build(const Inputs &inputs, int capacity)
@@ -169,38 +187,69 @@ class STRtree
         }
         return values;
     }
+    // Parse once, even for a batch containing no usable geometries.
+    class Filter
+    {
+        friend class STRtree;
+        using Predicate = bool (*)(const Node &, const Node &);
+        Predicate fn = nullptr;
+        bool radius = false;
+
+      public:
+        explicit Filter(std::string_view name)
+        {
+            if (name.empty())
+                return;
+            if (name == "dwithin") {
+                radius = true;
+                return;
+            }
+            static constexpr std::pair<std::string_view, Predicate> options[] =
+                {{"intersects", intersects},
+                 {"contains", contains},
+                 {"within", within},
+                 {"touches", touches},
+                 {"overlaps", overlaps},
+                 {"crosses", crosses},
+                 {"covers", covers},
+                 {"covered_by", covered_by},
+                 {"contains_properly", contains_properly}};
+            for (auto [key, value] : options)
+                if (name == key) {
+                    fn = value;
+                    return;
+                }
+            throw std::invalid_argument("Invalid spatial predicate");
+        }
+        bool needs_distance() const { return radius; }
+    };
     std::vector<size_t> query(const Node &g, const std::string &predicate,
                               double d) const
     {
-        using Predicate = bool (*)(const Node &, const Node &);
-        static const std::map<std::string, Predicate> funcs = {
-            {"intersects", intersects},
-            {"contains", contains},
-            {"within", within},
-            {"touches", touches},
-            {"overlaps", overlaps},
-            {"crosses", crosses},
-            {"covers", covers},
-            {"covered_by", covered_by},
-            {"contains_properly", contains_properly}};
-        bool is_dwithin = predicate == "dwithin";
-        bool inclusive = predicate == "intersects" || predicate == "covers";
-        bool rect = inclusive && rectangle(g);
-        bool box_only = predicate.empty() || (points_only && rect);
-        Predicate fn = nullptr;
-        if (!box_only && !is_dwithin) {
-            auto it = funcs.find(predicate);
-            if (it == funcs.end())
-                throw std::invalid_argument("Invalid spatial predicate");
-            fn = it->second;
-        }
+        std::vector<size_t> hits;
+        append_query(g, Filter(predicate), d, hits);
+        return hits;
+    }
+    // Append a sorted row to the caller's output. Only this row participates
+    // in sorting or bitmap conversion, even when the buffer holds other rows.
+    void append_query(const Node &g, const Filter &filter, double d,
+                      std::vector<size_t> &hits) const
+    {
+        bool is_dwithin = filter.needs_distance();
         if (is_empty(g) || (is_dwithin && !(d >= 0)))
-            return {};
+            return;
+        auto fn = filter.fn;
+        bool inclusive = fn == intersects || fn == covers;
+        bool rect = inclusive && rectangle(g);
+        bool box_only = (!fn && !is_dwithin) || (points_only && rect);
         auto box = bbox(g, is_dwithin ? d : 0);
-        Matches matches(input_size());
+        Matches matches(input_size(), hits);
         auto center =
             is_dwithin ? std::get_if<Position>(&unbox(g).data) : nullptr;
-        auto window = !points_only && predicate == "intersects"
+        auto edge = (is_dwithin || fn == intersects) && !center
+                        ? segment_probe(g)
+                        : std::nullopt;
+        auto window = !points_only && fn == intersects
                           ? op::small_window(unbox(g))
                           : nullptr;
         auto accept = [&](const Node &n) {
@@ -222,8 +271,7 @@ class STRtree
             }
             return is_dwithin ? dwithin(g, n, d) : fn(g, n);
         };
-        bool check_polygon =
-            !box_only && (inclusive || predicate == "contains");
+        bool check_polygon = !box_only && (inclusive || fn == contains);
         const PolygonQuery *polygon = nullptr;
         auto accept_point = [&](size_t k, const Position &p) {
             if (center)
@@ -260,6 +308,9 @@ class STRtree
                         hit =
                             op::segment_projection(*center, a, b, d).distance <=
                             d;
+                    else if (edge)
+                        hit = is_dwithin ? edge->distance(a, b) <= d
+                                         : edge->intersects(a, b);
                     else if (window)
                         hit = op::segment_intersects(a, b, box,
                                                      rect ? nullptr : window);
@@ -323,17 +374,28 @@ class STRtree
             Output<decltype(emit)> out{emit};
             tree.query(index::intersects(box), std::back_inserter(out));
         }
-        return matches.sorted();
+        matches.finish();
     }
-    std::vector<std::pair<size_t, double>>
-    nearest(const Node &g, double limit, bool exclusive, bool all) const
+    using Neighbors = std::vector<std::pair<size_t, double>>;
+    Neighbors nearest(const Node &g, double limit, bool exclusive,
+                      bool all) const
     {
-        std::vector<std::pair<size_t, double>> hits;
+        Neighbors hits;
+        nearest_into(g, limit, exclusive, all, hits);
+        return hits;
+    }
+    void nearest_into(const Node &g, double limit, bool exclusive, bool all,
+                      Neighbors &hits) const
+    {
+        hits.clear();
         if (is_empty(g) || !size())
-            return hits;
+            return;
+        if (std::isnan(limit))
+            limit = INFINITY;
         auto b = bbox(g);
         auto center =
             !exclusive ? std::get_if<Position>(&unbox(g).data) : nullptr;
+        auto edge = !exclusive && !center ? segment_probe(g) : std::nullopt;
         auto record = [&](size_t k, double d) {
             if (d > limit)
                 return;
@@ -365,6 +427,8 @@ class STRtree
                                 record(i, op::segment_projection(*center, a, b,
                                                                  INFINITY)
                                               .distance);
+                            else if (edge)
+                                record(i, edge->distance(a, b));
                             else
                                 consider(i, segments.geometry(i));
                         });
@@ -378,8 +442,9 @@ class STRtree
                 return cutoff();
             };
             compact.nearest(b, visit, std::isinf(limit) ? limit : cutoff());
-            std::sort(hits.begin(), hits.end());
-            return hits;
+            if (hits.size() > 1)
+                std::sort(hits.begin(), hits.end());
+            return;
         }
         // Box distance is a lower bound. Stop only after all possible ties.
         for (auto it = tree.qbegin(index::nearest(b, tree.size()));
@@ -396,8 +461,8 @@ class STRtree
             auto k = it->second;
             consider(k, values[k]);
         }
-        std::sort(hits.begin(), hits.end());
-        return hits;
+        if (hits.size() > 1)
+            std::sort(hits.begin(), hits.end());
     }
 };
 } // namespace ns

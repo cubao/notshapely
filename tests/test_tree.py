@@ -113,12 +113,17 @@ def test_tree_mixed_and_empty_results():
     assert result.dtype == np.intp
 
 
-def test_tree_geometries_independent_arrays():
+@pytest.mark.parametrize("interval", [1, 4, 10000])
+def test_tree_geometries_independent_arrays(interval):
     p = Point(1, 2)
     inputs = [None, p, Point(), p, ns.Feature(p, {"id": 3}), box(0, 0, 1, 1)]
     tree = STRtree(inputs)
     assert len(tree) == 4
-    a = tree.geometries
+    ns.setup_signal_checks(interval)
+    try:
+        a = tree.geometries
+    finally:
+        ns.setup_signal_checks()
     assert a.dtype == object and a.shape == (len(inputs),)
     assert a.flags.writeable and a.flags.c_contiguous
     assert a[0] is None and type(a[2]) is Point and a[2].is_empty
@@ -429,3 +434,111 @@ def test_point_blocks_cover_rectangular_shell_and_holes(capacity):
         for predicate in ("contains", "intersects", "covers"):
             ids = tree.query(g, predicate)
             np.testing.assert_array_equal(ids, np.sort(oracle.query(ref, predicate)))
+
+
+@pytest.mark.parametrize("probes", [None, [], [None], [None, None]])
+def test_predicate_validation_without_live_probes(probes):
+    for library in (ns, sh):
+        tree = library.STRtree([library.from_wkt("POINT (0 0)")])
+        with pytest.raises(ValueError):
+            tree.query(probes, "not_a_predicate")
+
+
+@pytest.mark.parametrize("size", [32, 1024])
+def test_batch_tree_mixed_selectivity_and_strides(size):
+    sites = [f"POINT ({i % 32} {i // 32})" for i in range(size)]
+    probes = ["POINT (2 0)", None, "POINT (0 0)", "POINT EMPTY", "POINT (35 7)"]
+    # Alternate sparse, empty and dense rows. Use negative strides for
+    # both operands to check output positions after broadcasting.
+    queries = (probes + probes[::-1]) * 3
+    radii = np.tile([0, 2, 100, 0, 1, 5, 8, 0.5, 3, 0], 3)[::-1]
+
+    def check(lib):
+        tree = lib.STRtree(lib.from_wkt(sites))
+        items = lib.from_wkt(queries)[::-1]
+        return [
+            tree.query(items, predicate="dwithin", distance=d)
+            for d in [radii, 100.0, np.array([2.0])]
+        ]
+
+    ns.setup_signal_checks(4)
+    try:
+        for actual, reference in zip(check(ns), check(sh)):
+            assert actual.dtype == np.intp
+            np.testing.assert_array_equal(
+                actual, reference[:, np.lexsort(reference[::-1])]
+            )
+    finally:
+        ns.setup_signal_checks()
+
+
+@pytest.mark.parametrize("limit", [None, float("inf"), float("nan"), 1.25, 2.0])
+@pytest.mark.parametrize("size", [12, 1024])
+def test_nearest_ties_exclusions_and_missing_rows(limit, size):
+    sites = [f"POINT ({i} 0)" for i in range(size)]
+    queries = ["POINT (0 0)", "POINT (3.5 0)", None, "POINT EMPTY", "POINT (-2 0)"]
+
+    def check(lib):
+        tree = lib.STRtree(lib.from_wkt(sites))
+        probes = lib.from_wkt(queries)[::-1]
+        return tree.query_nearest(
+            probes, max_distance=limit, exclusive=True, return_distance=True
+        )
+
+    (actual, distances), (expected, ref) = check(ns), check(sh)
+    order = np.lexsort(expected[::-1])
+    np.testing.assert_array_equal(actual, expected[:, order])
+    np.testing.assert_allclose(distances, ref[order])
+
+
+def test_batch_nearest_retains_input_shape():
+    sites = ns.from_wkt(["POINT (0 0)", "POINT (8 0)"])
+    tree = ns.STRtree(sites)
+    probes = np.broadcast_to(sites, (3, 2))[::-1, ::-1]
+    hits = tree.nearest(probes)
+    assert hits.shape == probes.shape and hits.dtype == np.intp
+    np.testing.assert_array_equal(hits, [[1, 0]] * 3)
+    assert np.isscalar(tree.nearest(sites[:1].reshape(())))
+    assert tree.nearest(probes[:0]).shape == (0, 2)
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize(
+    "kind,size",
+    [
+        ("point", 1),
+        ("line", 1),
+        ("mixed", 2),
+        ("point", 512),
+        ("line", 512),
+    ],
+)
+def test_dwithin_keeps_candidates_at_a_rounded_radius(sign, vertical, kind, size):
+    # 1.1 - 0.1 rounds to 1, but 1.1 - 1 rounds above 0.1.
+    def xy(x, y):
+        return (y, sign * x) if vertical else (sign * x, y)
+
+    def edge(x):
+        return ns.LineString([xy(x, -0.25), xy(x, 0.25)])
+
+    def point(x):
+        return ns.Point(*xy(x, 0))
+
+    if kind == "mixed":
+        sites = [point(0.1), edge(0.1)]
+    else:
+        make = point if kind == "point" else edge
+        sites = [make(0.1)] + [make(i + 4) for i in range(size - 1)]
+
+    tree = ns.STRtree(sites)
+    for probe in (point(1.1), edge(1.1)):
+        assert probe.distance(sites[0]) == 1
+        for radius in (np.nextafter(1.0, 0), 1.0, np.nextafter(1.0, np.inf)):
+            expected = np.flatnonzero(ns.dwithin(probe, sites, radius))
+            np.testing.assert_array_equal(
+                tree.query(probe, "dwithin", radius), expected
+            )
+        pairs = tree.query([probe, probe], "dwithin", [np.nextafter(1.0, 0), 1.0])
+        ids = np.flatnonzero(ns.dwithin(probe, sites, 1.0))
+        np.testing.assert_array_equal(pairs, [np.ones_like(ids), ids])

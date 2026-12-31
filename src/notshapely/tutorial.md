@@ -137,9 +137,27 @@ assert len(fc) == 1 and fc[0].id() == 7
 assert ns.FeatureCollection().from_json(fc.to_json())[0].properties() == props
 ```
 
-Read with `f.id()` and set with `f.id(7)`. Setters return the object so you can chain changes. `properties()` and `custom_properties()` return Python snapshots. `f.properties(name)` reads one property, `f.properties([name1, name2])` reads several, and `f.properties(name, value)` sets or deletes a property when `value` is `None`. The same key forms are available on `custom_properties()`.
+Read an ID with `f.id()` and set it with `f.id(7)`. Setters return the object for chaining. `f.properties()` returns a Python snapshot. Missing or null properties read as `None` until the first write. Use `f.properties(name)` for one value and `f.properties([name1, name2])` for several. Call `f.properties(name, value)` to set a key or `f.properties(name, None)` to delete it. The same key forms work on `custom_properties()`, which excludes reserved GeoJSON members.
 
-`f.geometry()` returns a live `GeometryView`. Query methods read the current feature geometry, and changing custom properties through the view changes that geometry in the feature. The view does not allow coordinate writes, `set_coordinates`, `transform` or `affine`. Use the feature's own mutating methods for coordinate changes because they invalidate its internal calculation caches. `_properties_()` and `_custom_properties_()` return live `ojson` references. They preserve C++ JSON values until `()` or `.value()` is called. `ojson.get(key, default)` returns a C++ value handle for an existing key or the supplied default for a missing key. `copy()` on geometries, features, feature collections and `ojson` makes an independent value copy. Custom views reject reserved GeoJSON members.
+`f.geometry()` returns a live `GeometryView`. It follows replacements of the feature's geometry. Edit foreign members through the view and use the feature itself for coordinate changes. Property writes preserve prepared geometry and measurement caches.
+
+Use `_properties_()` or `_custom_properties_()` for a live `ojson` handle. Indexing and `get(key, default)` return handles for existing keys. Call `()` or `.value()` to get a Python snapshot. Assigning `None` through a handle stores JSON null. Use `del` to remove a key.
+
+```python
+import notshapely as ns
+
+site = ns.Feature(ns.box(0, 0, 2, 2), {"samples": [1, 2]})
+site.geometry().custom_properties("source", "survey")
+samples = site._properties_()["samples"]
+saved = samples.copy()
+samples[-1] = 5
+assert site.properties("samples") == [1, 5]
+assert saved() == [1, 2]
+site.properties({"samples": [7, 8]})
+assert samples() == [7, 8]
+```
+
+A handle follows its path in the current object, including handles created from `ns.ojson(value)`. If a key disappears or an index goes out of range, reading the handle raises `KeyError` or `IndexError`. Use `.copy()` on a handle, geometry, feature or collection to keep an independent value.
 
 | Data to preserve | Write | Read |
 | --- | --- | --- |
@@ -187,6 +205,10 @@ xy = ns.get_coordinates(sites)
 assert ns.intersects_xy(region, xy).tolist() == [True, True, False]
 assert ns.contains_xy(region, xy[:, 0], xy[:, 1]).sum() == 1
 
+regions = np.array([region, ns.box(2, 1, 4, 3)], dtype=object)
+inside = ns.contains_xy(regions[:, None], xy)
+assert inside.tolist() == [[False, True, False], [False, False, True]]
+
 line = ns.LineString([(0, 0), (3, 4)])
 xyz = line.as_numpy()
 assert xyz.shape == (2, 3) and not xyz.flags.writeable
@@ -197,10 +219,57 @@ assert ns.from_ragged_array(kind, coords, offsets)[1].equals(shifted)
 ```
 
 - `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z with zero and flattens compound geometries in order. Use `.copy()` for a writable array or ragged array offsets to preserve part and ring boundaries.
-- `get_coordinates` returns N×2 by default. With `include_z=True`, missing Z becomes NaN. Use `return_index=True` to trace each coordinate to its source. Pass `include_z=True` to retain Z during array transformations.
-- The top-level `set_coordinates` returns a new object for a single geometry. It may replace elements in a NumPy object array, so copy the array first if needed. Geometry, Feature and FeatureCollection methods `obj.set_coordinates(xy_or_xyz)` update the object in snapshot order. Match the number of rows, including closing ring vertices.
-- For polygons, `contains_xy` excludes the boundary and `intersects_xy` includes it. Repeated queries reuse cached edges. Call `prepare` to warm caches, `is_prepared` to inspect them and `destroy_prepared` to clear them. The implementation differs from GEOS.
+- `get_coordinates` returns N×2 by default. With `include_z=True`, missing Z becomes NaN. Use `return_index=True` to trace each coordinate to its source. Pass `include_z=True` to `ns.transform` to retain XYZ coordinates while keeping XY parts two-dimensional. For a FeatureCollection, `ns.transform` applies the callback to all rows together and returns a copy with the original IDs and properties.
+- Use `ns.transform_coordseq` to change the number of rows in a line or ring. The callback runs separately for each point, line and ring with coordinates. A point must keep one row. A nonempty line needs at least two rows. Rings close automatically in XY and need at least four rows after closure. With `include_z=True`, the callback can supply heights for a 2D geometry. If every height is NaN, a nonempty geometry stays 2D.
+- Both functions copy the inputs before calling Python, including live geometry views. With `include_z=None`, `ns.transform` calls the function once for XYZ inputs and once for XY inputs. Either group can be empty. `ns.transform_coordseq` infers the dimension of each input separately and constructs the result from the returned rows.
+- The top-level `set_coordinates` returns a new object for a single geometry. It may replace elements in a NumPy object array, so copy the array first if needed. Geometry, Feature and FeatureCollection methods `obj.set_coordinates(xy_or_xyz)` update the object in snapshot order. Match the number of rows, including closing ring vertices. A closed ring must remain closed in XY. Its two endpoint heights may differ. A closure error leaves the input and its caches intact.
+- For polygons, `contains_xy` excludes the boundary and `intersects_xy` includes it. Both accept separate X and Y inputs or an array of shape `(..., 2)`. NumPy broadcasts the geometry array against the coordinate dimensions before the last axis. A missing geometry yields `False`. Repeated queries reuse cached edges. Call `prepare` to warm caches, `is_prepared` to inspect them and `destroy_prepared` to clear them. The implementation differs from GEOS.
 - `None` is missing and `ns.Point()` is empty. Check them with `is_missing` and `is_empty` respectively. Reading coordinates from an empty point raises `ValueError`. Invalid WKT or WKB raises by default. Pass `on_invalid="ignore"` to get `None`.
+
+For example, keep the first and last points of each route while preserving the feature metadata.
+
+```python
+import notshapely as ns
+
+routes = ns.MultiLineString([[[1, 1], [1, 2], [2, 3]], [[4, 5], [6, 7]]])
+feature = ns.Feature(routes, {"route": "east"}).id(9)
+ends = ns.transform_coordseq(feature, lambda rows: rows[[0, -1]])
+assert ends.geometry().coordinates() == [[[1, 1], [2, 3]], [[4, 5], [6, 7]]]
+assert ends.id() == 9 and ends.properties() == {"route": "east"}
+assert len(feature.as_numpy()) == 5
+```
+
+### Reducing an axis
+
+`union_all`, `intersection_all` and `symmetric_difference_all` combine all inputs into one geometry by default. Set `axis` to combine each row or column independently. The output keeps the other axes in order. Missing values are skipped. An empty row or a row containing only `None` produces an empty GeometryCollection.
+
+```python
+import notshapely as ns
+
+a, b = ns.box(0, 0, 2, 2), ns.box(1, 1, 3, 3)
+groups = [[a, b], [a, None], [None, None]]
+by_row = ns.union_all(groups, axis=-1)
+assert ns.area(by_row).tolist() == [7, 4, 0]
+assert ns.area(ns.union_all(groups, axis=0)).tolist() == [4, 4]
+assert ns.union_all(groups).area == 7
+```
+
+### Ragged coordinate arrays
+
+Use `to_ragged_array` to keep part boundaries while working with a flat coordinate matrix. The returned tuple contains the geometry type, a contiguous float64 array and integer offsets ordered from inner to outer. A LineString needs one offset array. A Polygon uses two arrays, one for rings and one for polygons. A MultiPolygon adds a third for the groups of polygons. A Point has no offsets.
+
+```python
+import notshapely as ns
+
+routes = ns.from_wkt(["LINESTRING (0 0, 1 1)", "LINESTRING EMPTY",
+                      "LINESTRING (2 2, 3 3, 4 4)"])
+kind, coords, (offsets,) = ns.to_ragged_array(routes)
+assert offsets.tolist() == [0, 2, 2, 5]
+tail = ns.from_ragged_array(kind, coords, (offsets[1:],))
+assert tail[0].is_empty and tail[1].equals(routes[2])
+```
+
+To decode a range, slice only the outermost offsets. Keep both endpoints for each range and supply the original coordinate and inner offset arrays. Offsets must be nonnegative, nondecreasing integers within the corresponding buffer. Decoded geometries own their coordinates. Missing inputs round-trip as empty geometries, and empty Points occupy NaN rows. A mix of singular and multipart shapes of one family uses the multipart type. GeometryCollection and LinearRing inputs are unsupported.
 
 ### Interpolation and projection
 
@@ -328,7 +397,11 @@ dynamic.remove(points[0]).insert((5, 5))
 assert not dynamic.collides(region.bounds)
 ```
 
-An STRtree queries a snapshot taken at construction. The predicate applies to the query geometry first and the indexed geometry second. In the example, the region contains the indexed point. Array queries return two rows of indices for the query inputs and indexed items respectively. Use `query_nearest(return_distance=True)` to get distances as well. Rebuild the tree after editing geometries.
+An STRtree queries a snapshot taken at construction. The predicate applies to the query geometry first and the indexed geometry second. In the example, the region contains the indexed point. Rebuild the tree after editing geometries.
+
+- `query` and `query_nearest` skip missing and empty inputs. For a batch they return two rows of indices for the query inputs and indexed items respectively. Matches are grouped by query position and ordered by tree input position. Use `query_nearest(return_distance=True)` for a distance per match, including ties by default.
+- For `query(..., predicate="dwithin", distance=r)`, use a scalar radius for one geometry. For a batch, supply a scalar or an array that broadcasts to the query shape. Negative and NaN radii yield no matches.
+- `nearest` returns a single index per input, preserves array shape and rejects missing or empty probes on a nonempty tree. On an empty tree it returns `None`.
 
 Flatbush and RBush accept points, boxes, geometries and features. `search` and `collides` include boundary contact. `neighbors` orders results by distance from a point to each box. Apply a predicate to test the underlying geometries. Flatbush supports `add`, `add_all` and `finish`. Call `trim()` before finishing if you have unused capacity. Its binary format supports Flatbush v3 Float64. With RBush, remove an object before editing and insert it again afterwards. `to_json()` and `from_json()` exchange tree dictionaries. Supply serializable leaf objects for JSON storage.
 
@@ -357,7 +430,7 @@ assert index.decode_feature_of_id("7").properties("name") == "A"
 - For pybind11-geobuf interoperability, `Encoder(max_precision=10**6).encode(obj)` takes a decimal scale factor and defaults to at most six decimal places. `Decoder().decode(data)` returns a notshapely object. Check precision, Z and property order when comparing decoded values. Encoded bytes may differ.
 - `indexing_bytes(data)` and `indexing(data)` return bytes. Use `init(idx)` for candidate searches. For `decode_feature(i)` or lookup by string ID, pass matching data with `init(idx, data)`, which stores a copy. Rebuild the index after encoding new data.
 - Indexes written before 0.5.0 remain readable. A new index groups nearby feature bounds using Hilbert order. Rebuilding the `.idx` file leaves a matching `.pbf` file and its feature numbers unchanged. Features without bounds remain accessible by row or ID.
-- For large files, build with `ns.GeobufIndex.indexing("sites.pbf", "sites.idx")`, then map with `index.mmap_init("sites.idx", "sites.pbf")`. The two methods take file paths in opposite order.
+- For large files, build with `ns.GeobufIndex.indexing("sites.pbf", "sites.idx")`, then map with `index.mmap_init("sites.idx", "sites.pbf")`. The two methods take file paths in opposite order. Build to a different file from the source. Keep the data file unchanged while it is mapped. A failed load leaves the previous index and data usable.
 
 ## 7. Migrating from pybind11-geobuf
 

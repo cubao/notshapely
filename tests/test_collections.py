@@ -262,3 +262,35 @@ def test_sequence_factories(make, ctor):
         assert out.dtype == object and out.shape == v.shape[:-2]
         for i in np.ndindex(out.shape):
             assert out[i].to_dict() == ctor(v[i].tolist()).to_dict()
+
+
+@pytest.mark.parametrize("include_z", [False, True])
+def test_indexed_coordinates_and_strided_assignment(include_z):
+    wkt = np.array(
+        [
+            ["POINT EMPTY", "POINT (1 -2)", "POINT Z (3 4 5)"],
+            [None, "MULTIPOINT ((1 -2), (3 4))", "LINESTRING Z (1 1 1, 2 2 2)"],
+            [
+                "GEOMETRYCOLLECTION (POINT (3 4), LINESTRING Z (1 1 1, 2 2 2))",
+                "MULTILINESTRING ((0 0, 3 4), (1 1, 2 2))",
+                "POLYGON ((0 0, 5 0, 5 5, 0 5, 0 0), (1 1, 2 1, 2 2, 1 1))",
+            ],
+        ],
+        dtype=object,
+    )
+    actual, expected = ns.from_wkt(wkt).T, sh.from_wkt(wkt).T
+    opts = dict(include_z=include_z, return_index=True)
+    coords, ids = ns.get_coordinates(actual, **opts)
+    ref_coords, ref_ids = sh.get_coordinates(expected, **opts)
+    np.testing.assert_array_equal(ids, ref_ids)
+    np.testing.assert_array_equal(coords, ref_coords)
+    assert ns.set_coordinates(actual, coords + 1) is actual
+    sh.set_coordinates(expected, ref_coords + 1)
+    for geom, ref in zip(actual.flat, expected.flat):
+        assert (geom is None) == (ref is None)
+        if geom is not None:
+            assert geom.geom_type == ref.geom_type
+            np.testing.assert_array_equal(
+                ns.get_coordinates(geom, include_z=True),
+                sh.get_coordinates(ref, include_z=True),
+            )

@@ -2,6 +2,8 @@
 #include <aggregate.hpp>
 namespace ns
 {
+// Offsets run from the innermost coordinate sequences to the outermost
+// geometries. Repeated offsets preserve empty members at any depth.
 struct Ragged
 {
     int id;
@@ -19,33 +21,79 @@ struct Ragged
         : id(type), z(xyz), offsets(levels(type), std::vector<size_t>{0})
     {
     }
-    void append(int level, const Json &v)
+
+  private:
+    void finish(int level)
     {
-        if (level == 0) {
-            if (v.empty()) {
-                points.emplace_back(NAN, NAN, NAN);
-                return;
-            }
-            points.emplace_back(v.at(0).as<double>(), v.at(1).as<double>(),
-                                z && v.size() == 3 ? v.at(2).as<double>()
-                                                   : NAN);
-            return;
-        }
-        for (auto &child : v.array_range())
-            append(level - 1, child);
         offsets[level - 1].push_back(
             level == 1 ? points.size() : offsets[level - 2].size() - 1);
     }
+    template <class T> void append(const T &value, int level, bool xyz)
+    {
+        if constexpr (std::is_same_v<T, Position>)
+            points.emplace_back(value.x, value.y, xyz ? value.z : NAN);
+        else if constexpr (!std::is_same_v<T, std::monostate> &&
+                           !std::is_same_v<T, Node::Children>) {
+            for (const auto &part : value)
+                append(part, level - 1, xyz);
+            finish(level);
+        }
+    }
+    template <class T, class Read>
+    void read(T &value, int level, size_t i, const Read &position) const
+    {
+        const auto &idx = offsets[level - 1];
+        auto first = idx[i], last = idx[i + 1];
+        value.reserve(last - first);
+        for (size_t j = first; j < last; ++j) {
+            if constexpr (std::is_same_v<typename T::value_type, Position>)
+                value.push_back(position(j));
+            else
+                read(value.emplace_back(), level - 1, j, position);
+        }
+        if constexpr (std::is_same_v<T, Ring>)
+            finish_ring(value);
+    }
+    template <class Read> Node geometry(size_t i, const Read &get) const
+    {
+        auto n = io::empty(id);
+        auto position = [&](size_t j) {
+            return read_position(get(j), z, n.xyz);
+        };
+        if (id == 0) {
+            auto p = position(i);
+            if (std::isnan(p.x) && std::isnan(p.y))
+                n.xyz = false;
+            else
+                n.data = p;
+        } else
+            std::visit(
+                [&](auto &v) {
+                    using T = std::decay_t<decltype(v)>;
+                    if constexpr (!std::is_same_v<T, std::monostate> &&
+                                  !std::is_same_v<T, Position> &&
+                                  !std::is_same_v<T, Node::Children>)
+                        read(v, levels(id), i, position);
+                },
+                n.data);
+        return n;
+    }
+
+  public:
     static Ragged encode(const Inputs &v, std::optional<bool> include_z)
     {
         int type = -1;
         bool z = false;
+        size_t count = 0;
         for (auto p : v)
             if (p) {
                 int k = get_type_id(*p);
                 if (k < 0)
                     continue;
-                z |= has_z(*p);
+                auto &g = unbox(*p);
+                auto rows = get_num_coordinates(g);
+                count += rows;
+                z |= rows && g.xyz;
                 if (type < 0)
                     type = k;
                 if (type != k) {
@@ -58,79 +106,63 @@ struct Ragged
                 }
             }
         Ragged out(type, include_z.value_or(z));
+        out.points.reserve(type == 0 ? v.size() : count);
+        if (!out.offsets.empty())
+            out.offsets.back().reserve(v.size() + 1);
         for (auto p : v) {
-            Json coords = array();
-            if (p && get_type_id(*p) >= 0) {
-                auto value = unbox(*p).value();
-                if (get_type_id(*p) == type)
-                    coords = std::move(value.at("coordinates"));
-                else if (!is_empty(*p))
-                    coords.push_back(std::move(value.at("coordinates")));
+            auto g = p ? &unbox(*p) : nullptr;
+            if (!g || std::holds_alternative<std::monostate>(g->data)) {
+                if (type == 0)
+                    out.points.emplace_back(NAN, NAN, NAN);
+                else
+                    out.finish(levels(type));
+                continue;
             }
-            out.append(levels(type), coords);
+            int k = get_type_id(*g);
+            std::visit(
+                [&](const auto &value) {
+                    out.append(value, levels(k), out.z && g->xyz);
+                },
+                g->data);
+            // A singular geometry contributes one part to its multi type.
+            if (k != type)
+                out.finish(levels(type));
         }
         return out;
     }
-    Json slice(int level, size_t i) const
+
+    // Validate all levels before allocating output. A slice of the outer
+    // offsets can refer to a subrange of the original coordinate buffers.
+    // Read only referenced rows, whether the caller supplies a native
+    // point vector or an interleaved coordinate buffer.
+    template <class Read, class Output>
+    auto decode(size_t size, Read read_point, Output output) const
     {
-        Json a = array();
-        if (!level) {
-            auto &p = points.at(i);
-            if (id == 0 && std::isnan(p.x) && std::isnan(p.y))
-                return a;
-            a.push_back(p.x);
-            a.push_back(p.y);
-            if (z && !std::isnan(p.z))
-                a.push_back(p.z);
-            return a;
-        }
-        auto &idx = offsets[level - 1];
-        for (size_t k = idx[i]; k < idx[i + 1]; ++k)
-            a.push_back(slice(level - 1, k));
-        return a;
-    }
-    std::vector<Node> decode() const
-    {
-        size_t size = points.size();
         if (offsets.size() != size_t(levels(id)))
             throw std::invalid_argument("Wrong number of offset arrays");
-        for (auto &idx : offsets) {
-            if (idx.empty() || idx.front() != 0 || idx.back() != size ||
+        for (const auto &idx : offsets) {
+            if (idx.empty() || idx.back() > size ||
                 !std::is_sorted(idx.begin(), idx.end()))
                 throw std::invalid_argument("Invalid offsets");
             size = idx.size() - 1;
         }
-        std::vector<Node> out;
-        out.reserve(size);
-        for (size_t i = 0; i < size; ++i)
-            out.push_back(create(id, slice(levels(id), i)));
-        return out;
+        return output(size, [this, size, read_point](size_t i) {
+            if (i >= size)
+                throw std::out_of_range("Ragged geometry index");
+            return geometry(i, read_point);
+        });
+    }
+    std::vector<Node> decode() const
+    {
+        return decode(
+            points.size(), [this](size_t i) { return points[i]; },
+            [](size_t size, auto get) {
+                std::vector<Node> out;
+                out.reserve(size);
+                for (size_t i = 0; i < size; ++i)
+                    out.push_back(get(i));
+                return out;
+            });
     }
 };
-template <class F> Node transform_sequences(const Node &input, F fn, bool z)
-{
-    return transform_node(input, [&](Node &n) {
-        auto apply = [&](auto &line) {
-            std::vector<Position> pts(line.begin(), line.end());
-            auto result = fn(pts, n.xyz);
-            line.assign(result.begin(), result.end());
-        };
-        if (auto p = std::get_if<Position>(&n.data)) {
-            auto pts = fn(std::vector<Position>{*p}, n.xyz);
-            if (pts.size() != 1)
-                throw std::invalid_argument(
-                    "Point must retain a single coordinate");
-            *p = pts[0];
-        } else if (auto multi = std::get_if<MultiPt>(&n.data)) {
-            for (auto &p : *multi) {
-                auto pts = fn(std::vector<Position>{p}, n.xyz);
-                if (pts.size() != 1)
-                    throw std::invalid_argument("Expected one coordinate");
-                p = pts.front();
-            }
-        } else
-            std::visit([&](auto &v) { visit_lines(v, apply); }, n.data);
-        n.xyz = z && n.xyz;
-    });
-}
 } // namespace ns

@@ -31,55 +31,8 @@ struct GeometryView
     nb::object snapshot() const;
 };
 
-struct JsonPathItem
-{
-    std::variant<std::string, size_t> value;
-};
+#include "properties.hpp"
 
-class OJson
-{
-  public:
-    enum class Root
-    {
-        Owned,
-        Properties,
-        Custom,
-        GeometryViewCustom
-    };
-
-    OJson() = default;
-    explicit OJson(Json value) : owned(std::move(value)) {}
-    OJson(nb::object owner_, Root root) : owner(std::move(owner_)), root(root)
-    {
-    }
-
-    Json copy() const;
-    OJson child(std::variant<std::string, size_t> key) const;
-    nb::object value() const;
-    nb::object call() const { return value(); }
-    std::vector<std::string> keys() const;
-    size_t size() const;
-    bool contains(const std::string &key) const;
-    OJson get(const std::string &key) const;
-    void set(std::variant<std::string, size_t> key, nb::handle value);
-    void erase(std::variant<std::string, size_t> key);
-
-  private:
-    nb::object owner;
-    Root root = Root::Owned;
-    Json owned;
-    std::vector<JsonPathItem> path;
-
-    const Json &resolved() const;
-    Json &mutable_value();
-    const Json &root_value() const;
-    bool custom_root() const
-    {
-        return root == Root::Custom || root == Root::GeometryViewCustom;
-    }
-    bool reserved(const std::string &key) const;
-    void check_custom_key(const std::string &key) const;
-};
 Json convert(nb::handle x)
 {
     if (x.is_none())
@@ -159,246 +112,6 @@ template <int K> nb::object wrap(Node n)
     throw nb::value_error("Unknown geometry");
 }
 
-namespace
-{
-Node &geometry_view_node(nb::handle owner)
-{
-    return nb::cast<GeometryView &>(owner).node();
-}
-
-const Node &custom_node(nb::handle owner, OJson::Root root)
-{
-    if (root == OJson::Root::GeometryViewCustom)
-        return geometry_view_node(owner);
-    return nb::cast<const GeoJSON &>(owner).node;
-}
-
-Json filtered_custom_properties(const Node &node)
-{
-    Json out;
-    if (!node.fields.is_null())
-        for (auto &item : node.fields.object_range())
-            if (!node.reserved(item.key()))
-                out[item.key()] = item.value();
-    return out;
-}
-
-nb::object custom_property(const Node &node, const std::string &key)
-{
-    if (node.reserved(key))
-        throw nb::key_error(key.c_str());
-    if (node.fields.is_null() || !node.fields.contains(key))
-        return nb::none();
-    return python(node.fields.at(key));
-}
-
-nb::list custom_properties_list(const Node &node, nb::handle keys)
-{
-    nb::list out;
-    for (auto key : nb::borrow<nb::iterable>(keys))
-        out.append(custom_property(node, nb::cast<std::string>(key)));
-    return out;
-}
-
-void set_custom_property(Node &node, const std::string &key, nb::handle value)
-{
-    if (node.reserved(key))
-        throw nb::key_error(key.c_str());
-    if (value.is_none()) {
-        if (!node.fields.is_null())
-            node.fields.erase(key);
-        return;
-    }
-    if (node.fields.is_null())
-        throw nb::value_error("Invalid null GeoJSON");
-    node.fields[key] = convert(value);
-}
-
-void check_custom_properties(const Node &node, const Json &props)
-{
-    if (!props.is_object())
-        return;
-    for (auto &item : props.object_range())
-        if (node.reserved(item.key()))
-            throw nb::value_error("Reserved GeoJSON key");
-}
-} // namespace
-
-const Json &OJson::root_value() const
-{
-    switch (root) {
-    case Root::Owned:
-        return owned;
-    case Root::Properties:
-        return nb::cast<const Feature &>(owner).properties();
-    case Root::Custom:
-    case Root::GeometryViewCustom:
-        return custom_node(owner, root).fields;
-    }
-    throw nb::value_error("Invalid ojson root");
-}
-
-const Json &OJson::resolved() const
-{
-    const Json *current = &root_value();
-    for (size_t i = 0; i < path.size(); ++i) {
-        auto &item = path[i].value;
-        if (auto key = std::get_if<std::string>(&item)) {
-            if (custom_root() && i == 0)
-                check_custom_key(*key);
-            if (!current->is_object() || !current->contains(*key))
-                throw nb::key_error(key->c_str());
-            current = &current->at(*key);
-        } else {
-            auto index = std::get<size_t>(item);
-            if (!current->is_array() || index >= current->size())
-                throw nb::index_error();
-            current = &current->at(index);
-        }
-    }
-    return *current;
-}
-
-Json &OJson::mutable_value()
-{
-    Json *current = &const_cast<Json &>(root_value());
-    for (size_t i = 0; i < path.size(); ++i) {
-        auto &item = path[i].value;
-        if (auto key = std::get_if<std::string>(&item)) {
-            if (custom_root() && i == 0)
-                check_custom_key(*key);
-            if (!current->is_object() || !current->contains(*key))
-                throw nb::key_error(key->c_str());
-            current = &current->at(*key);
-        } else {
-            auto index = std::get<size_t>(item);
-            if (!current->is_array() || index >= current->size())
-                throw nb::index_error();
-            current = &current->at(index);
-        }
-    }
-    return *current;
-}
-
-bool OJson::reserved(const std::string &key) const
-{
-    return custom_node(owner, root).reserved(key);
-}
-
-void OJson::check_custom_key(const std::string &key) const
-{
-    if (custom_root() && reserved(key))
-        throw nb::key_error(key.c_str());
-}
-
-Json OJson::copy() const
-{
-    if (custom_root() && path.empty())
-        return filtered_custom_properties(custom_node(owner, root));
-    return resolved();
-}
-
-OJson OJson::child(std::variant<std::string, size_t> key) const
-{
-    if (auto *name = std::get_if<std::string>(&key)) {
-        if (custom_root() && path.empty())
-            check_custom_key(*name);
-        if (path.empty() && custom_root() &&
-            (!root_value().is_object() || !root_value().contains(*name)))
-            throw nb::key_error(name->c_str());
-    }
-    OJson out = *this;
-    out.path.push_back({std::move(key)});
-    out.resolved();
-    return out;
-}
-
-nb::object OJson::value() const { return python(copy()); }
-
-std::vector<std::string> OJson::keys() const
-{
-    const auto &j = resolved();
-    std::vector<std::string> out;
-    if (!j.is_object())
-        return out;
-    for (auto &item : j.object_range()) {
-        if (custom_root() && path.empty() && reserved(item.key()))
-            continue;
-        out.emplace_back(item.key());
-    }
-    return out;
-}
-
-size_t OJson::size() const
-{
-    if (custom_root() && path.empty()) {
-        size_t n = 0;
-        if (!root_value().is_object())
-            return 0;
-        for (auto &item : root_value().object_range())
-            if (!reserved(item.key()))
-                ++n;
-        return n;
-    }
-    return resolved().is_array() || resolved().is_object() ? resolved().size()
-                                                           : 0;
-}
-
-bool OJson::contains(const std::string &key) const
-{
-    if (custom_root() && path.empty())
-        check_custom_key(key);
-    const auto &j = resolved();
-    return j.is_object() && j.contains(key);
-}
-
-OJson OJson::get(const std::string &key) const { return child(key); }
-
-void OJson::set(std::variant<std::string, size_t> key, nb::handle value)
-{
-    if (auto *name = std::get_if<std::string>(&key)) {
-        if (custom_root() && path.empty())
-            check_custom_key(*name);
-        if (custom_root() && path.empty() && root_value().is_null())
-            throw nb::value_error("Invalid null GeoJSON");
-    }
-    Json &parent = mutable_value();
-    Json converted = convert(value);
-    if (auto *name = std::get_if<std::string>(&key)) {
-        if (!parent.is_object()) {
-            if (parent.is_null())
-                parent = Json();
-            else
-                throw nb::type_error("Expected an object");
-        }
-        parent[*name] = std::move(converted);
-    } else {
-        auto index = std::get<size_t>(key);
-        if (!parent.is_array() || index >= parent.size())
-            throw nb::index_error();
-        parent[index] = std::move(converted);
-    }
-}
-
-void OJson::erase(std::variant<std::string, size_t> key)
-{
-    if (auto *name = std::get_if<std::string>(&key)) {
-        if (custom_root() && path.empty())
-            check_custom_key(*name);
-    }
-    Json &parent = mutable_value();
-    if (auto *name = std::get_if<std::string>(&key)) {
-        if (!parent.is_object() || !parent.contains(*name))
-            throw nb::key_error(name->c_str());
-        parent.erase(*name);
-    } else {
-        auto index = std::get<size_t>(key);
-        if (!parent.is_array() || index >= parent.size())
-            throw nb::index_error();
-        parent.erase(parent.array_range().begin() + index);
-    }
-}
-
 nb::object GeometryView::snapshot() const
 {
     return wrap(mapbox::geojson::snapshot(node()));
@@ -410,7 +123,9 @@ nb::bytes binary(const std::string &s) { return nb::bytes(s.data(), s.size()); }
 #include "coordinate_transforms.hpp"
 #include "coverage.hpp"
 #include "io.hpp"
+#include "predicates.hpp"
 #include "ragged.hpp"
+#include "transform.hpp"
 #include "tree.hpp"
 constexpr auto ref = nb::rv_policy::reference_internal;
 template <int K> void bind_type(nb::module_ &m)
@@ -440,57 +155,12 @@ template <int K> void bind_type(nb::module_ &m)
             return nb::cast(
                 GeometryView(nb::cast(&s, nb::rv_policy::reference)));
         });
-        for (auto k : {"properties", "id"})
-            c.def(k, [k](T &s) {
-                return s.node.fields.contains(k) ? python(s.node.fields.at(k))
-                                                 : nb::none();
-            });
-        auto property = [](T &s, const std::string &key) -> nb::object {
-            const auto &props = s.node.fields.at("properties");
-            if (!props.is_object() || !props.contains(key))
-                return nb::none();
-            return python(props.at(key));
-        };
-        c.def("properties", property);
-        c.def("properties", [&property](T &s, nb::list keys) {
-            nb::list out;
-            for (auto key : keys)
-                out.append(property(s, nb::cast<std::string>(key)));
-            return out;
+        binding::bind_properties(c);
+        c.def("id", [](T &s) {
+            return s.node.fields.contains("id") ? python(s.node.fields.at("id"))
+                                                : nb::none();
         });
-        c.def("properties", [&property](T &s, nb::tuple keys) {
-            nb::list out;
-            for (auto key : keys)
-                out.append(property(s, nb::cast<std::string>(key)));
-            return out;
-        });
-        c.def(
-            "properties",
-            [](T &s, const std::string &key, nb::handle value) -> T & {
-                auto &props = s.node.fields["properties"];
-                if (value.is_none()) {
-                    if (props.is_object())
-                        props.erase(key);
-                } else {
-                    if (!props.is_object())
-                        props = Json();
-                    props[key] = convert(value);
-                }
-                return s;
-            },
-            "key"_a, "value"_a.none(), ref);
-        c.def("_properties_", [](T &s) {
-            return OJson(nb::cast(&s, nb::rv_policy::reference),
-                         OJson::Root::Properties);
-        });
-        c.def(
-            "_properties_",
-            [](T &s, nb::object value) -> T & {
-                s.properties(convert(value));
-                return s;
-            },
-            "value"_a, ref);
-        for (auto k : {"properties", "geometry", "id"})
+        for (auto k : {"geometry", "id"})
             c.def(
                 k,
                 [k](T &s, nb::object v) -> T & {
@@ -610,11 +280,9 @@ template <int K> void bind_type(nb::module_ &m)
     if constexpr (K < 11)
         bind_type<K + 1>(m);
 }
-using DoubleArray = nb::ndarray<nb::numpy, const double, nb::c_contig>;
 GeoJSON &affine(GeoJSON &s, nb::object matrix)
 {
-    auto data = batch::numpy().attr("ascontiguousarray")(matrix, "float64");
-    auto a = nb::cast<DoubleArray>(data);
+    auto a = binding::aligned_doubles(matrix);
     if (a.ndim() != 2 || a.shape(0) != 4 || a.shape(1) != 4)
         throw nb::value_error("Expected a 4x4 affine matrix");
     return s.affine(
@@ -626,8 +294,7 @@ GeoJSON &transform_pointwise(GeoJSON &s, nb::callable fn)
     auto asarray = batch::numpy().attr("asarray");
     return s.transform([&](const Eigen::Vector3d &p) -> Eigen::Vector3d {
         auto pt = asarray(nb::make_tuple(p.x(), p.y(), p.z()), "float64");
-        auto result = asarray(fn(pt), "float64", "order"_a = "C");
-        auto a = nb::cast<DoubleArray>(result);
+        auto a = binding::aligned_doubles(fn(pt));
         if (a.ndim() != 1 || a.shape(0) != 3)
             throw nb::value_error("Expected a vector of length 3");
         return Eigen::Map<const Eigen::Vector3d>(a.data());
@@ -640,77 +307,7 @@ nb::module_ bind_extras(nb::module_ &parent);
 NB_MODULE(_core, m)
 {
     auto extras = bind_extras(m);
-    nb::class_<OJson> ojson(m, "ojson");
-    ojson
-        .def(
-            "__init__",
-            [](OJson *self, nb::object value) {
-                new (self) OJson(convert(value));
-            },
-            "value"_a = nb::none())
-        .def("__call__", &OJson::call)
-        .def("value", &OJson::value)
-        .def("copy", [](const OJson &self) { return OJson(self.copy()); })
-        .def("keys", &OJson::keys)
-        .def("__len__", &OJson::size)
-        .def("__contains__", &OJson::contains)
-        .def(
-            "get",
-            [](const OJson &self, const std::string &key,
-               nb::object default_value) -> nb::object {
-                if (!self.contains(key))
-                    return default_value;
-                return nb::cast(self.get(key));
-            },
-            "key"_a, "default"_a = nb::none())
-        .def("__getitem__",
-             [](const OJson &self, const std::string &key) {
-                 return self.child(key);
-             })
-        .def("__getitem__",
-             [](const OJson &self, int index) {
-                 const auto &j = self.copy();
-                 if (!j.is_array())
-                     throw nb::type_error("Expected an array");
-                 auto i = index < 0 ? int64_t(j.size()) + index : index;
-                 if (i < 0 || size_t(i) >= j.size())
-                     throw nb::index_error();
-                 return self.child(size_t(i));
-             })
-        .def(
-            "__setitem__",
-            [](OJson &self, const std::string &key, nb::handle value) {
-                self.set(key, value);
-            },
-            "key"_a, "value"_a.none())
-        .def(
-            "__setitem__",
-            [](OJson &self, int index, nb::handle value) {
-                const auto &j = self.copy();
-                if (!j.is_array())
-                    throw nb::type_error("Expected an array");
-                auto i = index < 0 ? int64_t(j.size()) + index : index;
-                if (i < 0 || size_t(i) >= j.size())
-                    throw nb::index_error();
-                self.set(size_t(i), value);
-            },
-            "index"_a, "value"_a.none())
-        .def("__delitem__",
-             [](OJson &self, const std::string &key) { self.erase(key); })
-        .def("__delitem__",
-             [](OJson &self, int index) {
-                 const auto &j = self.copy();
-                 if (!j.is_array())
-                     throw nb::type_error("Expected an array");
-                 auto i = index < 0 ? int64_t(j.size()) + index : index;
-                 if (i < 0 || size_t(i) >= j.size())
-                     throw nb::index_error();
-                 self.erase(size_t(i));
-             })
-        .def("__repr__", [](const OJson &self) {
-            return std::string("ojson(") +
-                   nb::cast<std::string>(nb::repr(self.value())) + ")";
-        });
+    binding::bind_ojson(m);
 
     nb::class_<GeometryView> geometry_view(m, "GeometryView");
     geometry_view
@@ -775,60 +372,6 @@ NB_MODULE(_core, m)
                 return nb::cast(false);
             },
             nb::is_operator())
-        .def("custom_properties",
-             [](const GeometryView &self) {
-                 return python(filtered_custom_properties(self.node()));
-             })
-        .def(
-            "custom_properties",
-            [](const GeometryView &self, const std::string &key) -> nb::object {
-                return custom_property(self.node(), key);
-            })
-        .def("custom_properties",
-             [](const GeometryView &self, nb::list keys) {
-                 return custom_properties_list(self.node(), keys);
-             })
-        .def("custom_properties",
-             [](const GeometryView &self, nb::tuple keys) {
-                 return custom_properties_list(self.node(), keys);
-             })
-        .def(
-            "custom_properties",
-            [](GeometryView &self, const std::string &key,
-               nb::handle value) -> GeometryView & {
-                set_custom_property(self.node(), key, value);
-                return self;
-            },
-            "key"_a, "value"_a.none(), ref)
-        .def(
-            "custom_properties",
-            [](GeometryView &self, nb::dict value) -> GeometryView & {
-                GeoJSON copy;
-                copy.node = self.node();
-                auto props = convert(value);
-                check_custom_properties(self.node(), props);
-                copy.custom_properties(props);
-                self.node().fields = std::move(copy.node.fields);
-                return self;
-            },
-            "value"_a, ref)
-        .def("_custom_properties_",
-             [](const GeometryView &self) {
-                 return OJson(nb::cast(&self, nb::rv_policy::reference),
-                              OJson::Root::GeometryViewCustom);
-             })
-        .def(
-            "_custom_properties_",
-            [](GeometryView &self, nb::object value) -> GeometryView & {
-                GeoJSON copy;
-                copy.node = self.node();
-                auto props = convert(value);
-                check_custom_properties(self.node(), props);
-                copy.custom_properties(props);
-                self.node().fields = std::move(copy.node.fields);
-                return self;
-            },
-            "value"_a, ref)
         .def("set_coordinates",
              [](const GeometryView &) -> void {
                  throw nb::value_error("GeometryView is read-only");
@@ -890,71 +433,25 @@ NB_MODULE(_core, m)
              })
         .def_prop_ro("__geo_interface__",
                      [](GeoJSON &s) { return python(s.node.value()); })
-        .def("custom_properties",
-             [](GeoJSON &s) { return python(s.custom_properties()); })
-        .def("custom_properties",
-             [](GeoJSON &s, const std::string &key) -> nb::object {
-                 return custom_property(s.node, key);
-             })
-        .def("custom_properties",
-             [](GeoJSON &s, nb::list keys) {
-                 return custom_properties_list(s.node, keys);
-             })
-        .def("custom_properties",
-             [](GeoJSON &s, nb::tuple keys) {
-                 return custom_properties_list(s.node, keys);
-             })
-        .def(
-            "custom_properties",
-            [](GeoJSON &s, const std::string &key,
-               nb::handle value) -> GeoJSON & {
-                set_custom_property(s.node, key, value);
-                return s;
-            },
-            "key"_a, "value"_a.none(), ref)
-        .def(
-            "custom_properties",
-            [](GeoJSON &s, nb::dict props) -> GeoJSON & {
-                auto value = convert(props);
-                check_custom_properties(s.node, value);
-                return s.custom_properties(value);
-            },
-            "value"_a, ref)
-        .def("_custom_properties_",
-             [](GeoJSON &s) {
-                 return OJson(nb::cast(&s, nb::rv_policy::reference),
-                              OJson::Root::Custom);
-             })
-        .def(
-            "_custom_properties_",
-            [](GeoJSON &s, nb::object props) -> GeoJSON & {
-                auto value = convert(props);
-                check_custom_properties(s.node, value);
-                return s.custom_properties(value);
-            },
-            "value"_a, ref)
         .def("affine", affine, "T"_a, ref)
         .def("transform", transform_pointwise, "fn"_a, ref)
         .def("transform", affine, "T"_a, ref)
         .def(
             "set_coordinates",
             [](GeoJSON &s, nb::object coords) -> GeoJSON & {
-                auto data =
-                    batch::numpy().attr("ascontiguousarray")(coords, "float64");
-                auto a = nb::cast<DoubleArray>(data);
+                auto a = binding::aligned_doubles(coords);
                 if (a.ndim() != 2)
                     throw nb::value_error("Expected an N x 2 or N x 3 array");
                 return s.set_coordinates(a.data(), a.shape(0), a.shape(1));
             },
             "coordinates"_a, ref)
-        .def("as_numpy", [](GeoJSON &s) {
-            auto p = new std::vector<double>(s.as_numpy());
-            nb::capsule owner(p, [](void *v) noexcept {
-                delete static_cast<std::vector<double> *>(v);
-            });
-            return nb::ndarray<nb::numpy, const double>(
-                p->data(), {p->size() / 3, size_t(3)}, owner);
-        });
+        .def("as_numpy",
+             [](const GeoJSON &s) { return binding::snapshot_array(s.node); });
+    geometry_view.def("as_numpy", [](const GeometryView &s) {
+        return binding::snapshot_array(s.node());
+    });
+    binding::bind_properties(geometry_view);
+    binding::bind_properties(base);
     nb::class_<Geometry, GeoJSON>(m, "Geometry").def(nb::init<>());
     nb::implicitly_convertible<GeometryView, GeoJSON>();
     bind_type<2>(m);
@@ -963,6 +460,7 @@ NB_MODULE(_core, m)
     binding::bind_collections(m);
     binding::bind_coverage(m, base);
     binding::bind_ragged(m);
+    binding::bind_transform(m);
     binding::bind_tree(m);
     base.def_prop_ro("coords", [](const GeoJSON &g) {
         auto &n = unbox(g.node);
@@ -1222,29 +720,30 @@ NB_MODULE(_core, m)
     batch::unary(m, "reverse", ns::reverse);
     batch::unary(m, "force_2d", ns::force_2d);
     batch::unary(m, "extract_unique_points", ns::extract_unique_points);
-    property("area", ns::area);
-    property("length", ns::length);
-    property("bounds", ns::bounds);
+    property("area", batch::getter<ns::area>);
+    property("length", batch::getter<ns::length>);
+    property("bounds", batch::getter<ns::bounds>);
     property("centroid", ns::centroid);
     property("convex_hull", ns::convex_hull);
     property("envelope", ns::envelope);
-    property("is_empty", ns::is_empty);
+    property("is_empty", batch::getter<ns::is_empty>);
     property("is_valid", ns::is_valid);
     binary_op("distance", ns::distance);
-    auto intersects = [](const Node &a, const Node &b) {
-        return ns::intersects(a, b);
+    using batch::Boundary;
+    using batch::PointSide;
+    auto point_predicate = [&](const char *name, auto fn, Boundary boundary,
+                               PointSide point = PointSide::Right) {
+        binary_methods(name, fn);
+        m.def(name, batch::PointPredicate{fn, boundary, point}, "a"_a.none(),
+              "b"_a.none());
     };
-    binary_methods("intersects", intersects);
-    batch::point_predicate_fn(m, "intersects", intersects, true);
+    point_predicate("intersects", ns::intersects, Boundary::Include);
     binary_op("disjoint", ns::disjoint);
-    auto contains = [](const Node &a, const Node &b) {
-        return ns::contains(a, b);
-    };
-    binary_methods("contains", contains);
-    batch::point_predicate_fn(m, "contains", contains, false);
-    binary_op("within", ns::within);
-    binary_op("covers", ns::covers);
-    binary_op("covered_by", ns::covered_by);
+    point_predicate("contains", ns::contains, Boundary::Exclude);
+    point_predicate("within", ns::within, Boundary::Exclude, PointSide::Left);
+    point_predicate("covers", ns::covers, Boundary::Include);
+    point_predicate("covered_by", ns::covered_by, Boundary::Include,
+                    PointSide::Left);
     binary_op("equals", ns::equals);
     binary_op("intersection", ns::intersection);
     binary_op("union", ns::union_);
@@ -1468,55 +967,7 @@ NB_MODULE(_core, m)
         base.def(k, [](const GeoJSON &g) {
             return wrap(ns::point_on_surface(g.node));
         });
-    for (bool inclusive : {false, true})
-        m.def(
-            inclusive ? "intersects_xy" : "contains_xy",
-            [inclusive](const GeoJSON &g, nb::object x,
-                        nb::object y) -> nb::object {
-                auto q = polygon_query(g.node);
-                auto test = [&](double a, double b) {
-                    if (q)
-                        return q->test(a, b, inclusive);
-                    if (!std::isfinite(a) || !std::isfinite(b))
-                        return false;
-                    auto pt = ns::make_node(Position{a, b});
-                    return inclusive ? ns::intersects(g.node, pt)
-                                     : ns::contains(g.node, pt);
-                };
-                double a, b;
-                if (!y.is_none() && nb::try_cast(x, a) && nb::try_cast(y, b))
-                    return nb::cast(test(a, b));
-                auto np = batch::numpy();
-                nb::object xs, ys;
-                if (y.is_none()) {
-                    auto pts = np.attr("asarray")(x, "float64");
-                    if (nb::cast<int>(pts.attr("ndim")) < 1 ||
-                        nb::cast<int>(
-                            pts.attr("shape").attr("__getitem__")(-1)) != 2)
-                        throw nb::value_error("Expected (..., 2) coordinates");
-                    xs = pts[nb::make_tuple(nb::ellipsis(), 0)];
-                    ys = pts[nb::make_tuple(nb::ellipsis(), 1)];
-                } else {
-                    auto pair = np.attr("broadcast_arrays")(x, y);
-                    xs = pair[0];
-                    ys = pair[1];
-                }
-                using Values =
-                    nb::ndarray<nb::numpy, const double, nb::c_contig>;
-                auto xx = nb::cast<Values>(
-                    np.attr("ascontiguousarray")(xs, "float64"));
-                auto yy = nb::cast<Values>(
-                    np.attr("ascontiguousarray")(ys, "float64"));
-                if (nb::cast<int>(xs.attr("ndim")) == 0)
-                    return nb::cast(test(xx.data()[0], yy.data()[0]));
-                auto result = np.attr("empty")(xs.attr("shape"), "bool");
-                auto dst = nb::cast<nb::ndarray<nb::numpy, bool, nb::c_contig>>(
-                    result);
-                for (size_t k = 0; k < dst.size(); ++k)
-                    dst.data()[k] = test(xx.data()[k], yy.data()[k]);
-                return result;
-            },
-            "geom"_a, "x"_a, "y"_a = nb::none());
+    binding::bind_xy_predicates(m);
     nb::class_<Encoder>(m, "Encoder")
         .def(nb::init<uint32_t, bool, std::optional<int>>(), nb::kw_only(),
              "max_precision"_a = 1000000, "only_xy"_a = false,

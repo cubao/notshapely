@@ -243,9 +243,13 @@ class LineBlocks
         return boxes.visit(
             window, [&](size_t i, const Box &) { return fn(i * block_size); });
     }
+    template <class F> void nearest(const Box &box, F fn) const
+    {
+        boxes.nearest(box, [&](size_t i) { return fn(i * block_size); });
+    }
     template <class F> void nearest(const P &p, F fn) const
     {
-        boxes.nearest({p, p}, [&](size_t i) { return fn(i * block_size); });
+        nearest(Box{p, p}, fn);
     }
 };
 } // namespace planar

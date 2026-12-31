@@ -16,6 +16,8 @@ export interface HullOptions {
 }
 
 export class Geometry {
+  constructor(value: GeometryInput);
+  delete(): void;
   protected _core: unknown;
   static fromJSON(value: string | object): Geometry;
   static fromWKT(value: string): Geometry;
@@ -96,7 +98,7 @@ export class Geometry {
   readonly coordinates: unknown; readonly coords: unknown; asArray(): number[]; as_numpy(): Float64Array; toString(): string;
 }
 
-export class Point extends Geometry { constructor(x?: number | Coordinate, y?: number, z?: number); }
+export class Point extends Geometry { constructor(point: Point); constructor(x?: number | Coordinate, y?: number, z?: number); }
 export class MultiPoint extends Geometry { constructor(values?: Coordinate[]); }
 export class LineString extends Geometry { constructor(values?: Coordinate[]); }
 export class LinearRing extends Geometry { constructor(values?: Coordinate[]); }
@@ -108,6 +110,7 @@ export class Feature extends Geometry { constructor(geometry?: Geometry | null, 
 export class FeatureCollection extends Geometry { constructor(features?: Feature[]); }
 
 export class Flatbush {
+  delete(): void;
   constructor(numItems: number, nodeSize?: number); static load(boxes: Bounds[], nodeSize?: number): Flatbush;
   static fromBytes(data: Uint8Array, byteOffset?: number): Flatbush;
   readonly size: number; readonly numItems: number; readonly nodeSize: number; readonly finished: boolean;
@@ -121,6 +124,7 @@ export interface STRtreeQueryOptions {
   maxDistance?: number; returnDistance?: boolean; exclusive?: boolean; allMatches?: boolean;
 }
 export class STRtree {
+  delete(): void;
   constructor(values: Geometry[], nodeCapacity?: number);
   readonly size: number; readonly geometries: Geometry[];
   query(geometry: Geometry, predicate?: string, distance?: number): number[];
@@ -128,6 +132,7 @@ export class STRtree {
   queryNearest(geometry: Geometry, options?: STRtreeQueryOptions): number[] | { ids: number[]; distances: number[] };
 }
 export class RBush {
+  delete(): void;
   constructor(maxEntries?: number); readonly size: number; readonly maxEntries: number;
   insert(bbox: Bounds): number; load(boxes: Bounds[]): number[]; remove(id: number): boolean; clear(): void;
   search(bbox: Bounds): number[]; collides(bbox: Bounds): boolean;

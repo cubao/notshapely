@@ -19,32 +19,74 @@ inline size_t count_coordinates(const Inputs &inputs)
 {
     size_t count = 0;
     for (auto p : inputs)
-        if (p)
-            count += get_num_coordinates(*p);
+        if (p) {
+            auto rows = get_num_coordinates(*p);
+            if (rows > SIZE_MAX - count)
+                throw std::length_error("Too many coordinates");
+            count += rows;
+        }
     return count;
+}
+// The source provides borrowed nodes in input order. They must remain
+// valid until the row is complete. No dense array of pointers is needed.
+template <class F> inline Node reduce(size_t count, SetOp op, F at)
+{
+    // Reuse prepared projections without retaining a new cache on every
+    // source geometry. Both projections live through the current overlay.
+    op::Shape first, second;
+    auto project = [](const Node &v, op::Shape &scratch) -> op::OverlayInput {
+        if (v.cache && v.cache->geom)
+            return {v, *v.cache->geom};
+        scratch.clear();
+        mapbox::geojson::planar::append(scratch, v);
+        return {v, scratch};
+    };
+    auto combine = [&](const Node &a, const Node &b) {
+        auto x = project(a, first);
+        auto y = &a == &b ? x : project(b, second);
+        return overlay_projected(x, y, op);
+    };
+
+    // Keep one completed subtree per set bit in the number of pairs.
+    // Combining equal-sized neighbors preserves the original pairwise
+    // evaluation order without copying every input into a temporary node.
+    std::vector<Node> stack;
+    const Node *left = nullptr;
+    size_t pairs = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto p = at(i);
+        if (!p)
+            continue;
+        if (!left) {
+            left = &unbox(*p);
+            continue;
+        }
+        auto value = combine(*left, unbox(*p));
+        left = nullptr;
+        for (size_t n = ++pairs; (n & 1) == 0; n >>= 1) {
+            value = combine(stack.back(), value);
+            stack.pop_back();
+        }
+        stack.push_back(std::move(value));
+    }
+    if (stack.empty())
+        return left ? *left : op::collection();
+
+    // An odd final input belongs to the smallest remaining subtree.
+    // Fold right to left so rounding and vertex order stay reproducible.
+    auto result = std::move(stack.back());
+    stack.pop_back();
+    if (left)
+        result = combine(result, *left);
+    while (!stack.empty()) {
+        result = combine(stack.back(), result);
+        stack.pop_back();
+    }
+    return result;
 }
 inline Node reduce(const Inputs &inputs, SetOp op)
 {
-    std::vector<Node> v;
-    for (auto p : inputs)
-        if (p)
-            v.push_back(unbox(*p));
-    if (v.empty())
-        return op::collection();
-    while (v.size() > 1) {
-        size_t next = 0;
-        for (size_t i = 0; i < v.size(); i += 2) {
-            if (i + 1 < v.size())
-                v[next++] = overlay(v[i], v[i + 1], op);
-            else {
-                if (next != i)
-                    v[next] = std::move(v[i]);
-                ++next;
-            }
-        }
-        v.erase(v.begin() + next, v.end());
-    }
-    return std::move(v.front());
+    return reduce(inputs.size(), op, [&](size_t i) { return inputs[i]; });
 }
 inline Node union_all(const Inputs &v) { return reduce(v, SetOp::unite); }
 inline Node intersection_all(const Inputs &v)
@@ -113,6 +155,27 @@ inline std::vector<Node> components(const Node &input, int mode, bool include_z)
         });
     }
     return out;
+}
+// NumPy pads XY rows with NaN in the Z column. Mapbox stores one dimension
+// per leaf, so only a supplied height promotes a nonempty leaf to XYZ.
+inline Position read_position(Position p, bool z, bool &has_z)
+{
+    if (z && !std::isnan(p.z))
+        has_z = true;
+    else
+        p.z = 0;
+    return p;
+}
+// A reconstructed ring can omit the closing row. Compare XY only, since
+// the heights at the two ends need not match.
+inline void finish_ring(Ring &ring)
+{
+    if (ring.empty())
+        return;
+    if (!same_xy(ring.front(), ring.back()))
+        ring.push_back(ring.front());
+    if (ring.size() < 4 || !same_xy(ring.front(), ring.back()))
+        throw std::invalid_argument("Invalid polygon ring");
 }
 // Read a contiguous XY or XYZ array into owned Mapbox storage. Closing
 // rings compares all ordinates, as in the JSON constructors below.

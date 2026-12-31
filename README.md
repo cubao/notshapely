@@ -2,7 +2,7 @@
 
 A Python library for planar geometry with a Shapely-style API.
 
-[Get started](src/notshapely/tutorial.md) · [Shapely compatibility](docs/compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Dependencies](docs/dependencies.md)
+[Get started](src/notshapely/tutorial.md) · [Shapely compatibility](docs/compatibility.md) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Dependencies](docs/dependencies.md)
 
 ## Install
 
@@ -13,6 +13,10 @@ python3 -m pip install notshapely
 ```
 
 The [tutorial and migration guide](src/notshapely/tutorial.md) covers Shapely and pybind11-geobuf. Run `python3 -m notshapely` to read the installed version in your terminal, or save the Markdown for offline use.
+
+```sh
+python3 -m notshapely > tutorial.md
+```
 
 ### JavaScript and WebAssembly
 
@@ -27,17 +31,19 @@ import create, { Point, Feature } from "@cubao/notshapely";
 
 const ns = await create();
 const region = ns.box(0, 0, 3, 4);
-console.log(region.area); // 12
-console.log(region.contains(new Point(1, 2)));
-const feature = new Feature(new Point(1, 2), { name: "origin" });
-feature.geometry.setCoordinates([2, 3], 2);
+const site = new Point(1, 2);
+const feature = new Feature(site, { name: "origin" });
+const view = feature.geometry;
+try {
+  console.log(region.area); // 12
+  console.log(region.contains(site)); // true
+  view.setCoordinates([2, 3], 2);
+} finally {
+  for (const handle of [view, feature, site, region]) handle.delete();
+}
 ```
 
-Constructors, measurements, predicates, overlay and editing operations, geometry collections and features, WKT/WKB/GeoJSON/MessagePack/Geobuf/Polyline I/O, STRtree, Flatbush/RBush, hull helpers and coordinate transforms are exposed from the same core. Binary encoders return `Uint8Array`. Run `make npm-test` for the local WASM regression and `node benchmarks/wasm/geometry.mjs` for the optional Turf comparison.
-
-```sh
-python3 -m notshapely > tutorial.md
-```
+Binary encoders return independent `Uint8Array` values. See the [npm guide](npm/README.md) for multiple WASM instances, handle lifetimes, collection edits and typed arrays. Run `make npm-test` for the local regression suite and `make npm-benchmark` for the optional Turf comparison.
 
 ## From coordinates to geometries and features
 
@@ -156,7 +162,7 @@ assert index.query([0, 0], [2, 3]) == {0}
 
 Most getters take no arguments, and setters return the object for chaining. `feature.properties(key)` reads one property, while `feature.properties([key1, key2])` returns values in the requested order. Use `feature.properties(key, value)` to set a property, and pass `None` to delete it. Missing keys return `None`. `properties()` and `custom_properties()` return Python snapshots. `feature.geometry()` returns a live `GeometryView`, so its custom properties update the feature. The view is read-only for coordinates, `set_coordinates`, `transform` and `affine`.
 
-The lower-level `_properties_()` and `_custom_properties_()` methods return live `ojson` references. `ojson[key]` keeps the C++ JSON value and `ojson[key]()` or `ojson[key].value()` converts it to Python. Custom views filter reserved GeoJSON members, and reading or writing a reserved member raises `KeyError`. `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z values with zero and flattens components in order.
+The lower-level `_properties_()` and `_custom_properties_()` methods return [live `ojson` references](src/notshapely/tutorial.md#working-with-features). Nested handles follow the same key or index path after a replacement. Assigning `None` through a handle stores JSON null. Use `del` to remove a key. `ojson[key]` keeps the C++ JSON value and `ojson[key]()` or `ojson[key].value()` converts it to Python. Custom views filter reserved GeoJSON members, and reading or writing a reserved member raises `KeyError`. `as_numpy()` returns a read-only N×3 float64 snapshot. It fills missing Z values with zero and flattens components in order.
 
 `ojson.get(key, default=None)` follows the same C++ value-handle rule for an existing key and returns the supplied default for a missing key. `ojson.copy()` and `.copy()` on geometries, features and feature collections return independent value copies. `GeometryView.copy()` materializes an independent geometry.
 
@@ -179,7 +185,7 @@ for dx in (1, 2, 3):
     data = fc.to_geobuf(precision=3, only_xy=True)
 ```
 
-- `obj.set_coordinates(a)` writes finite N×2 or N×3 coordinates in snapshot order. The column count selects XY or XYZ. Match the original row count and keep the closing vertex of each ring equal to its first vertex. The module function `ns.set_coordinates(obj, a)` returns a copy for a single geometry and ignores the third column for ordinary 2D geometries, following Shapely.
+- `obj.set_coordinates(a)` writes finite N×2 or N×3 coordinates in snapshot order. The column count selects XY or XYZ. Match the original row count. The first and last XY coordinates of each closed ring must still match. A failed shape, finiteness or closure check leaves the object unchanged. The module function `ns.set_coordinates(obj, a)` returns a copy for a single geometry and ignores the third column for ordinary 2D geometries, following Shapely.
 - `obj.affine(T)` and `obj.transform(T)` left-multiply each homogeneous column vector by a 4×4 matrix. Its last row must be `[0, 0, 0, 1]`. Repeated calls accumulate transformations.
 - `obj.transform(lambda pt: pt + [1, 2, 3])` passes each point as a NumPy array of shape `(3,)` and expects a three-component result. Both forms treat missing Z as zero and promote XY to XYZ if they produce a nonzero Z. The top-level `ns.transform` takes an array callback.
 - `obj.custom_properties()` returns a copy of the current object's foreign members. Pass a dictionary to replace them, or pass a key, a key sequence, or a key and value to read, set, or delete members. A Feature stores `properties()` and `id()` separately. JSON, MessagePack and Geobuf preserve foreign members. Coordinate changes leave user-supplied `bbox` values untouched. Use `from_json` to read a full feature. The top-level `ns.from_geojson` extracts its geometry.
@@ -203,13 +209,13 @@ assert index.decode_feature_of_id("7").id() == 7
 
 The standalone `ns.Encoder(max_precision=10**6)` takes a decimal scale factor and accepts a geometry, feature, collection or dictionary. Compare decoded values when exchanging data with pybind11-geobuf. Property order and encoded bytes can differ.
 
-`GeobufIndex.indexing_bytes(data)` and `indexing(data)` both return bytes. For spatial queries alone use `init(idx)`. For random access use `init(idx, data)`, which also stores a copy of the data in C++. Use `mmap_init` for files.
+`GeobufIndex.indexing_bytes(data)` and `indexing(data)` both return bytes. For spatial queries alone use `init(idx)`. For random access use `init(idx, data)`, which also stores a copy of the data in C++. File builds map the input and decode one feature at a time. Use `mmap_init(index_path, data_path)` to query and decode from files. If a load fails, the previous index and data remain usable.
 
 Existing Geobuf `.idx` files still open with their matching `.pbf` files. To use [Hilbert ordering](docs/spatial-indexes.md#geobuf-indexes) on an older index, rebuild just the `.idx` file. Feature numbers and IDs stay the same.
 
 ## Spatial queries and indexes
 
-`contains_xy(poly, xy)` excludes the polygon boundary. `intersects_xy(poly, x, y)` includes it. Both accept NumPy coordinates and reuse polygon edges indexed by Y interval until the geometry changes or you call `destroy_prepared`.
+`contains_xy(poly, xy)` excludes the polygon boundary. `intersects_xy(poly, x, y)` includes it. Both broadcast geometries against separate X and Y inputs or the leading axes of an `(..., 2)` array. For example, `ns.contains_xy(polygons[:, None], xy)` checks every polygon against every row of an N×2 array. Repeated queries reuse polygon edges indexed by Y interval until the geometry changes or you call `destroy_prepared`.
 
 ```python
 from notshapely.extras import Flatbush, RBush
@@ -234,6 +240,8 @@ Both indexes accept points, bounding boxes, geometries and features. They store 
 
 ## Development
 
+See [the architecture guide](docs/architecture.md) for the module map, data ownership and the path from a batch call to a native geometry operation.
+
 Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.Geometry headers and fast_float for WKT and JSON number parsing. [Dependency notes](docs/dependencies.md) list the upstream revisions, licenses and update procedures. Builds use the vendored sources.
 
 | Command | Purpose |
@@ -246,13 +254,13 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make benchmark_spatial` | Measure Geobuf indexes and compare rectangle trees with geoindex-rs and rstar-python |
 | `make benchmark_docs` | Run the comparison suites and regenerate the [benchmark reports](docs/benchmarks.md) |
 | `make benchmark_docs_check` | Check the reports against saved measurements without timing anything |
-| `make wasm` | Build the direct C++ WebAssembly module |
+| `make wasm` | Build the C++17 module with Emscripten and track its header dependencies |
 | `make npm-test` | Build and test the npm package locally |
 | `make npm-benchmark` | Run the WASM point-in-polygon benchmark |
 | `make npm-pack` | Pack and install-test the npm tarball |
 | `make release_to_npm` | Dispatch the trusted-publisher npm workflow on `main` |
-| `make package` | Build the source distribution and wheel |
-| `make install` | Install the local wheel |
+| `make package` | Build the source distribution and wheel in `dist/` and check both generated stub files |
+| `make install` | Build a fresh wheel for `.venv` and install it directly, even when `dist/` contains older releases |
 
 For C++, add `src/notshapely/include` to your include path. Start with `api.hpp`, `polyline.hpp` or `geobuf/index.hpp` and the [native example](tests/native.cpp). See [development guidelines](AGENTS.md) for reference repositories and implementation conventions.
 
@@ -262,6 +270,12 @@ During installation nanobind generates `notshapely/_core/__init__.pyi` and `nots
 
 ### Pyodide and WebAssembly
 
+The direct npm build uses `em++` and Node.js. Run `make npm-test` to build both
+module files and run the JavaScript and Python regression tests. CMake users
+can run `emcmake cmake -S . -B build/wasm -DNOTSHAPELY_BUILD_WASM=ON -DCMAKE_BUILD_TYPE=Release`
+and `cmake --build build/wasm` for the same C++ entry point. Both builds enable
+exception handling so JavaScript callers can catch invalid inputs.
+
 `make pyodide_wheel` uses uv and the Pyodide cross-compilation toolchain to write a `*wasm32.whl` to `dist/`. The default Python 3.12 build targets Pyodide 0.27.8 and ABI `2024_0`. Select another interpreter with `make pyodide_wheel PYODIDE_PYTHON=3.13`. The SDK's Node.js runs the target interpreter to generate the type stubs.
 
 Use a Pyodide runtime matching the wheel. This example assumes the page has loaded Pyodide 0.27.8 and serves `dist/` from the same HTTP origin.
@@ -269,11 +283,15 @@ Use a Pyodide runtime matching the wheel. This example assumes the page has load
 ```js
 const pyodide = await loadPyodide();
 await pyodide.loadPackage("numpy");
-await pyodide.loadPackage("./dist/notshapely-0.6.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
+await pyodide.loadPackage("./dist/notshapely-0.7.0-cp312-cp312-pyemscripten_2024_0_wasm32.whl");
 console.log(pyodide.runPython("import notshapely as n; n.box(0, 0, 3, 4).area")); // 12
 ```
 
 On pull requests the Wheels workflow builds a source distribution and tests the Pyodide wheel with NumPy, spatial indexes, Geobuf, Polyline, coordinate transforms and type stubs. Download `wheels-pyodide` and select the file matching your Python and Pyodide ABI.
+
+### Preparing a release
+
+Update the version in `pyproject.toml`, `npm/package.json` and the Pyodide wheel example together. [Packaging tests](tests/test_package.py) check the installed version against the npm manifest and this example. Run `make package`, `make pyodide_wheel` and `make npm-pack` to inspect the artifacts locally.
 
 ### Publishing to npm
 
