@@ -1,3 +1,4 @@
+#include "json_values.hpp"
 #include <editing.hpp>
 #include <geobuf/index.hpp>
 #include <linework.hpp>
@@ -14,7 +15,7 @@
 namespace nb = nanobind;
 using namespace ns;
 using namespace nb::literals;
-nb::object python(const Json &j);
+using binding::python;
 Json convert(nb::handle x);
 template <int K = 2> nb::object wrap(Node n);
 
@@ -33,73 +34,19 @@ struct GeometryView
 
 #include "properties.hpp"
 
-Json convert(nb::handle x)
+Json convert(nb::handle value)
 {
-    if (x.is_none())
-        return Json::null();
-    if (nb::isinstance<OJson>(x))
-        return nb::cast<const OJson &>(x).copy();
-    if (nb::isinstance<GeometryView>(x))
-        return nb::cast<const GeometryView &>(x).node().value();
-    if (nb::isinstance<GeoJSON>(x))
-        return nb::cast<const GeoJSON &>(x).node.value();
-    if (nb::isinstance<nb::bool_>(x))
-        return Json(nb::cast<bool>(x));
-    if (nb::isinstance<nb::int_>(x)) {
-        int64_t v;
-        if (nb::try_cast(x, v))
-            return Json(v);
-        return Json(nb::cast<uint64_t>(x));
-    }
-    if (nb::isinstance<nb::float_>(x)) {
-        auto v = nb::cast<double>(x);
-        if (!std::isfinite(v))
-            throw nb::value_error("Non-finite value");
-        return Json(v);
-    }
-    if (nb::isinstance<nb::str>(x))
-        return Json(nb::cast<std::string>(x));
-    if (nb::isinstance<nb::dict>(x)) {
-        Json j;
-        for (auto [k, v] : nb::borrow<nb::dict>(x))
-            j[nb::cast<std::string>(k)] = convert(v);
-        return j;
-    }
-    if (nb::hasattr(x, "tolist"))
-        return convert(x.attr("tolist")());
-    if (nb::isinstance<nb::list>(x) || nb::isinstance<nb::tuple>(x)) {
-        auto a = array();
-        for (auto v : nb::borrow<nb::iterable>(x))
-            a.push_back(convert(v));
-        return a;
-    }
-    throw nb::type_error("Expected a GeoJSON compatible value");
-}
-nb::object python(const Json &j)
-{
-    if (j.is_null())
-        return nb::none();
-    if (j.is_object()) {
-        nb::dict d;
-        for (auto &p : j.object_range())
-            d[nb::cast(std::string(p.key()))] = python(p.value());
-        return d;
-    }
-    if (j.is_array()) {
-        nb::list a;
-        for (auto &v : j.array_range())
-            a.append(python(v));
-        return a;
-    }
-    if (j.is_string())
-        return nb::cast(j.as<std::string>());
-    if (j.is_bool())
-        return nb::cast(j.as<bool>());
-    if (j.is_double())
-        return nb::cast(j.as<double>());
-    if (j.is_uint64())
-        return nb::cast(j.as<uint64_t>());
-    return nb::cast(j.as<int64_t>());
+    return binding::from_python(value, [](nb::handle x) -> Json {
+        if (nb::isinstance<OJson>(x))
+            return nb::cast<const OJson &>(x).copy();
+        if (nb::isinstance<GeometryView>(x))
+            return nb::cast<const GeometryView &>(x).node().value();
+        if (nb::isinstance<GeoJSON>(x))
+            return nb::cast<const GeoJSON &>(x).node.value();
+        if (nb::hasattr(x, "tolist"))
+            return convert(x.attr("tolist")());
+        throw nb::type_error("Expected a GeoJSON compatible value");
+    });
 }
 template <int K> nb::object wrap(Node n)
 {

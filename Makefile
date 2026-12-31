@@ -13,6 +13,10 @@ test: build
 package:
 	uv build
 
+.PHONY: test_reuse_geojson
+test_reuse_geojson:
+	$(MAKE) -C reuse_geojson test NOTSHAPELY="$(CURDIR)"
+
 .PHONY: pyodide_install pyodide_wheel
 PYODIDE_PYTHON ?= 3.12
 PYODIDE_BUILD_DIR ?= dist
