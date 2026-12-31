@@ -1,4 +1,5 @@
 #pragma once
+#include <Eigen/Core>
 #include <coordinates.hpp>
 #include <filesystem>
 #include <fstream>
@@ -21,12 +22,6 @@ inline void dump_bytes(const fs::path &p, const std::string &s)
     f.exceptions(std::ios::failbit | std::ios::badbit);
     f.write(s.data(), s.size());
     f.close();
-}
-inline bool xyz(const Node &n)
-{
-    if (auto c = std::get_if<Node::Children>(&n.data))
-        return std::any_of(c->begin(), c->end(), xyz);
-    return n.xyz;
 }
 struct GeoJSON
 {

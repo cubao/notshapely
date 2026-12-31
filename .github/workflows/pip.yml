@@ -58,3 +58,10 @@ jobs:
           gometry==4.0.0 polyline-rs==3.0.2
           geoindex-rs==0.2.1 arro3-core==0.9.1 rstar-python==0.3.0
       - run: python -m pytest -q
+      - if: matrix.python == '3.12' && runner.os != 'Windows'
+        working-directory: reuse_geojson
+        run: |
+          python -m pip install build
+          python -m build
+          python -m pip install --no-index --find-links dist reuse-geojson
+          python -m pytest -q

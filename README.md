@@ -249,6 +249,7 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make lint_install` | Install the Git hook on first setup |
 | `make build` | Install an editable package in `.venv` |
 | `make test` | Run the Python tests, including interoperability tests when their optional packages are present |
+| `make test_reuse_geojson` | Build the [standalone nanobind example](reuse_geojson/) from its source distribution and test it against this checkout |
 | `make lint` or `make format` | Run pre-commit across the repository. Review automatic changes and rerun if it edits files |
 | `make benchmark` | Run the geometry and spatial query benchmarks locally |
 | `make benchmark_spatial` | Measure Geobuf indexes and compare rectangle trees with geoindex-rs and rstar-python |
@@ -263,6 +264,8 @@ Use uv, CMake and a C++17 compiler. The source distribution includes the Boost.G
 | `make install` | Build a fresh wheel for `.venv` and install it directly, even when `dist/` contains older releases |
 
 For C++, add `src/notshapely/include` to your include path. Start with `api.hpp`, `polyline.hpp` or `geobuf/index.hpp` and the [native example](tests/native.cpp). See [development guidelines](AGENTS.md) for reference repositories and implementation conventions.
+
+For GeoJSON data and serialization alone, include `<geojson_io.hpp>` and `<geobuf/geobuf.hpp>`. Run `make -C reuse_geojson package` to build the [standalone example](reuse_geojson/README.md). Its source archive and wheel include the C++17 headers for JSON, MessagePack and Geobuf without Boost or Eigen.
 
 ### Type hints and continuous integration
 

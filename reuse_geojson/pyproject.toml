@@ -1,0 +1,26 @@
+[build-system]
+requires = ["scikit-build-core>=1.0", "nanobind>=2.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "reuse-geojson"
+version = "0.1.0"
+requires-python = ">=3.9"
+description = "Standalone nanobind example using the notshapely GeoJSON headers"
+readme = "README.md"
+license-files = ["licenses/*"]
+
+[tool.scikit-build]
+build-dir = "build/{wheel_tag}"
+sdist.resolve-symlinks = "all"
+sdist.inclusion-mode = "explicit"
+sdist.include = [
+    "pyproject.toml", "CMakeLists.txt", "Makefile", "README.md",
+    "include/**/*.h", "include/**/*.hpp", "licenses/*",
+    "src/module.cpp", "src/reuse_geojson/*.py", "src/reuse_geojson/py.typed",
+    "tests/*.py",
+]
+wheel.packages = { reuse_geojson = "src/reuse_geojson", "reuse_geojson/include" = "include" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

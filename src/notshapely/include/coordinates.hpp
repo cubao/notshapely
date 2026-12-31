@@ -1,11 +1,18 @@
 #pragma once
-#include <Eigen/Core>
+#include <algorithm>
 #include <cmath>
 #include <mapbox/geojson.hpp>
 
 namespace ns
 {
 using namespace mapbox::geojson;
+inline bool xyz(const Node &n)
+{
+    if (auto c = std::get_if<Node::Children>(&n.data))
+        return std::any_of(c->begin(), c->end(), xyz);
+    return n.xyz;
+}
+
 // Visit contiguous runs in snapshot order. Dimension belongs to the leaf,
 // including when several XY and XYZ leaves share a collection.
 template <class F> void coordinate_sequences(const Node &n, F &&fn)
